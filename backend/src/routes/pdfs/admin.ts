@@ -20,6 +20,8 @@ import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
 import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
 import { synthesizeTtsPreview } from '../../services/ttsPreview';
+import { cancelChatGptDeviceLogin, disconnectChatGpt, getChatGptOAuthStatus, startChatGptDeviceLogin } from '../../services/chatgptOAuth';
+import { logger } from '../../logger';
 import {
   VOICE_FREEZE_TEXT,
   VOICE_REF_MAX_SECONDS,
@@ -102,6 +104,7 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     has_cgu_air_key: hasProviderKey(runtime, 'cgu-air'),
     has_openrouter_key: hasProviderKey(runtime, 'openrouter'),
     has_qwen_key: hasProviderKey(runtime, 'qwen'),
+    has_chatgpt_login: hasProviderKey(runtime, 'chatgpt', accountId),
     // 「這類功能現在能不能用」的單一判斷來源，前端據此停用對應按鈕（見 useProviderStatus）。
     llm_enabled: llmAvailability(accountId).enabled,
     tts_enabled: ttsAvailability(accountId).enabled,
@@ -113,6 +116,7 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     gemini_llm_model: runtime.geminiLlmModel,
     cgu_air_llm_model: runtime.cguAirLlmModel,
     openrouter_llm_model: runtime.openrouterLlmModel,
+    chatgpt_llm_model: runtime.chatgptLlmModel,
     cgu_air_image_model: runtime.cguAirImageModel,
     openrouter_image_model: runtime.openrouterImageModel,
     image_provider: runtime.imageProvider,
@@ -227,6 +231,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       has_cgu_air_key: hasProviderKey(runtime, 'cgu-air'),
       has_openrouter_key: hasProviderKey(runtime, 'openrouter'),
       has_qwen_key: hasProviderKey(runtime, 'qwen'),
+      has_chatgpt_login: hasProviderKey(runtime, 'chatgpt', currentAccountId()),
       llm_provider: runtime.llmProvider,
       tts_provider: runtime.ttsProvider,
       llm_enabled: llm.enabled,
@@ -281,6 +286,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       geminiLlmModel: data.gemini_llm_model,
       cguAirLlmModel: data.cgu_air_llm_model,
       openrouterLlmModel: data.openrouter_llm_model,
+      chatgptLlmModel: data.chatgpt_llm_model,
       cguAirImageModel: data.cgu_air_image_model,
       openrouterImageModel: data.openrouter_image_model,
       imageProvider: data.image_provider,
@@ -576,6 +582,37 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     }
     await writeVoiceRefTranscript(target, parsed.data.transcript);
     return reply.code(200).send({ path: target, transcript: parsed.data.transcript.trim() });
+  });
+
+  // ChatGPT 方案登入（OAuth 裝置碼，見 services/chatgptOAuth.ts）。每個帳號各自登入自己的
+  // ChatGPT，權杖存在 accounts/<id>/chatgpt-oauth.json，不經過 settings.env，所以 ai-settings
+  // 的回應裡永遠不會出現權杖，只有 has_chatgpt_login 與下面這個狀態端點的描述性欄位。
+  app.get('/api/system/chatgpt-oauth', async (_request, reply) => {
+    return reply.code(200).send(getChatGptOAuthStatus(currentAccountId()));
+  });
+
+  app.post('/api/system/chatgpt-oauth/device', async (_request, reply) => {
+    const accountId = currentAccountId();
+    try {
+      const login = await startChatGptDeviceLogin(accountId);
+      return reply.code(200).send({ ...getChatGptOAuthStatus(accountId), pending: login });
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'ChatGPT device sign-in could not start');
+      return reply.code(502).send(errorResponse('CHATGPT_OAUTH_FAILED', `無法向 OpenAI 取得登入代碼：${err instanceof Error ? err.message : String(err)}`));
+    }
+  });
+
+  app.delete('/api/system/chatgpt-oauth/device', async (_request, reply) => {
+    const accountId = currentAccountId();
+    cancelChatGptDeviceLogin(accountId);
+    return reply.code(200).send(getChatGptOAuthStatus(accountId));
+  });
+
+  app.delete('/api/system/chatgpt-oauth', async (_request, reply) => {
+    const accountId = currentAccountId();
+    disconnectChatGpt(accountId);
+    invalidateOpenAIClientCache(accountId, 'chatgpt');
+    return reply.code(200).send(getChatGptOAuthStatus(accountId));
   });
 
   app.post('/api/system/mcp-auth-token', async (_request, reply) => {

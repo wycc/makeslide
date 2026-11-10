@@ -8,7 +8,14 @@ import { currentContentLanguageOverride } from './contentLanguageContext';
 import { timingSafeStringEqual } from '../timingSafe';
 import { currentTtsModel, retiredTtsModelReplacement } from './ttsModelRetirement';
 
-export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter';
+/**
+ * 'chatgpt' runs on the account's ChatGPT plan (Plus/Pro…) through an OAuth sign-in instead of an
+ * API key (services/chatgptOAuth.ts, services/chatgptCodex.ts). Text generation only: the codex
+ * backend it reaches has no Images, audio or embeddings API, so those keep their own providers.
+ */
+export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'chatgpt';
+/** Default model for the ChatGPT sign-in; the plan only serves Codex-eligible models. */
+export const CHATGPT_DEFAULT_LLM_MODEL = 'gpt-6-luna';
 /**
  * 'openrouter' 走 OpenRouter 的 OpenAI 相容 `/audio/speech`，用來取用 Google 的
  * Gemini TTS（預設 google/gemini-3.1-flash-tts-preview）——與直連 'gemini' 不同：
@@ -114,6 +121,7 @@ export interface PerAccountAiSettings {
   geminiLlmModel: string;
   cguAirLlmModel: string;
   openrouterLlmModel: string;
+  chatgptLlmModel: string;
   /**
    * Image-generation model names for the OpenAI-compatible providers. Image generation uses
    * the OpenAI Images API shape; when the account routes images through a non-OpenAI provider
@@ -250,7 +258,7 @@ function readEnvFile(accountId: string): Record<string, string> {
 }
 
 function asLlmProvider(value: string | undefined): LlmProvider | undefined {
-  return value === 'gemini' || value === 'openai' || value === 'cgu-air' || value === 'openrouter' ? value : undefined;
+  return value === 'gemini' || value === 'openai' || value === 'cgu-air' || value === 'openrouter' || value === 'chatgpt' ? value : undefined;
 }
 
 function asTtsProvider(value: string | undefined): TtsProvider | undefined {
@@ -346,6 +354,7 @@ function basePerAccountSettings(): PerAccountAiSettings {
     geminiLlmModel: config.geminiLlmModel,
     cguAirLlmModel: config.cguAirLlmModel,
     openrouterLlmModel: config.openrouterLlmModel,
+    chatgptLlmModel: process.env.CHATGPT_LLM_MODEL?.trim() || CHATGPT_DEFAULT_LLM_MODEL,
     cguAirImageModel: process.env.CGU_AIR_IMAGE_MODEL?.trim() || '',
     openrouterImageModel: process.env.OPENROUTER_IMAGE_MODEL?.trim() || '',
     imageProvider: asOptionalImageProvider(process.env.IMAGE_PROVIDER) ?? '',
@@ -425,6 +434,7 @@ function loadPerAccountOverrides(accountId: string): Partial<PerAccountAiSetting
     geminiLlmModel: values.GEMINI_LLM_MODEL,
     cguAirLlmModel: values.CGU_AIR_LLM_MODEL,
     openrouterLlmModel: values.OPENROUTER_LLM_MODEL,
+    chatgptLlmModel: values.CHATGPT_LLM_MODEL,
     cguAirImageModel: values.CGU_AIR_IMAGE_MODEL,
     openrouterImageModel: values.OPENROUTER_IMAGE_MODEL,
     imageProvider: asOptionalImageProvider(values.IMAGE_PROVIDER),
@@ -522,6 +532,7 @@ const PER_ACCOUNT_ENV_PAIRS: Array<[string, keyof PerAccountAiSettings]> = [
   ['GEMINI_LLM_MODEL', 'geminiLlmModel'],
   ['CGU_AIR_LLM_MODEL', 'cguAirLlmModel'],
   ['OPENROUTER_LLM_MODEL', 'openrouterLlmModel'],
+  ['CHATGPT_LLM_MODEL', 'chatgptLlmModel'],
   ['CGU_AIR_IMAGE_MODEL', 'cguAirImageModel'],
   ['OPENROUTER_IMAGE_MODEL', 'openrouterImageModel'],
   ['IMAGE_PROVIDER', 'imageProvider'],
@@ -673,6 +684,8 @@ export function accountHasOwnProviderKey(accountId: string, provider: LlmProvide
   // meter: treat it as "the account brings its own", which is what keeps the weekly quota (whose
   // purpose is to bound spending on the operator's key) from gating a local, free engine.
   if (provider === 'audiocpp') return true;
+  // A ChatGPT sign-in is always the account's own subscription — there is no operator default.
+  if (provider === 'chatgpt') return true;
   const overrides = loadPerAccountOverrides(sanitizeAccountId(accountId));
   const key = provider === 'gemini'
     ? overrides.geminiApiKey

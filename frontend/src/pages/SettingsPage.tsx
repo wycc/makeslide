@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { GroupsManager } from '../components/GroupsManager';
 import { AudioCppVoiceField } from './settings/AudioCppVoiceField';
 import { AudioCppModelField } from './settings/AudioCppModelField';
+import { ChatGptLoginField } from './settings/ChatGptLoginField';
 import { providerFieldVisibility } from './settings/providerFieldVisibility';
 import {
   ApiError,
@@ -132,6 +133,7 @@ export default function SettingsPage() {
   const [qwenBaseUrl, setQwenBaseUrl] = useState('');
   const [qwenImageModel, setQwenImageModel] = useState('');
   const [openrouterLlmModel, setOpenrouterLlmModel] = useState('openai/gpt-5.6-luna');
+  const [chatgptLlmModel, setChatgptLlmModel] = useState('gpt-6-luna');
   const [openaiTtsModel, setOpenaiTtsModel] = useState('gpt-4o-mini-tts');
   const [geminiTtsModel, setGeminiTtsModel] = useState('gemini-3.1-flash-tts-preview');
   const [geminiTtsSpeaker1, setGeminiTtsSpeaker1] = useState('');
@@ -252,6 +254,7 @@ export default function SettingsPage() {
       setQwenBaseUrl(s.qwen_base_url ?? '');
       setQwenImageModel(s.qwen_image_model ?? '');
       setOpenrouterLlmModel(s.openrouter_llm_model ?? 'openai/gpt-5.6-luna');
+      setChatgptLlmModel(s.chatgpt_llm_model || 'gpt-6-luna');
       setOpenaiTtsModel(s.openai_tts_model);
       setGeminiTtsModel(s.gemini_tts_model);
       setGeminiTtsSpeaker1(s.gemini_tts_speaker1 ?? '');
@@ -288,6 +291,7 @@ export default function SettingsPage() {
         'cgu-air': Boolean(s.has_cgu_air_key),
         openrouter: Boolean(s.has_openrouter_key),
         qwen: Boolean(s.has_qwen_key),
+        chatgpt: Boolean(s.has_chatgpt_login),
       });
       setAccountId(s.account_id ?? 'default');
       const loadedUiLanguage = s.ui_language ?? getStoredUiLanguage();
@@ -383,6 +387,7 @@ export default function SettingsPage() {
         qwen_base_url: qwenBaseUrl.trim(),
         qwen_image_model: qwenImageModel.trim(),
         openrouter_llm_model: openrouterLlmModel.trim(),
+        chatgpt_llm_model: chatgptLlmModel.trim(),
         openai_tts_model: openaiTtsModel.trim(),
         gemini_tts_model: geminiTtsModel.trim(),
         gemini_tts_speaker1: geminiTtsSpeaker1.trim(),
@@ -448,6 +453,7 @@ export default function SettingsPage() {
         'cgu-air': Boolean(updated.has_cgu_air_key),
         openrouter: Boolean(updated.has_openrouter_key),
         qwen: Boolean(updated.has_qwen_key),
+        chatgpt: Boolean(updated.has_chatgpt_login),
       });
       // 剛補上（或清掉）key，其他畫面上被停用的 AI 按鈕要立刻跟著解鎖／鎖上。
       void refreshProviderStatus();
@@ -653,6 +659,13 @@ export default function SettingsPage() {
       ko: t('settings.audiocppVoiceNoteKo'),
     },
   };
+
+  // The sign-in lives outside the form (it saves itself), so the 「缺 key」 suffix and the AI
+  // buttons elsewhere follow it as soon as it changes, without waiting for 「儲存」.
+  const onChatGptConnectedChange = useCallback((connected: boolean) => {
+    setSavedProviderKeys((prev) => (prev.chatgpt === connected ? prev : { ...prev, chatgpt: connected }));
+    void refreshProviderStatus();
+  }, []);
 
   const providerOptionLabel = (provider: string, label: string): string => {
     // audio.cpp runs locally and has no key to miss; the 「缺 key」 suffix would be a lie that
@@ -1051,6 +1064,7 @@ export default function SettingsPage() {
                       <option value="gemini">{providerOptionLabel('gemini', 'Gemini')}</option>
                       <option value="cgu-air">{providerOptionLabel('cgu-air', 'CGU Air')}</option>
                       <option value="openrouter">{providerOptionLabel('openrouter', 'OpenRouter')}</option>
+                      <option value="chatgpt">{providerOptionLabel('chatgpt', t('settings.chatgptProviderLabel'))}</option>
                     </select>
                   </label>
                   <label className="block text-sm text-text">
@@ -1071,6 +1085,7 @@ export default function SettingsPage() {
                       <option value="gemini">{providerOptionLabel('gemini', 'Gemini')}</option>
                       <option value="cgu-air">{providerOptionLabel('cgu-air', 'CGU Air')}</option>
                       <option value="openrouter">{providerOptionLabel('openrouter', 'OpenRouter')}</option>
+                      <option value="chatgpt">{providerOptionLabel('chatgpt', t('settings.chatgptProviderLabel'))}</option>
                     </select>
                     <span className="mt-1 block text-xs text-muted">{t('settings.secondaryLlmProviderHint')}</span>
                   </label>
@@ -1273,6 +1288,12 @@ export default function SettingsPage() {
                     <>
                       <label className="block text-sm text-text">CGU Air LLM Model<input value={cguAirLlmModel} onChange={(e) => setCguAirLlmModel(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /></label>
                       <label className="block text-sm text-text">{t('settings.cguAirImageModelLabel')}<input value={cguAirImageModel} onChange={(e) => setCguAirImageModel(e.target.value)} placeholder={t('settings.cguAirImageModelPlaceholder')} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.cguAirImageModelHint')}</span></label>
+                    </>
+                  ) : null}
+                  {visibleFields.llm('chatgpt') ? (
+                    <>
+                      <ChatGptLoginField onConnectedChange={onChatGptConnectedChange} />
+                      <label className="block text-sm text-text">ChatGPT LLM Model<input value={chatgptLlmModel} onChange={(e) => setChatgptLlmModel(e.target.value)} placeholder="gpt-6-luna" className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.chatgptLlmModelHint')}</span></label>
                     </>
                   ) : null}
                   {visibleFields.llm('openrouter') ? (
