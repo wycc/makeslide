@@ -7,6 +7,17 @@
 - 自 2026-06-27「計數重設」起算，截至封存時（舊檔第一二八輪）已完成 **8/100** 個項目，未達上限。後續 loop 接續此計數。
 - 最新進度：截至第二二一輪已完成 **100/100 — 已達上限（LOOP.md 第 3 條）**。自動 loop 已停止新增/執行新項目，等待使用者決定是否重設計數（於本檔末加 `---- 計數重設 ----` 標記）或調整/取消門檻。
 
+## ChatGPT 方案登入作為 LLM 供應商（使用者要求，2026-11-10）★ 使用者要求功能，不計入計數
+
+使用者要求參考 OpenCode 的實作，加入 ChatGPT Plus 的 OAuth 支援。
+
+- [x] **參考實作**：OpenCode 有兩種登入。新的「token sharing」（`chatgpt.ts`，動態註冊 client、走 `api.openai.com/v1`）只能用本機回呼網址；舊的 Codex 方式（`openai.ts`）有瀏覽器轉址與**裝置碼**兩種，請求走 `chatgpt.com/backend-api/codex/responses`。makeslide 是遠端連線的網頁服務，使用者電腦上的 localhost 不是伺服器，所以採用裝置碼。已實際呼叫 auth.openai.com 確認：取得代碼 200、尚未授權時輪詢回 403 `deviceauth_authorization_pending`、Codex 端點未帶權杖回 401。
+- [x] **後端**：新 LLM 供應商 `chatgpt`。`chatgptOAuth.ts` 負責裝置碼登入、每帳號權杖（`accounts/<id>/chatgpt-oauth.json`，0600，不寫進 settings.env）與續期（refresh token 會輪替，並行請求共用一次續期）。`chatgptCodex.ts` 是給 OpenAI SDK 用的 fetch：把 `chat.completions` 轉成 Codex 的 Responses 請求、把 SSE 回應轉回 ChatCompletion 或串流 chunk，所以原本的呼叫端都不用改；支援圖片、工具呼叫、JSON 模式、串流；401 先強制續期一次再重送；方案額度用完標成不可重試的額度錯誤，讓產生流程切到次要供應商；超過約 900 KB 的請求會壓縮。新 API：`GET/POST/DELETE /api/system/chatgpt-oauth[/device]`、設定 `CHATGPT_LLM_MODEL`（預設 `gpt-6-luna`）。圖片、語音合成、語音轉文字、embeddings 維持原供應商。
+- [x] **前端**：主要／備援 LLM 供應商多了「ChatGPT（方案登入，免 API key）」，選了才顯示登入欄位（顯示代碼與 OpenAI 頁面連結、等待時自動輪詢、已登入顯示 email 與方案、可重新登入或登出）與模型欄位。順手修正 PromptModal 在 OpenRouter 時顯示成 CGU Air 模型。
+- [x] **測試**：後端新測 15 條（OAuth 5 條：裝置碼流程、權杖只存在該帳號、並行續期只打一次、續期失效回 API_KEY_MISSING；轉接層 10 條：用真的 OpenAI SDK 驗證請求轉換、非串流／串流／工具呼叫、401 續期重送、額度用完不重試、串流中失敗、大請求壓縮、不支援的端點回 404），相關既有測試 45/45；前端新測 4 條，設定相關 31/31；前後端 tsc 通過。文件 [docs/chatgpt-oauth.md](docs/chatgpt-oauth.md)。
+- [ ] **實機驗證進行中**：需要使用者用真的 ChatGPT 帳號授權，才能確認 Codex 後端接受目前的 `originator`、自訂 `instructions`、gzip 壓縮（這台的 Node 22.12 沒有 zstd），以及 `gpt-6-luna` 這個模型名稱。
+- [ ] **尚未合併**：在分支 `feat/chatgpt-oauth`（worktree `../makeslide-wt-chatgpt-oauth`），實機驗證通過後再合併回 master。
+
 ## 自適應練習的題目沒有跟隨輸出語言（使用者回報＋截圖，2026-10-18）★ 使用者回報，不計入計數
 
 英文介面、英文簡報，自適應練習出的題目、選項卻是中文。
@@ -3656,3 +3667,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-01 | （使用者要求）單題 AI 修改常變成六個選項。提示詞原本只寫 2 到 8 個，改為老師沒明確指定時一律 5 個（原題目的數量不算指定）。提示詞測試 6/6、tsc 通過。整份 AI 產生／修改、AI 生成一題未改 | fix/quiz-edit-five-options → master |
 | 2026-11-02 | （使用者回報「離開後回不到測驗中」）查出主因與防弊無關：老師分頁停止推狀態後 master 租約逾期，`getSession()` 的 `resetSyncMode()` 把整場測驗清掉——學生被強制交卷（空白卷還因多選部分分拿到 25 分）、重新加入吃 409（當天 387 次）、老師列表變空。修正：測驗進行中不拆場、share-join 放行、擁有者輪詢可救回逾期租約、投影頁心跳（借用 `active_quiz_id` 載投票 id 且不帶 `quiz_mode`）不得清掉測驗；另加作答草稿（重整可接回）、不寫入空白卷、播放頁「回到測驗」按鈕、允許重進認學員代碼、`quiz_session_id` 落地。驗證：後端新測 7 條、sync＋quiz 132/132；前端新測 7 條、相關 133/133；前後端 tsc 與 vite build 通過 | fix/quiz-survives-master-expiry ＋ fix/quiz-return-and-answer-recovery → master |
 | 2026-11-02 | （使用者要求）寫 [docs/quiz-pitfalls.md](docs/quiz-pitfalls.md)：從 374 個測驗相關 commit、TODO 工作記錄與當天日誌整理出半年來踩過的坑，分十類（信任客戶端、共用結構的隱性契約、同一同步欄位被兩個功能借用、狀態生命週期沒人負責、模型的系統性偏差、開發環境與教室的差距、防弊誤判、看得見的小事、不是程式的坑、測試釘住錯的行為），並對照 AI 與人會犯的錯。純文件，無程式變更 | docs/quiz-pitfalls → master |
+| 2026-11-10 | （使用者要求）參考 OpenCode 加入 ChatGPT Plus 的 OAuth 登入作為 LLM 供應商 `chatgpt`。採用裝置碼登入（遠端網頁服務無法用本機回呼網址），權杖每帳號存在 `accounts/<id>/chatgpt-oauth.json`；以自訂 fetch 把 `chat.completions` 轉成 Codex Responses API，呼叫端不用改。設定頁可登入、登出與選模型。後端新測 15 條、相關 45/45，前端新測 4 條、設定相關 31/31，前後端 tsc 通過。實機驗證等待使用者授權，尚未合併 | feat/chatgpt-oauth |
