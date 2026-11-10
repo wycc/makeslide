@@ -134,7 +134,18 @@ export function toResponsesRequest(body: ChatCompletionRequestBody): Record<stri
       : { type: 'function', name: body.tool_choice.function.name };
   }
   const rf = body.response_format;
-  if (rf?.type === 'json_object') out.text = { format: { type: 'json_object' } };
+  if (rf?.type === 'json_object') {
+    out.text = { format: { type: 'json_object' } };
+    // Chat Completions accepts JSON mode when "json" appears in any message, the system prompt
+    // included — and that is where this codebase says it. The Responses API only looks at the
+    // input messages, not `instructions`, and refuses the request otherwise ("Response input
+    // messages must contain the word 'json'…"). Restate it as a developer message so the system
+    // prompt keeps its place and the user's words stay untouched.
+    const inputText = JSON.stringify(input);
+    if (!/json/i.test(inputText)) {
+      input.push({ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'Respond with a single JSON object.' }] });
+    }
+  }
   else if (rf?.type === 'json_schema') {
     const js = (rf as { json_schema: { name: string; schema?: unknown; strict?: boolean } }).json_schema;
     out.text = { format: { type: 'json_schema', name: js.name, schema: js.schema ?? {}, ...(typeof js.strict === 'boolean' ? { strict: js.strict } : {}) } };
@@ -163,6 +174,8 @@ export interface CodexEvent {
   };
   code?: string;
   message?: string;
+  /** The codex `error` event nests its details here: `{ type: 'error', error: { message, code } }`. */
+  error?: { code?: string | null; message?: string; type?: string };
 }
 
 /** Split an SSE byte stream into the JSON payloads of its `data:` lines. */
@@ -250,7 +263,7 @@ async function consume(
         throw new CodexStreamError(e?.code ?? null, e?.message ?? 'ChatGPT response failed');
       }
       case 'error':
-        throw new CodexStreamError(ev.code ?? null, ev.message ?? 'ChatGPT stream error');
+        throw new CodexStreamError(ev.error?.code ?? ev.code ?? ev.error?.type ?? null, ev.error?.message ?? ev.message ?? 'ChatGPT stream error');
       default:
         break;
     }
