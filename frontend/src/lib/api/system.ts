@@ -2,7 +2,8 @@ import { parseErrorBody } from './common';
 import type { SlaSettingsResponse, SlaTargetKind } from '../../types';
 
 export type AppLanguage = 'zh-TW' | 'en';
-export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter';
+/** 'chatgpt' = the account's ChatGPT plan through an OAuth sign-in (no API key); text generation only. */
+export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'chatgpt';
 export type ImageProvider = 'openai' | 'gemini' | 'qwen';
 /** How the backend reaches audio.cpp: spawn its CLI, or POST to a running audiocpp_server. */
 export type AudioCppMode = 'auto' | 'cli' | 'server';
@@ -47,6 +48,7 @@ export interface OpenAIKeyStatusResponse {
   has_cgu_air_key?: boolean;
   has_openrouter_key?: boolean;
   has_qwen_key?: boolean;
+  has_chatgpt_login?: boolean;
   llm_provider?: LlmProvider;
   tts_provider?: TtsProvider;
   /** 選定的 LLM provider（或已設定的次要 provider）有 key，LLM 相關功能才可用。 */
@@ -73,6 +75,8 @@ export interface SystemAiSettings {
   has_cgu_air_key?: boolean;
   has_openrouter_key?: boolean;
   has_qwen_key?: boolean;
+  /** 這個帳號已以 ChatGPT 登入（權杖不會出現在回應裡）。 */
+  has_chatgpt_login?: boolean;
   /** 選定的 provider（或次要 provider）有 key，對應功能才可用；後端 providerAvailability.ts 算好的。 */
   llm_enabled?: boolean;
   tts_enabled?: boolean;
@@ -85,6 +89,7 @@ export interface SystemAiSettings {
   gemini_llm_model: string;
   cgu_air_llm_model?: string;
   openrouter_llm_model?: string;
+  chatgpt_llm_model?: string;
   cgu_air_image_model?: string;
   openrouter_image_model?: string;
   /** '' = follow the LLM provider; 'openai' | 'gemini' | 'qwen' pin image generation to that service. */
@@ -171,6 +176,7 @@ export interface UpdateSystemAiSettingsPayload {
   gemini_llm_model?: string;
   cgu_air_llm_model?: string;
   openrouter_llm_model?: string;
+  chatgpt_llm_model?: string;
   cgu_air_image_model?: string;
   openrouter_image_model?: string;
   /** '' = follow the LLM provider; 'openai' | 'gemini' | 'qwen' pin image generation to that service. */
@@ -549,4 +555,49 @@ export async function fetchInstalledAudioCppModels(): Promise<{ checkout: string
   const resp = await fetch('api/system/audiocpp/models');
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { checkout: string; models_root: string; models: InstalledAudioCppModel[] };
+}
+
+// --- ChatGPT plan sign-in (OAuth device code; backend services/chatgptOAuth.ts) ---
+
+export interface ChatGptDeviceLogin {
+  user_code: string;
+  verification_url: string;
+  expires_at: string;
+  interval_seconds: number;
+}
+
+export interface ChatGptOAuthStatus {
+  connected: boolean;
+  email: string | null;
+  plan: string | null;
+  chatgpt_account_id: string | null;
+  expires_at: string | null;
+  connected_at: string | null;
+  pending: ChatGptDeviceLogin | null;
+  last_error: string | null;
+}
+
+export async function fetchChatGptOAuthStatus(): Promise<ChatGptOAuthStatus> {
+  const resp = await fetch('api/system/chatgpt-oauth');
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as ChatGptOAuthStatus;
+}
+
+/** Ask OpenAI for a device code; the backend then waits for the user to enter it. */
+export async function startChatGptDeviceLogin(): Promise<ChatGptOAuthStatus> {
+  const resp = await fetch('api/system/chatgpt-oauth/device', { method: 'POST' });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as ChatGptOAuthStatus;
+}
+
+export async function cancelChatGptDeviceLogin(): Promise<ChatGptOAuthStatus> {
+  const resp = await fetch('api/system/chatgpt-oauth/device', { method: 'DELETE' });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as ChatGptOAuthStatus;
+}
+
+export async function disconnectChatGpt(): Promise<ChatGptOAuthStatus> {
+  const resp = await fetch('api/system/chatgpt-oauth', { method: 'DELETE' });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as ChatGptOAuthStatus;
 }

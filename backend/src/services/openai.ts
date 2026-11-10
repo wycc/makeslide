@@ -20,6 +20,8 @@ import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_M
 import { geminiImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
 export type { ImageApiClient, ImageRequestOptions } from './imageAdapters';
 import { currentAccountId, sanitizeAccountId } from './accountContext';
+import { createChatGptCodexFetch, CHATGPT_CODEX_BASE_URL } from './chatgptCodex';
+import { hasChatGptCredential, CHATGPT_PROVIDER_LABEL } from './chatgptOAuth';
 import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, estimateLlmCostUsd } from './llmUsage';
 import { redactLogObject, redactTextForLog } from './logSanitizer';
 import { ApiKeyMissingError, isApiKeyMissingError } from './apiKeyErrors';
@@ -134,6 +136,23 @@ export function getOpenAIClient(accountId: string = currentAccountId(), provider
 
   const state = getAccountState(accountId, provider);
   if (state.client) return state.client;
+
+  if (provider === 'chatgpt') {
+    // No API key: every request carries the account's ChatGPT OAuth token, fetched (and refreshed)
+    // per request by the codex fetch, so a cached client never holds a stale token.
+    if (!hasChatGptCredential(accountId)) {
+      throw new ApiKeyMissingError(CHATGPT_PROVIDER_LABEL, '尚未以 ChatGPT 登入，無法使用 ChatGPT 供應商。請到「設定 → AI 設定」按「以 ChatGPT 登入」。');
+    }
+    state.client = new OpenAI({
+      apiKey: 'chatgpt-oauth',
+      baseURL: CHATGPT_CODEX_BASE_URL,
+      fetch: createChatGptCodexFetch(sanitizeAccountId(accountId)),
+      timeout: config.openaiRequestTimeoutMs,
+      maxRetries: config.openaiMaxRetries,
+    });
+    logger.info({ accountId: sanitizeAccountId(accountId), provider }, 'ChatGPT (OAuth) client initialised');
+    return state.client;
+  }
 
   const settings = getRuntimeAiSettings(accountId);
   const apiKey = (state.apiKeyOverride ?? providerApiKey(settings, provider) ?? '').trim();
@@ -267,24 +286,28 @@ export function hasTestOpenAIClient(): boolean {
 }
 
 function providerApiKey(settings: ReturnType<typeof getRuntimeAiSettings>, provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return '';
   if (provider === 'cgu-air') return settings.cguAirApiKey;
   if (provider === 'openrouter') return settings.openrouterApiKey;
   return settings.openaiApiKey;
 }
 
 function providerBaseUrl(settings: ReturnType<typeof getRuntimeAiSettings>, provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return CHATGPT_CODEX_BASE_URL;
   if (provider === 'cgu-air') return settings.cguAirBaseUrl;
   if (provider === 'openrouter') return settings.openrouterBaseUrl;
   return settings.openaiBaseUrl;
 }
 
 function providerModel(settings: ReturnType<typeof getRuntimeAiSettings>, provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return settings.chatgptLlmModel;
   if (provider === 'cgu-air') return settings.cguAirLlmModel;
   if (provider === 'openrouter') return settings.openrouterLlmModel;
   return settings.openaiLlmModel;
 }
 
 function providerEnvPrefix(provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return 'CHATGPT';
   if (provider === 'cgu-air') return 'CGU_AIR';
   if (provider === 'openrouter') return 'OPENROUTER';
   return 'OPENAI';
@@ -397,6 +420,7 @@ export function getImageClient(accountId: string = currentAccountId()): ImageGen
 }
 
 export function providerLabel(provider: ImageTargetProvider): string {
+  if (provider === 'chatgpt') return CHATGPT_PROVIDER_LABEL;
   if (provider === 'cgu-air') return 'CGU Air';
   if (provider === 'openrouter') return 'OpenRouter';
   if (provider === 'gemini') return 'Gemini';
@@ -421,7 +445,8 @@ export function currentLlmProviderLabel(): string {
 // 金鑰也能用 Whisper STT。
 export function resolveTranscriptionProvider(accountId: string = currentAccountId()): OpenAiCompatibleProvider {
   const selected = getRuntimeAiSettings(accountId).llmProvider;
-  return selected === 'gemini' ? 'openai' : selected;
+  // Neither Gemini nor a ChatGPT sign-in serves the OpenAI audio API.
+  return selected === 'gemini' || selected === 'chatgpt' ? 'openai' : selected;
 }
 
 export async function transcribeAudioBuffer(
