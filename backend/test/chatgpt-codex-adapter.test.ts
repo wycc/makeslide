@@ -105,6 +105,8 @@ test('request mapping: system → instructions, images, tool turns, JSON mode; o
     { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Page 3' }, { type: 'input_image', image_url: 'data:image/jpeg;base64,AAA', detail: 'high' }] },
     { type: 'function_call', call_id: 'call_1', name: 'read_page', arguments: '{"n":2}' },
     { type: 'function_call_output', call_id: 'call_1', output: 'page two text' },
+    // JSON is named only in the system prompt, so it is restated where the Responses API looks.
+    { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'Respond with a single JSON object.' }] },
   ]);
   assert.deepEqual(out.tools, [{ type: 'function', name: 'read_page', description: 'Read a page', parameters: { type: 'object', properties: { n: { type: 'number' } } } }]);
   assert.equal(out.tool_choice, 'auto');
@@ -254,4 +256,40 @@ test('endpoints a ChatGPT sign-in cannot serve answer 404 instead of reaching co
 
 test('getOpenAIClient for chatgpt without a sign-in fails as API_KEY_MISSING, like a provider with no key', () => {
   assert.throws(() => getOpenAIClient('nobody', 'chatgpt'), (err: unknown) => isApiKeyMissingError(err));
+});
+
+test('JSON mode: "json" only in the system prompt is restated in the input, which is all the Responses API checks', () => {
+  // Live codex (2026-11-10): `instructions` saying JSON is not enough —
+  // "Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."
+  const systemOnly = toResponsesRequest({
+    model: 'm', response_format: { type: 'json_object' },
+    messages: [{ role: 'system', content: 'Reply in JSON: {"answer": string}' }, { role: 'user', content: 'What is 2+3?' }],
+  });
+  const input = systemOnly.input as Array<{ role?: string; content?: Array<{ text?: string }> }>;
+  assert.equal(input.at(-1)!.role, 'developer');
+  assert.match(input.at(-1)!.content![0]!.text!, /json/i);
+  assert.deepEqual(input[0], { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'What is 2+3?' }] }, 'the user turn is untouched');
+
+  const userSays = toResponsesRequest({
+    model: 'm', response_format: { type: 'json_object' },
+    messages: [{ role: 'user', content: 'Answer in JSON please.' }],
+  });
+  assert.equal((userSays.input as unknown[]).length, 1, 'nothing added when the input already says json');
+  const noJsonMode = toResponsesRequest({ model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal((noJsonMode.input as unknown[]).length, 1);
+});
+
+test('a codex `error` event carries its own message and code to the caller, not a generic one', async () => {
+  seed('u9');
+  const { calls } = upstream([() => sse([{ type: 'error', error: { message: 'Response input messages must contain the word json', type: 'invalid_request_error', code: null } }])]);
+  await assert.rejects(
+    client('u9', 2).chat.completions.create({ model: 'gpt-6-luna', messages: [{ role: 'user', content: 'x' }] }),
+    (err: unknown) => {
+      assert.ok(err instanceof APIError);
+      assert.equal(err.status, 400, 'an invalid request is not worth retrying');
+      assert.match(err.message, /must contain the word json/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
 });
