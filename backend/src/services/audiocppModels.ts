@@ -119,3 +119,106 @@ export function listInstalledAudioCppModels(checkout: string): InstalledAudioCpp
   }
   return out;
 }
+
+/**
+ * The root of the main git worktree when `repoRoot` is a linked worktree (its `.git` is a file
+ * reading `gitdir: <main>/.git/worktrees/<name>`), else null.
+ *
+ * audio.cpp is built and its models downloaded once, into the main checkout's `.audiocpp`
+ * (several GB); a linked worktree such as the demo deployment has none of its own. Looking only
+ * under the worktree made every default come up empty there — the CLI "not found", no model —
+ * although everything was installed one directory over.
+ */
+export function mainWorktreeRootOf(repoRoot: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(repoRoot, '.git'), 'utf8');
+  } catch {
+    return null; // a directory (main worktree itself) or no git at all
+  }
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+  if (!match?.[1]) return null;
+  const gitdir = path.resolve(repoRoot, match[1]);
+  const parts = gitdir.split(path.sep);
+  const at = parts.lastIndexOf('worktrees');
+  if (at < 1 || parts[at - 1] !== '.git') return null;
+  return parts.slice(0, at - 1).join(path.sep) || path.sep;
+}
+
+/**
+ * Where to look for an audio.cpp checkout, best first: the one the configured CLI belongs to (when
+ * it is a full path into one), this checkout's `.audiocpp`, then the main worktree's.
+ */
+export function audioCppCheckoutCandidates(binPath: string, repoRoot: string = config.repoRoot): string[] {
+  const out: string[] = [];
+  const add = (dir: string | null) => { if (dir && !out.includes(dir)) out.push(dir); };
+  const fromBin = audioCppCheckoutFor(binPath);
+  if (fromBin !== path.join(config.repoRoot, '.audiocpp')) add(fromBin);
+  add(path.join(repoRoot, '.audiocpp'));
+  const main = mainWorktreeRootOf(repoRoot);
+  if (main) add(path.join(main, '.audiocpp'));
+  return out;
+}
+
+/** The first candidate checkout that has at least one TTS model installed, else the first candidate. */
+export function resolveAudioCppCheckout(binPath: string, repoRoot: string = config.repoRoot): string {
+  const candidates = audioCppCheckoutCandidates(binPath, repoRoot);
+  return candidates.find((c) => listInstalledAudioCppModels(c).length > 0) ?? candidates[0]!;
+}
+
+/**
+ * A built `audiocpp_cli` inside `checkout`, preferring the build for `backend`.
+ *
+ * The build script leaves one directory per backend (`build/linux-cuda-release`,
+ * `build/linux-cpu-release`, …). A CUDA binary is what `--backend cuda` needs, so the match comes
+ * first; a release build beats a debug one; CPU is the build that always runs.
+ */
+export function findBuiltAudioCppCli(checkout: string, backend: string): string | null {
+  const exe = process.platform === 'win32' ? 'audiocpp_cli.exe' : 'audiocpp_cli';
+  const buildRoot = path.join(checkout, 'build');
+  let dirs: string[];
+  try {
+    dirs = fs.readdirSync(buildRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch {
+    return null;
+  }
+  const rank = (name: string): number => {
+    const n = name.toLowerCase();
+    let score = 0;
+    if (n.split(/[-_]/).includes(backend.toLowerCase())) score += 4;
+    else if (n.split(/[-_]/).includes('cpu')) score += 2;
+    if (n.includes('release')) score += 1;
+    return score;
+  };
+  const found = [...dirs.sort((a, b) => rank(b) - rank(a) || a.localeCompare(b)).map((d) => path.join(buildRoot, d, 'bin', exe)), path.join(buildRoot, 'bin', exe)]
+    .find((p) => fs.existsSync(p));
+  return found ?? null;
+}
+
+/**
+ * The model to use when none is configured: the catalog's recommended package if it is installed,
+ * else Qwen3-TTS CustomVoice (the package with built-in speakers, so it works without a reference
+ * clip or a 人設), else whatever is installed first.
+ */
+export function pickDefaultAudioCppModel(models: InstalledAudioCppModel[]): InstalledAudioCppModel | null {
+  return (
+    models.find((m) => m.isDefault) ??
+    models.find((m) => isQwen3TtsFamily(m.family) && /customvoice/i.test(m.packageId)) ??
+    models[0] ??
+    null
+  );
+}
+
+/**
+ * The `--family` for a configured model value that came without one: the installed package it
+ * points at, else a guess from the path. '' when neither says.
+ */
+export function inferAudioCppFamily(model: string, installed: InstalledAudioCppModel[]): string {
+  const m = model.trim();
+  if (!m) return '';
+  const hit = installed.find((x) => path.resolve(x.path) === path.resolve(m));
+  if (hit) return hit.family;
+  if (/qwen3[-_]?tts/i.test(m)) return 'qwen3_tts';
+  if (/breeze[-_]?tts/i.test(m)) return 'breeze_tts';
+  return '';
+}
