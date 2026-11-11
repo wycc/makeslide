@@ -14,7 +14,7 @@ import {
   transferAdminAccount,
   clampSemanticSearchMaxPdfs,
 } from '../../services/aiSettings';
-import { invalidateOpenAIClientCache, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
+import { invalidateOpenAIClientCache, openRouterDefaultImageModel, resolveCguAirImageFallback, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
 import { getAccountWeeklyUsage } from '../../services/defaultSourceQuota';
 import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
@@ -116,6 +116,10 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     cgu_air_image_model: runtime.cguAirImageModel,
     openrouter_image_model: runtime.openrouterImageModel,
     image_provider: runtime.imageProvider,
+    cgu_air_image_fallback: runtime.cguAirImageFallback,
+    // 自動模式下目前實際會用哪一家（null＝仍走 CGU Air），設定頁用來顯示「自動（目前：…）」。
+    cgu_air_image_fallback_effective: resolveCguAirImageFallback(runtime),
+    openrouter_image_model_default: openRouterDefaultImageModel(),
     openai_image_model: runtime.openaiImageModel,
     gemini_image_model: runtime.geminiImageModel,
     qwen_image_backend: runtime.qwenImageBackend,
@@ -284,6 +288,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       cguAirImageModel: data.cgu_air_image_model,
       openrouterImageModel: data.openrouter_image_model,
       imageProvider: data.image_provider,
+      cguAirImageFallback: data.cgu_air_image_fallback,
       openaiImageModel: data.openai_image_model,
       geminiImageModel: data.gemini_image_model,
       qwenImageBackend: data.qwen_image_backend,

@@ -4,7 +4,7 @@ import { APIError } from 'openai';
 import { config } from '../src/config';
 import { CGU_AIR_DEFAULT_IMAGE_MODEL, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DEFAULT_IMAGE_MODEL, setRuntimeAiSettings } from '../src/services/aiSettings';
 import { isApiKeyMissingError } from '../src/services/apiKeyErrors';
-import { getImageClient, resolveImageProviderFailover } from '../src/services/openai';
+import { getImageClient, openRouterDefaultImageModel, resolveCguAirImageFallback, resolveImageProviderFailover } from '../src/services/openai';
 import { setLlmUsageContext, setStickyLlmProvider } from '../src/services/llmUsage';
 
 test('getImageClient routes images through the selected CGU Air provider + its image model', () => {
@@ -14,6 +14,8 @@ test('getImageClient routes images through the selected CGU Air provider + its i
     cguAirApiKey: 'sk-cgu-air-test',
     cguAirBaseUrl: 'https://air.example.test/v1',
     cguAirImageModel: 'cgu-image-model-x',
+    // Explicitly keep CGU Air: automatic mode would hand images to a substitute when one has a key.
+    cguAirImageFallback: 'cgu-air',
   });
 
   const { provider, model } = getImageClient(accountId);
@@ -28,6 +30,8 @@ test('getImageClient falls back to the CGU Air default image model when the CGU 
     cguAirApiKey: 'sk-cgu-air-test',
     cguAirBaseUrl: 'https://air.example.test/v1',
     cguAirImageModel: '',
+    // Explicitly keep CGU Air: automatic mode would hand images to a substitute when one has a key.
+    cguAirImageFallback: 'cgu-air',
   });
 
   const { provider, model } = getImageClient(accountId);
@@ -87,6 +91,7 @@ test('getImageClient follows the run-sticky failover provider once a run has fai
     secondaryLlmProvider: 'cgu-air',
     cguAirApiKey: 'sk-cgu-air-test',
     cguAirImageModel: 'cgu-image-model-sticky',
+    cguAirImageFallback: 'cgu-air',
   });
   // Reset to a clean context before and after so this test's sticky state can't leak into
   // sibling tests (setLlmUsageContext uses AsyncLocalStorage#enterWith, which — unlike #run —
@@ -164,8 +169,10 @@ test('an explicit image provider pins images to that service, whatever the LLM p
   setRuntimeAiSettings(accountId, { imageProvider: 'openai', openaiImageModel: 'gpt-image-2.5' });
   assert.equal(getImageClient(accountId).model, 'gpt-image-2.5', 'per-account OpenAI image model');
 
-  setRuntimeAiSettings(accountId, { imageProvider: '' });
+  setRuntimeAiSettings(accountId, { imageProvider: '', cguAirImageFallback: 'cgu-air' });
   assert.equal(getImageClient(accountId).provider, 'cgu-air', "'' = follow the LLM provider, as before");
+  setRuntimeAiSettings(accountId, { cguAirImageFallback: '' });
+  assert.equal(getImageClient(accountId).provider, 'openai', 'automatic CGU Air substitute: first provider with a key');
 });
 
 test('a pinned Gemini / Qwen image provider without its key fails as a missing-key error, not a 401 later', () => {
@@ -198,4 +205,67 @@ test('a pinned image provider never fails over to the LLM secondary provider', (
   } finally {
     setLlmUsageContext({});
   }
+});
+
+// CGU Air no longer serves gpt-image (2026-11-11): with CGU Air as the LLM and no pinned image
+// provider, images go to a substitute instead of failing every slide.
+
+test('resolveCguAirImageFallback: explicit choice wins, automatic takes the first provider with a key', () => {
+  const keys = { openrouterApiKey: '', openaiApiKey: '', geminiApiKey: '' };
+  assert.equal(resolveCguAirImageFallback({ ...keys, cguAirImageFallback: 'cgu-air', openrouterApiKey: 'k' }), null);
+  assert.equal(resolveCguAirImageFallback({ ...keys, cguAirImageFallback: 'qwen' }), 'qwen');
+  assert.equal(resolveCguAirImageFallback({ ...keys, cguAirImageFallback: '', openrouterApiKey: 'k', openaiApiKey: 'k' }), 'openrouter');
+  assert.equal(resolveCguAirImageFallback({ ...keys, cguAirImageFallback: '', openaiApiKey: 'k', geminiApiKey: 'k' }), 'openai');
+  assert.equal(resolveCguAirImageFallback({ ...keys, cguAirImageFallback: '', geminiApiKey: 'k' }), 'gemini');
+  assert.equal(resolveCguAirImageFallback({ ...keys, cguAirImageFallback: '' }), null, 'no key anywhere keeps the old CGU Air route');
+});
+
+test('getImageClient sends CGU Air images to OpenRouter with the OpenAI image model under its OpenRouter name', () => {
+  const accountId = 'image-client-cguair-substitute-01';
+  setRuntimeAiSettings(accountId, {
+    llmProvider: 'cgu-air',
+    cguAirApiKey: 'sk-cgu-air-test',
+    openrouterApiKey: 'sk-or-test',
+    cguAirImageFallback: 'openrouter',
+    openrouterImageModel: '',
+  });
+  const target = getImageClient(accountId);
+  assert.equal(target.provider, 'openrouter');
+  assert.equal(target.model, openRouterDefaultImageModel());
+  assert.match(target.model, /^openai\//);
+
+  setRuntimeAiSettings(accountId, { openrouterImageModel: 'qwen/qwen-image-3' });
+  assert.equal(getImageClient(accountId).model, 'qwen/qwen-image-3');
+});
+
+test('the CGU Air substitute does not apply once the run has failed over off CGU Air, nor to a pinned provider', () => {
+  const accountId = 'image-client-cguair-substitute-02';
+  setRuntimeAiSettings(accountId, {
+    llmProvider: 'cgu-air',
+    secondaryLlmProvider: 'openai',
+    openaiApiKey: 'sk-openai-test',
+    openrouterApiKey: 'sk-or-test',
+    cguAirImageFallback: 'openrouter',
+    imageProvider: '',
+  });
+  setLlmUsageContext({});
+  try {
+    setStickyLlmProvider('openai');
+    assert.equal(getImageClient(accountId).provider, 'openai', 'after failover images follow the sticky provider');
+  } finally {
+    setLlmUsageContext({});
+  }
+  setRuntimeAiSettings(accountId, { imageProvider: 'openai' });
+  assert.equal(getImageClient(accountId).provider, 'openai', 'a pinned provider ignores the CGU Air substitute');
+});
+
+test('an OpenRouter image target without a key is a missing-key error naming OpenRouter', () => {
+  const accountId = 'image-client-openrouter-nokey-01';
+  setRuntimeAiSettings(accountId, { llmProvider: 'cgu-air', openrouterApiKey: '', imageProvider: 'openrouter' });
+  assert.throws(() => getImageClient(accountId), (err: unknown) => isApiKeyMissingError(err) && /OpenRouter/.test(String((err as Error).message)));
+});
+
+test('openRouterDefaultImageModel qualifies a bare OpenAI model name and leaves a qualified one alone', () => {
+  assert.equal(openRouterDefaultImageModel('gpt-image-2'), 'openai/gpt-image-2');
+  assert.equal(openRouterDefaultImageModel('qwen/qwen-image-3'), 'qwen/qwen-image-3');
 });

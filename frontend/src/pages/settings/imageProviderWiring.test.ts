@@ -9,9 +9,9 @@ import { en } from '../../locales/en';
 // Gemini／Qwen），各自的圖片模型欄位與 Qwen 金鑰跟著露出，存檔時全部送回。原始碼層級守門。
 const SRC = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'SettingsPage.tsx'), 'utf8');
 
-test('the settings page has the image provider select with all four choices and saves every image field', () => {
+test('the settings page has the image provider select with all its choices and saves every image field', () => {
   assert.match(SRC, /<select value=\{imageProvider\}/);
-  for (const v of ['""', '"openai"', '"gemini"', '"qwen"']) assert.match(SRC, new RegExp(`<option value=${v}>`), `option ${v}`);
+  for (const v of ['""', '"openai"', '"gemini"', '"qwen"', '"openrouter"']) assert.match(SRC, new RegExp(`<option value=${v}>`), `option ${v}`);
   for (const key of ['image_provider: imageProvider', 'openai_image_model: openaiImageModel.trim()', 'gemini_image_model: geminiImageModel.trim()', 'qwen_api_key: qwenApiKey.trim()', 'qwen_base_url: qwenBaseUrl.trim()', 'qwen_image_model: qwenImageModel.trim()']) {
     assert.ok(SRC.includes(key), `saved: ${key}`);
   }
@@ -21,7 +21,7 @@ test('the settings page has the image provider select with all four choices and 
   assert.match(SRC, /visibleFields\.image\('qwen'\)/);
   assert.match(SRC, /visibleFields\.credentials\('qwen'\)/);
   assert.match(SRC, /qwen: Boolean\(s\.has_qwen_key\)/, 'the missing-key suffix works for Qwen too');
-  assert.match(SRC, /imageProvider,\s*showAll: showAllProviderFields/, 'visibility knows the pinned image provider');
+  assert.match(SRC, /imageProvider,\s*cguAirImageSubstitute:[^\n]+\n\s*showAll: showAllProviderFields/, 'visibility knows the pinned image provider and the CGU Air substitute');
   // Qwen runs as a separate service by default (this or another machine); DashScope is the alternative.
   assert.match(SRC, /<select value=\{qwenImageBackend\}/);
   assert.match(SRC, /<option value="local">/);
@@ -33,4 +33,22 @@ test('the settings page has the image provider select with all four choices and 
       assert.equal(typeof locale[k], 'string', k);
     }
   }
+});
+
+// CGU Air has no gpt-image: with CGU Air as the LLM and no pinned image provider, the page offers
+// where its images go instead, and saves that choice and the OpenRouter image model.
+test('the settings page offers the CGU Air image substitute and saves it with the OpenRouter image model', () => {
+  assert.match(SRC, /<select value=\{cguAirImageFallback\}/);
+  for (const v of ['""', '"openrouter"', '"openai"', '"gemini"', '"qwen"', '"cgu-air"']) {
+    assert.ok(new RegExp(`<option value=${v}>`).test(SRC), `substitute option ${v}`);
+  }
+  assert.ok(SRC.includes('cgu_air_image_fallback: cguAirImageFallback'), 'substitute saved');
+  assert.ok(SRC.includes('openrouter_image_model: openrouterImageModel.trim()'), 'OpenRouter image model saved');
+  assert.ok(SRC.includes("setCguAirImageFallback(s.cgu_air_image_fallback ?? '')"), 'substitute loaded');
+  assert.match(SRC, /imageProvider === '' && \(llmProvider === 'cgu-air' \|\| secondaryLlmProvider === 'cgu-air'\)/, 'shown only when CGU Air is an LLM role and images are not pinned');
+});
+
+test('the shared weekly quota block shows what was actually used, with a bar', () => {
+  assert.ok(SRC.includes(".replace('{used}', defaultSourceUsage.costUsd.toFixed(2))"));
+  assert.match(SRC, /defaultSourceUsage\.costUsd \/ defaultSourceUsage\.quotaUsd/);
 });

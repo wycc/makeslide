@@ -7,6 +7,7 @@ import {
   QWEN_DEFAULT_SIZE,
   geminiAspectRatioForSize,
   geminiImageClient,
+  openRouterImageClient,
   parseGeminiImageResponse,
   parseOpenAiSize,
   parseQwenImageResponse,
@@ -219,4 +220,52 @@ test('the Qwen-Image service (stub) answers the local adapter end to end, compos
   } finally {
     proc.kill();
   }
+});
+
+// OpenRouter stands in for gpt-image where CGU Air has none. Its Images API is `POST /images` for
+// both generating and editing (no `/images/edits`; inputs are `input_references` data URLs), and it
+// takes no OpenAI mask, so the mask rides along as one more reference plus MASK_HINT.
+test('OpenRouter adapter: POST /images, pixel size for openai/* models, edit inputs as input_references plus the mask hint', async () => {
+  const { fetch: fetchImpl, calls } = fakeFetch(() =>
+    new Response(JSON.stringify({ data: [{ b64_json: 'T1JJ', media_type: 'image/png' }], usage: { cost: 0.005 } }), { status: 200 }),
+  );
+  const client = openRouterImageClient({ apiKey: 'sk-or-test', baseUrl: 'https://openrouter.ai/api/v1/', timeoutMs: 5_000, fetchImpl });
+
+  const generated = await client.images.generate({ model: 'openai/gpt-image-2', prompt: 'a slide', size: '1536x1024', quality: 'low' } as never);
+  assert.equal(generated.data?.[0]?.b64_json, 'T1JJ');
+  assert.equal(calls[0]!.url, 'https://openrouter.ai/api/v1/images');
+  assert.equal((calls[0]!.init?.headers as Record<string, string>).authorization, 'Bearer sk-or-test');
+  const body = JSON.parse(String(calls[0]!.init?.body)) as Record<string, unknown>;
+  assert.deepEqual(body, { model: 'openai/gpt-image-2', prompt: 'a slide', n: 1, size: '1536x1024', quality: 'low' });
+
+  const image = await toFile(PNG_1PX, 'slide.png', { type: 'image/png' });
+  const mask = await toFile(PNG_1PX, 'mask.png', { type: 'image/png' });
+  await client.images.edit({ model: 'openai/gpt-image-2', prompt: 'replace the title', image, mask, size: '1536x1024' } as never);
+  const editBody = JSON.parse(String(calls[1]!.init?.body)) as { prompt: string; input_references: Array<{ type: string; image_url: { url: string } }> };
+  assert.equal(calls[1]!.url, 'https://openrouter.ai/api/v1/images', 'edits go to the same endpoint');
+  assert.equal(editBody.prompt, `replace the title${MASK_HINT}`);
+  assert.equal(editBody.input_references.length, 2, 'image + mask');
+  assert.deepEqual(editBody.input_references[0], { type: 'image_url', image_url: { url: `data:image/png;base64,${PNG_1PX.toString('base64')}` } });
+});
+
+test('OpenRouter adapter: non-OpenAI models get an aspect ratio instead of pixels; errors carry the status', async () => {
+  const { fetch: fetchImpl, calls } = fakeFetch(() =>
+    new Response(JSON.stringify({ data: [{ b64_json: 'UVc=' }] }), { status: 200 }),
+  );
+  const client = openRouterImageClient({ apiKey: 'k', timeoutMs: 5_000, fetchImpl });
+  await client.images.generate({ model: 'qwen/qwen-image-3', prompt: 'p', size: '1536x1024' } as never);
+  const body = JSON.parse(String(calls[0]!.init?.body)) as Record<string, unknown>;
+  assert.equal(calls[0]!.url, 'https://openrouter.ai/api/v1/images', 'default base URL');
+  assert.equal(body.aspect_ratio, '3:2');
+  assert.equal(body.size, undefined);
+
+  const failing = openRouterImageClient({
+    apiKey: 'k',
+    timeoutMs: 5_000,
+    fetchImpl: fakeFetch(() => new Response('{"error":{"message":"no credits"}}', { status: 402 })).fetch,
+  });
+  await assert.rejects(
+    failing.images.generate({ model: 'openai/gpt-image-2', prompt: 'p' } as never),
+    (err: Error & { status?: number }) => err.status === 402 && /OpenRouter image request failed: HTTP 402/.test(err.message),
+  );
 });

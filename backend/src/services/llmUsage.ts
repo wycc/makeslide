@@ -31,6 +31,40 @@ export function estimateLlmCostUsd(model: string, usage: { prompt_tokens: number
 }
 
 /**
+ * Rate the shared-key weekly quota charges for an LLM model missing from the table above.
+ *
+ * estimateLlmCostUsd returns undefined for those, which is fine for reports but left the quota
+ * counting nothing at all: the table only knows gpt-4o* and old Gemini, while the models actually
+ * in use (gpt-5.6-luna, gpt-6-sol, …) are newer — so on the demo deployment the weekly quota had
+ * never recorded a single cent of LLM use. A current flagship-class list price keeps the guard on
+ * the safe side.
+ */
+export const LLM_QUOTA_FALLBACK_PRICE_PER_1M_TOKENS = { input: 1.25, output: 10 } as const;
+
+/** estimateLlmCostUsd, falling back to LLM_QUOTA_FALLBACK_PRICE_PER_1M_TOKENS — for the quota only. */
+export function estimateLlmCostForQuotaUsd(model: string, usage: { prompt_tokens: number; completion_tokens: number }): number {
+  const known = estimateLlmCostUsd(model, usage);
+  if (known !== undefined) return known;
+  const p = LLM_QUOTA_FALLBACK_PRICE_PER_1M_TOKENS;
+  return (usage.prompt_tokens / 1_000_000) * p.input + (usage.completion_tokens / 1_000_000) * p.output;
+}
+
+/**
+ * Per-image price the quota charges when the service does not report a cost (OpenRouter does, in
+ * `usage.cost`; OpenAI, CGU Air and Gemini do not): gpt-image list prices for a 1024×1024 image by
+ * quality, scaled by pixel count. Approximate on purpose — like the TTS rates below it only guards
+ * the shared budget, it is not billing.
+ */
+const IMAGE_PRICE_1024_BY_QUALITY: Record<string, number> = { low: 0.011, medium: 0.042, high: 0.167 };
+
+export function estimateImageCostForQuotaUsd(params: { quality?: string | null; size?: string | null }): number {
+  const base = IMAGE_PRICE_1024_BY_QUALITY[(params.quality ?? '').trim().toLowerCase()] ?? IMAGE_PRICE_1024_BY_QUALITY.medium!;
+  const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec((params.size ?? '').trim());
+  const scale = m ? Math.max(1, (Number(m[1]) * Number(m[2])) / (1024 * 1024)) : 1;
+  return base * scale;
+}
+
+/**
  * Rough TTS pricing, per 1M input characters — used only to gate the shared default-source
  * weekly quota (services/defaultSourceQuota.ts), not for billing/accounting, so approximate
  * public list prices are fine. Unknown models fall back to a provider-level default rate rather

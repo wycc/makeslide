@@ -3,7 +3,9 @@ import type { SlaSettingsResponse, SlaTargetKind } from '../../types';
 
 export type AppLanguage = 'zh-TW' | 'en';
 export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter';
-export type ImageProvider = 'openai' | 'gemini' | 'qwen';
+export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter';
+/** Where images go instead of CGU Air: '' = automatic, 'cgu-air' = keep CGU Air. */
+export type CguAirImageFallback = '' | 'cgu-air' | ImageProvider;
 /** How the backend reaches audio.cpp: spawn its CLI, or POST to a running audiocpp_server. */
 export type AudioCppMode = 'auto' | 'cli' | 'server';
 /** Compute backend for the CLI mode — this is the CPU/GPU switch. */
@@ -89,6 +91,11 @@ export interface SystemAiSettings {
   openrouter_image_model?: string;
   /** '' = follow the LLM provider; 'openai' | 'gemini' | 'qwen' pin image generation to that service. */
   image_provider?: ImageProvider | '';
+  cgu_air_image_fallback?: CguAirImageFallback;
+  /** Read-only: the provider automatic mode resolves to right now; null = images stay on CGU Air. */
+  cgu_air_image_fallback_effective?: ImageProvider | null;
+  /** Read-only: the OpenRouter image model used when the field is blank (e.g. openai/gpt-image-2). */
+  openrouter_image_model_default?: string;
   openai_image_model?: string;
   gemini_image_model?: string;
   /** 'local' = the Qwen-Image-2.1 service (this or another machine); 'dashscope' = Alibaba Cloud's hosted API. */
@@ -175,6 +182,7 @@ export interface UpdateSystemAiSettingsPayload {
   openrouter_image_model?: string;
   /** '' = follow the LLM provider; 'openai' | 'gemini' | 'qwen' pin image generation to that service. */
   image_provider?: ImageProvider | '';
+  cgu_air_image_fallback?: CguAirImageFallback;
   openai_image_model?: string;
   gemini_image_model?: string;
   /** 'local' = the Qwen-Image-2.1 service (this or another machine); 'dashscope' = Alibaba Cloud's hosted API. */
