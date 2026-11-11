@@ -15,7 +15,7 @@ import { config } from '../../config';
 import { logger } from '../../logger';
 import { getOpenAIClient, transcribeAudioBufferWithWordTimestamps } from '../../services/openai';
 import { isGeminiVoiceName, normalizeGeminiVoiceName, parseMimeRateAndChannels, synthesizeGeminiSpeech } from '../../services/gemini';
-import { audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech } from '../../services/audiocpp';
+import { audioCppSettingsOf, audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech, withAudioCppDefaultSpeakerVoices } from '../../services/audiocpp';
 import { CGU_AIR_DEFAULT_TTS_MODEL, getRuntimeAiSettings, accountHasOwnProviderKey, globalSpeakerVoicesFor, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
 import {
   defaultTtsTone,
@@ -874,7 +874,11 @@ async function synthesizeOnePageWithProvider(
       const { speaker, text: stripped } = splitSpeakerPrefix(seg.text);
       text = stripped;
       segSpeaker = speaker;
-      const { speaker1Voice: globalS1, speaker2Voice: globalS2 } = globalSpeakerVoicesFor(provider, runtime);
+      const providerVoices = globalSpeakerVoicesFor(provider, runtime);
+      // audio.cpp: an empty pair on Qwen3-TTS gets the package's default male/female speakers,
+      // otherwise both hosts would collapse onto the one fallback speaker.
+      const { speaker1Voice: globalS1, speaker2Voice: globalS2 } =
+        provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices) : providerVoices;
       const resolved = resolveSpeakerVoiceDetailed({
         speaker,
         deckVoice: voice,
@@ -1264,8 +1268,11 @@ export async function synthesizeAudio(
   const runtime = getRuntimeAiSettings();
   const ttsModel =
     runtime.ttsProvider === 'gemini' ? 'gemini-tts' : ttsModelLabelFor(runtime.ttsProvider, runtime);
+  const runProviderVoices = globalSpeakerVoicesFor(runtime.ttsProvider, runtime);
   const { speaker1Voice: globalSpeaker1Voice, speaker2Voice: globalSpeaker2Voice } =
-    globalSpeakerVoicesFor(runtime.ttsProvider, runtime);
+    runtime.ttsProvider === 'audiocpp'
+      ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, runProviderVoices)
+      : runProviderVoices;
   const recordVoiceUsable =
     runtime.ttsProvider === 'openrouter' ? isGeminiVoiceName
     : runtime.ttsProvider === 'audiocpp' ? isAudioCppVoiceUsable

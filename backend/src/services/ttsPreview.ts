@@ -5,7 +5,7 @@ import path from 'node:path';
 import { config } from '../config';
 import { getRuntimeAiSettings, globalSpeakerVoicesFor, type TtsProvider } from './aiSettings';
 import { isGeminiVoiceName, normalizeGeminiVoiceName, parseMimeRateAndChannels, synthesizeGeminiSpeech } from './gemini';
-import { audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech } from './audiocpp';
+import { audioCppSettingsOf, audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech, withAudioCppDefaultSpeakerVoices } from './audiocpp';
 import { getOpenAIClient } from './openai';
 import { buildWavPcm16 } from './wav';
 import { withTtsPrompt } from './ttsLanguagePrompt';
@@ -59,7 +59,10 @@ function previewVoiceFor(params: {
 }): string {
   const { provider, speaker, formVoice, runtime } = params;
   const usesGeminiVoices = provider === 'gemini' || provider === 'openrouter';
-  const { speaker1Voice, speaker2Voice } = globalSpeakerVoicesFor(provider, runtime);
+  const providerVoices = globalSpeakerVoicesFor(provider, runtime);
+  // Preview what a run would use: audio.cpp's Qwen3 defaults fill an empty pair there too.
+  const { speaker1Voice, speaker2Voice } =
+    provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices) : providerVoices;
   const resolved = resolveSpeakerVoice({
     speaker,
     // Last resort. There is no deck here, so it is the provider's own default single voice —

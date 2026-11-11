@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { audioCppCheckoutFor, listInstalledAudioCppModels } from '../../services/audiocppModels';
+import { listInstalledAudioCppModels, resolveAudioCppCheckout } from '../../services/audiocppModels';
 import { canEditPdf } from './permissions';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -455,7 +455,8 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   // 對照 models/ 底下檔案是否存在（services/audiocppModels.ts）。
   app.get('/api/system/audiocpp/models', async (_request, reply) => {
     const runtime = getRuntimeAiSettings();
-    const checkout = audioCppCheckoutFor(runtime.audiocppTtsBinPath.trim() || config.audiocppTtsBinPath);
+    // 這個 checkout 沒裝（例如 demo 用的 git worktree）時，退回主 worktree 的 .audiocpp。
+    const checkout = resolveAudioCppCheckout(runtime.audiocppTtsBinPath.trim() || config.audiocppTtsBinPath);
     return reply.code(200).send({
       checkout,
       models_root: path.join(checkout, 'models'),
