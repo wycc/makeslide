@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 const brotliDecompressAsync = promisify(brotliDecompressRaw);
 import type { ChatCompletion, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type { ImagesResponse } from 'openai/resources/images';
 import {
   toOpenAiTools,
   executeAiTool,
@@ -16,11 +17,11 @@ import { z } from 'zod';
 import { config } from '../config';
 import { logger } from '../logger';
 import { callGeminiJson, callGeminiTextStream } from './gemini';
-import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
-import { geminiImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
+import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER, type ImageProvider, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
+import { geminiImageClient, openRouterImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
 export type { ImageApiClient, ImageRequestOptions } from './imageAdapters';
 import { currentAccountId, sanitizeAccountId } from './accountContext';
-import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, estimateLlmCostUsd } from './llmUsage';
+import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, estimateImageCostForQuotaUsd, estimateLlmCostForQuotaUsd } from './llmUsage';
 import { redactLogObject, redactTextForLog } from './logSanitizer';
 import { ApiKeyMissingError, isApiKeyMissingError } from './apiKeyErrors';
 import {
@@ -298,8 +299,18 @@ function providerImageModel(
   // known to serve; OpenRouter falls back to the OpenAI image model (lets it work out of the box
   // if the provider happens to accept it).
   if (provider === 'cgu-air') return settings.cguAirImageModel.trim() || CGU_AIR_DEFAULT_IMAGE_MODEL;
-  if (provider === 'openrouter') return settings.openrouterImageModel.trim() || config.openaiImageModel;
+  if (provider === 'openrouter') return settings.openrouterImageModel.trim() || openRouterDefaultImageModel();
   return settings.openaiImageModel.trim() || config.openaiImageModel;
+}
+
+/**
+ * OpenRouter's name for the OpenAI image model this app is configured with (`gpt-image-2` →
+ * `openai/gpt-image-2`): the same model the prompts were written for, served through OpenRouter's
+ * Images API. Already-qualified names are left alone.
+ */
+export function openRouterDefaultImageModel(openaiModel: string = config.openaiImageModel): string {
+  const m = openaiModel.trim() || 'gpt-image-2';
+  return m.includes('/') ? m : `openai/${m}`;
 }
 
 /** Every service getImageClient can hand back: the OpenAI-compatible ones plus the two adapters. */
@@ -354,10 +365,103 @@ function openAiImagesClient(client: OpenAI): ImageApiClient {
  */
 export function getImageClient(accountId: string = currentAccountId()): ImageGenerationTarget {
   const settings = getRuntimeAiSettings(accountId);
+  return withImageQuota(resolveImageTarget(settings, accountId), accountId, settings);
+}
+
+function resolveImageTarget(settings: RuntimeAiSettings, accountId: string): ImageGenerationTarget {
   // An explicit image provider (settings page "圖片供應商") pins images to that service; it does
   // not follow the LLM provider or its sticky failover (see resolveImageProviderFailover).
-  const pinned = settings.imageProvider;
-  if (pinned === 'gemini') {
+  if (settings.imageProvider) return imageTargetFor(settings.imageProvider, settings, accountId);
+  const selected = effectiveLlmProvider(settings);
+  // CGU Air no longer serves gpt-image: images that would follow the LLM there go to the
+  // configured (or first usable) substitute instead — see resolveCguAirImageFallback.
+  if (selected === 'cgu-air') {
+    const substitute = resolveCguAirImageFallback(settings, (p) => accountHasOwnProviderKey(accountId, p));
+    if (substitute) return imageTargetFor(substitute, settings, accountId);
+  }
+  const provider: OpenAiCompatibleProvider = selected === 'openai' || selected === 'cgu-air' ? selected : 'openai';
+  return {
+    client: openAiImagesClient(getOpenAIClient(accountId, provider)),
+    model: providerImageModel(settings, provider),
+    provider,
+  };
+}
+
+/**
+ * The image provider to use instead of CGU Air, or null to keep CGU Air.
+ *
+ * An explicit CGU_AIR_IMAGE_FALLBACK wins (its missing key then surfaces as that provider's
+ * ApiKeyMissingError, which names what to fix). Automatic picks the first of
+ * CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER with a key — OpenRouter first because it serves the very model
+ * (openai/gpt-image-2) the prompts are tuned for — and keeps CGU Air when none has one, i.e. exactly
+ * the old behaviour for accounts that only ever configured CGU Air.
+ */
+export function resolveCguAirImageFallback(
+  settings: Pick<RuntimeAiSettings, 'cguAirImageFallback' | 'openrouterApiKey' | 'openaiApiKey' | 'geminiApiKey'>,
+  ownsKey: (provider: ImageProvider) => boolean = () => true,
+): ImageProvider | null {
+  const choice = settings.cguAirImageFallback;
+  if (choice === 'cgu-air') return null;
+  if (choice) return choice;
+  const hasKey: Record<string, string> = {
+    openrouter: settings.openrouterApiKey,
+    openai: settings.openaiApiKey,
+    gemini: settings.geminiApiKey,
+  };
+  const usable = CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER.filter((p) => (hasKey[p] ?? '').trim());
+  // The account's own keys first; only then a server default — in practice the system OpenRouter
+  // key, which counts against the account's shared weekly quota (see meteredDefaultSourceImages).
+  return usable.find((p) => ownsKey(p)) ?? usable[0] ?? null;
+}
+
+/**
+ * Wraps an image client that runs on a *system* key with the shared weekly quota — the same budget
+ * LLM and TTS use on system keys (defaultSourceQuota.ts): refuses up front once the week is spent,
+ * and charges each image afterwards. The charge is the cost the service reports when it reports one
+ * (OpenRouter's `usage.cost`), else estimateImageCostForQuotaUsd. Failed calls are not charged.
+ *
+ * Before this, images were the one kind of system-key use the quota never saw — and the costliest.
+ */
+export function meteredDefaultSourceImages(client: ImageApiClient, accountId: string): ImageApiClient {
+  const guard = () => {
+    const usage = getAccountWeeklyUsage(accountId);
+    if (usage.remainingUsd <= 0) throw new DefaultSourceQuotaExceededError(defaultSourceQuotaExceededMessage(usage));
+  };
+  const charge = (res: ImagesResponse, params: { quality?: string | null; size?: string | null; n?: number | null }) => {
+    const reported = Number((res.usage as { cost?: unknown } | undefined)?.cost);
+    const images = Math.max(1, res.data?.length ?? params.n ?? 1);
+    recordDefaultSourceCost(
+      accountId,
+      Number.isFinite(reported) && reported > 0 ? reported : images * estimateImageCostForQuotaUsd(params),
+    );
+    return res;
+  };
+  return {
+    images: {
+      generate: async (params, options) => { guard(); return charge(await client.images.generate(params, options), params); },
+      edit: async (params, options) => { guard(); return charge(await client.images.edit(params, options), params); },
+    },
+  };
+}
+
+/**
+ * Whether image calls to `provider` run on a system key for this account (and so count against the
+ * shared quota). A local Qwen-Image service has no key and costs nothing to the operator's budget.
+ */
+function imagesUseSystemKey(accountId: string, provider: ImageProvider | 'cgu-air', settings: RuntimeAiSettings): boolean {
+  if (provider === 'qwen' && settings.qwenImageBackend !== 'dashscope') return false;
+  return !accountHasOwnProviderKey(accountId, provider);
+}
+
+/** `target` with its client metered when it runs on a system key. */
+function withImageQuota(target: ImageGenerationTarget, accountId: string, settings: RuntimeAiSettings): ImageGenerationTarget {
+  if (!imagesUseSystemKey(accountId, target.provider, settings)) return target;
+  return { ...target, client: meteredDefaultSourceImages(target.client, accountId) };
+}
+
+/** The client + model for one explicitly chosen image provider. */
+function imageTargetFor(provider: ImageProvider, settings: RuntimeAiSettings, accountId: string): ImageGenerationTarget {
+  if (provider === 'gemini') {
     const apiKey = settings.geminiApiKey.trim();
     if (!apiKey) throw new ApiKeyMissingError('Gemini', 'GEMINI_API_KEY is not set — cannot generate images with Gemini. Update settings and retry.');
     return {
@@ -366,7 +470,7 @@ export function getImageClient(accountId: string = currentAccountId()): ImageGen
       provider: 'gemini',
     };
   }
-  if (pinned === 'qwen') {
+  if (provider === 'qwen') {
     const apiKey = settings.qwenApiKey.trim();
     const model = settings.qwenImageModel.trim() || QWEN_DEFAULT_IMAGE_MODEL;
     if (settings.qwenImageBackend === 'dashscope') {
@@ -384,16 +488,17 @@ export function getImageClient(accountId: string = currentAccountId()): ImageGen
       provider: 'qwen',
     };
   }
-  if (pinned === 'openai') {
-    return { client: openAiImagesClient(getOpenAIClient(accountId, 'openai')), model: providerImageModel(settings, 'openai'), provider: 'openai' };
+  if (provider === 'openrouter') {
+    const apiKey = settings.openrouterApiKey.trim();
+    if (!apiKey) throw new ApiKeyMissingError('OpenRouter', 'OPENROUTER_API_KEY is not set — cannot generate images with OpenRouter. Update settings and retry.');
+    const client = openRouterImageClient({ apiKey, baseUrl: settings.openrouterBaseUrl, timeoutMs: config.openaiRequestTimeoutMs });
+    return {
+      client,
+      model: providerImageModel(settings, 'openrouter'),
+      provider: 'openrouter',
+    };
   }
-  const selected = effectiveLlmProvider(settings);
-  const provider: OpenAiCompatibleProvider = selected === 'openai' || selected === 'cgu-air' ? selected : 'openai';
-  return {
-    client: openAiImagesClient(getOpenAIClient(accountId, provider)),
-    model: providerImageModel(settings, provider),
-    provider,
-  };
+  return { client: openAiImagesClient(getOpenAIClient(accountId, 'openai')), model: providerImageModel(settings, 'openai'), provider: 'openai' };
 }
 
 export function providerLabel(provider: ImageTargetProvider): string {
@@ -700,8 +805,7 @@ function assertDefaultSourceQuotaAvailable(accountId: string, provider: LlmProvi
 /** Records this call's estimated cost against the account's weekly quota, only when it actually used the shared default key for `provider` (own-key usage is never metered). */
 function recordDefaultSourceLlmUsage(accountId: string, provider: LlmProvider, model: string, usage: TokenUsage): void {
   if (accountHasOwnProviderKey(accountId, provider)) return;
-  const cost = estimateLlmCostUsd(model, usage);
-  if (cost !== undefined) recordDefaultSourceCost(accountId, cost);
+  recordDefaultSourceCost(accountId, estimateLlmCostForQuotaUsd(model, usage));
 }
 
 // ── AI tool-calling (function-calling) support ──────────────────────────────────

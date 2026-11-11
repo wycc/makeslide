@@ -3,10 +3,12 @@ import { config } from '../config';
 import { sanitizeAccountId } from './accountContext';
 
 /**
- * Gates how much of the shared server-wide default LLM/TTS key an account that hasn't configured
- * its own key (see aiSettings.ts's accountHasOwnProviderKey) may use per week, so one busy
- * account can't exhaust the operator's shared budget for everyone else. Accounts with their own
- * key are never gated here — see the call sites in openai.ts / synthesizeAudio.ts.
+ * Gates how much of the shared server-wide default keys an account that hasn't configured its own
+ * key (see aiSettings.ts's accountHasOwnProviderKey) may use per week, so one busy account can't
+ * exhaust the operator's shared budget for everyone else. One budget covers every kind of use on a
+ * system key — LLM calls, TTS, and images (including the OpenRouter images that stand in for CGU
+ * Air's missing gpt-image); accounts with their own key for a provider are never gated for it.
+ * Call sites: openai.ts (chat, images), synthesizeAudio.ts (TTS).
  *
  * The reset boundary ("every Thursday") is computed on read from the wall clock, the same way
  * routes/pdfs/monthly-cost.ts derives its month-start boundary — there is no background job that
@@ -95,3 +97,4 @@ export function isDefaultSourceQuotaExceededError(err: unknown): err is DefaultS
 export function defaultSourceQuotaExceededMessage(usage: AccountWeeklyUsage): string {
   return `本週共用 AI 額度已用完（$${usage.costUsd.toFixed(2)} / $${usage.quotaUsd.toFixed(2)}），將於 ${usage.nextReset}（UTC）自動重置；如需不受限制使用，請於「設定」新增自己的 API Key。`;
 }
+

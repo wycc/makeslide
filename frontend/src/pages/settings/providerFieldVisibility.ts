@@ -24,6 +24,12 @@ export interface ProviderSelection {
   secondaryTtsProvider: string;
   /** '' = images follow the LLM provider; otherwise the pinned image provider ('openai' | 'gemini' | 'qwen'). */
   imageProvider?: string;
+  /**
+   * The provider images go to instead of CGU Air (already resolved: automatic mode's current pick),
+   * or '' when they stay on CGU Air. Only matters when CGU Air is an LLM role and no image provider
+   * is pinned — then that provider's key and image model are what images actually need.
+   */
+  cguAirImageSubstitute?: string;
   showAll?: boolean;
 }
 
@@ -46,10 +52,14 @@ export function providerFieldVisibility(selection: ProviderSelection): ProviderF
   const llm = new Set([selection.llmProvider, selection.secondaryLlmProvider].filter(Boolean));
   const tts = new Set([selection.ttsProvider, selection.secondaryTtsProvider].filter(Boolean));
   const pinnedImage = selection.imageProvider ?? '';
-  // A pinned image provider needs its credentials too (Qwen has no other role that could reveal its key).
-  const image = (provider: string) => (pinnedImage ? pinnedImage === provider : llm.has(provider));
+  const substitute = !pinnedImage && llm.has('cgu-air') ? (selection.cguAirImageSubstitute ?? '') : '';
+  // A pinned image provider needs its credentials too (Qwen has no other role that could reveal its key);
+  // so does the provider standing in for CGU Air's images.
+  const isSubstitute = (provider: string) => substitute !== '' && substitute === provider;
+  const image = (provider: string) => (pinnedImage ? pinnedImage === provider : llm.has(provider) || isSubstitute(provider));
   return {
-    credentials: (provider) => showAll || llm.has(provider) || tts.has(provider) || (pinnedImage !== '' && pinnedImage === provider),
+    credentials: (provider) =>
+      showAll || llm.has(provider) || tts.has(provider) || (pinnedImage !== '' && pinnedImage === provider) || isSubstitute(provider),
     llm: (provider) => showAll || llm.has(provider),
     tts: (provider) => showAll || tts.has(provider),
     image: (provider) => showAll || image(provider),

@@ -227,6 +227,85 @@ export function geminiImageClient(opts: { apiKey: string; timeoutMs: number; fet
   };
 }
 
+export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+
+/**
+ * Image generation through OpenRouter's Images API (`POST /images`).
+ *
+ * Added as the stand-in for gpt-image where the account's own provider has none (CGU Air dropped
+ * its image models): OpenRouter serves `openai/gpt-image-2` itself — the model every prompt here
+ * was tuned on — plus Qwen-Image, FLUX, Seedream and the rest under the same request shape.
+ *
+ * Not the SDK's `images.generate`/`images.edit`: OpenRouter has no `/images/edits`, and editing is
+ * the same `POST /images` with the inputs as `input_references` (data URLs). It takes no OpenAI
+ * mask either (its `markup` overlay has the opposite meaning and only some models honour it), so a
+ * mask travels as one more reference plus MASK_HINT, as on Gemini. Size: OpenAI's models take
+ * explicit pixels; several others reject them, so those get the nearest aspect ratio instead.
+ */
+export function openRouterImageClient(opts: { apiKey: string; baseUrl?: string; timeoutMs: number; fetchImpl?: typeof fetch }): ImageApiClient {
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const endpoint = `${(opts.baseUrl?.trim() || OPENROUTER_DEFAULT_BASE_URL).replace(/\/+$/, '')}/images`;
+
+  const call = async (
+    params: { model?: string | null; prompt: string; size?: string | null; quality?: string | null; n?: number | null },
+    inputDataUrls: string[],
+    options: ImageRequestOptions | undefined,
+  ): Promise<ImagesResponse> => {
+    const model = params.model ?? '';
+    const isOpenAiModel = model.startsWith('openai/');
+    const aspectRatio = geminiAspectRatioForSize(params.size);
+    const body: Record<string, unknown> = {
+      model,
+      prompt: params.prompt,
+      n: params.n ?? 1,
+      ...(isOpenAiModel && parseOpenAiSize(params.size) ? { size: params.size } : {}),
+      ...(!isOpenAiModel && aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+      ...(params.quality && params.quality !== 'auto' ? { quality: params.quality } : {}),
+      ...(inputDataUrls.length > 0
+        ? { input_references: inputDataUrls.map((url) => ({ type: 'image_url', image_url: { url } })) }
+        : {}),
+    };
+    const startedAt = Date.now();
+    const resp = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.apiKey}` },
+      body: JSON.stringify(body),
+      signal: timeoutSignal(options, opts.timeoutMs),
+    });
+    logger.info({ provider: 'openrouter', model, status: resp.status, latencyMs: Date.now() - startedAt, inputImages: inputDataUrls.length }, 'OpenRouter image request');
+    if (!resp.ok) throw httpError(`OpenRouter image request failed: HTTP ${resp.status} ${await readErrorSnippet(resp)}`.trim(), resp.status);
+    const json = (await resp.json()) as { data?: Array<{ b64_json?: string; url?: string }>; usage?: ImagesResponse['usage'] };
+    const first = json.data?.[0];
+    let b64 = first?.b64_json ?? '';
+    if (!b64 && first?.url) {
+      const dataUrl = /^data:[^;]+;base64,(.*)$/s.exec(first.url);
+      if (dataUrl) b64 = dataUrl[1]!;
+      else {
+        const img = await fetchImpl(first.url, { signal: timeoutSignal(options, opts.timeoutMs) });
+        if (!img.ok) throw httpError(`OpenRouter image download failed: HTTP ${img.status}`, img.status);
+        b64 = Buffer.from(await img.arrayBuffer()).toString('base64');
+      }
+    }
+    if (!b64) throw new Error(`OpenRouter returned no image (${JSON.stringify(json).slice(0, 300)})`);
+    return { ...imagesResponse(b64), ...(json.usage ? { usage: json.usage } : {}) };
+  };
+
+  return {
+    images: {
+      generate: (params, options) => call(params, [], options),
+      edit: async (params, options) => {
+        const inputs = await Promise.all(uploadablesOf(params.image).map((f) => uploadableToDataUrl(f)));
+        let prompt = params.prompt;
+        if (params.mask) {
+          inputs.push(await uploadableToDataUrl(params.mask));
+          prompt += MASK_HINT;
+        }
+        return call({ ...params, prompt }, inputs, options);
+      },
+    },
+  };
+}
+
 /** Qwen-Image through DashScope's synchronous multimodal-generation endpoint. */
 export function qwenImageClient(opts: { apiKey: string; baseUrl: string; timeoutMs: number; fetchImpl?: typeof fetch }): ImageApiClient {
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
