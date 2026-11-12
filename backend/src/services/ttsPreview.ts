@@ -3,7 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { config } from '../config';
-import { getRuntimeAiSettings, globalSpeakerVoicesFor, type TtsProvider } from './aiSettings';
+import { accountHasOwnProviderKey, getRuntimeAiSettings, globalSpeakerVoicesFor, type TtsProvider } from './aiSettings';
+import { currentAccountId } from './accountContext';
+import {
+  DefaultSourceQuotaExceededError,
+  defaultSourceQuotaExceededMessage,
+  getAccountWeeklyUsage,
+  recordDefaultSourceCost,
+} from './defaultSourceQuota';
+import { estimateTtsCostUsd } from './llmUsage';
 import { isGeminiVoiceName, normalizeGeminiVoiceName, parseMimeRateAndChannels, synthesizeGeminiSpeech } from './gemini';
 import { audioCppSettingsOf, audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech, withAudioCppDefaultSpeakerVoices } from './audiocpp';
 import { getOpenAIClient } from './openai';
@@ -143,7 +151,22 @@ export async function synthesizeTtsPreview(params: {
     runtime,
   });
 
+  // A preview on a system key is real spending on the operator's key like any other speech: it
+  // is gated by, and charged to, the shared weekly quota (it used to be neither).
+  const accountId = currentAccountId();
+  const onSystemKey = params.provider !== 'audiocpp' && !accountHasOwnProviderKey(accountId, params.provider);
+  if (onSystemKey) {
+    const usage = getAccountWeeklyUsage(accountId);
+    if (usage.remainingUsd <= 0) throw new DefaultSourceQuotaExceededError(defaultSourceQuotaExceededMessage(usage));
+  }
   const raw = await synthesizeRaw({ provider: params.provider, voice, persona, text, runtime });
+  if (onSystemKey) {
+    // The persona travels with the text as instructions, so it counts as input too.
+    recordDefaultSourceCost(
+      accountId,
+      estimateTtsCostUsd(params.provider, ttsModelLabelFor(params.provider, runtime), text.length + persona.length),
+    );
+  }
   // There is no deck here, so the speed a deck would use is the global default — the same value
   // synthesizeAudio falls back to when a deck has none of its own.
   const levelled = await levelLikeTheDeck(

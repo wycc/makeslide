@@ -64,34 +64,80 @@ export function estimateImageCostForQuotaUsd(params: { quality?: string | null; 
   return base * scale;
 }
 
-/**
- * Rough TTS pricing, per 1M input characters — used only to gate the shared default-source
- * weekly quota (services/defaultSourceQuota.ts), not for billing/accounting, so approximate
- * public list prices are fine. Unknown models fall back to a provider-level default rate rather
- * than `undefined`, unlike estimateLlmCostUsd — a quota guard silently counting nothing for an
- * unrecognised TTS model would let usage bypass it entirely, whereas an LLM cost that's merely
- * absent from LlmUsageSummary is just a reporting gap.
- */
+/** Character-priced TTS models: USD per 1M input characters (OpenAI list prices). */
 const TTS_PRICE_PER_1M_CHARS: Record<string, number> = {
   'tts-1': 15,
   'tts-1-hd': 30,
-  'gpt-4o-mini-tts': 12,
 };
 const TTS_PRICE_PER_1M_CHARS_DEFAULT: Record<TtsProvider, number> = {
   openai: 15,
   gemini: 15,
-  // OpenRouter bills per token rather than per character; this per-character figure is only
-  // the fallback used for the rough in-app cost estimate, kept in line with the others.
+  // Used only for OpenRouter models priced per character (most non-Google speech models there list
+  // about $15 per 1M characters); its Gemini models are token-priced, see below.
   openrouter: 15,
-  // CGU Air forwards to OpenAI's TTS; the model table above usually decides the rate anyway.
+  // CGU Air forwards to OpenAI's TTS; the model tables usually decide the rate anyway.
   'cgu-air': 15,
   // audio.cpp runs on the operator's own hardware: no per-character price exists, and counting a
   // notional one would eat into a quota that is there to bound spending on a shared API key.
   audiocpp: 0,
 };
 
-export function estimateTtsCostUsd(provider: TtsProvider, model: string, chars: number): number {
-  const rate = TTS_PRICE_PER_1M_CHARS[model] ?? TTS_PRICE_PER_1M_CHARS_DEFAULT[provider];
+/**
+ * Token-priced TTS models: USD per 1M input (text) and output (audio) tokens.
+ *
+ * Gemini TTS — called directly or through OpenRouter — bills the generated *audio* as output tokens,
+ * which is nearly the whole cost. The quota used to charge these at the flat $15 per 1M characters,
+ * about a fifth of the real price: on 2026-11-12 two pages (587 characters, 93 s of audio) were
+ * charged $0.0088 while OpenRouter billed about $0.047. Prices from OpenRouter's model list
+ * (2026-11-12); the keys are matched without the `google/` prefix so direct Gemini names match too.
+ */
+const TTS_TOKEN_PRICE_PER_1M: Record<string, { input: number; output: number }> = {
+  'gemini-3.1-flash-tts-preview': { input: 1, output: 20 },
+  'gemini-3.8-flash-tts': { input: 0.5, output: 9 },
+  'gemini-3.8-flash-lite-tts': { input: 0.5, output: 6 },
+  'gemini-2.5-flash-preview-tts': { input: 0.5, output: 10 },
+  'gemini-2.5-pro-preview-tts': { input: 1, output: 20 },
+};
+/** Unknown Gemini TTS models are charged like the dearest flash one, to keep the guard on the safe side. */
+const GEMINI_TTS_FALLBACK_PRICE_PER_1M = { input: 1, output: 20 } as const;
+/** Gemini represents audio as 25 tokens per second (checked against OpenRouter's bill on 2026-11-12). */
+export const GEMINI_AUDIO_TOKENS_PER_SECOND = 25;
+/**
+ * gpt-4o-mini-tts: $0.60 per 1M text tokens plus audio output that OpenAI prices at about $0.015 per
+ * minute — a per-character rate can't express that either.
+ */
+const GPT_4O_MINI_TTS = { inputPer1M: 0.6, audioPerSecond: 0.015 / 60 } as const;
+/**
+ * Speech rate used when the audio length is unknown (e.g. a preview): ~6 CJK characters a second
+ * on the 2026-11-12 decks; 5 errs towards a longer clip, i.e. a higher charge.
+ */
+const ESTIMATED_CHARS_PER_SECOND = 5;
+
+function isGeminiTtsModel(provider: TtsProvider, model: string): boolean {
+  if (provider === 'gemini') return true;
+  return provider === 'openrouter' && /^google\//i.test(model.trim());
+}
+
+/**
+ * Estimated USD cost of one TTS request, for the shared-key quota and reports. `durationSeconds`
+ * is the length of the audio produced; it decides the price of token-priced models (Gemini TTS,
+ * gpt-4o-mini-tts) and is estimated from `chars` when not known. Text tokens are counted as one
+ * per character, which over-counts English a little and fits CJK.
+ */
+export function estimateTtsCostUsd(provider: TtsProvider, model: string, chars: number, durationSeconds?: number | null): number {
+  if (provider === 'audiocpp') return 0;
+  const seconds = typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+    ? durationSeconds
+    : chars / ESTIMATED_CHARS_PER_SECOND;
+  const bareModel = model.trim().replace(/^google\//i, '').toLowerCase();
+  if (isGeminiTtsModel(provider, model)) {
+    const price = TTS_TOKEN_PRICE_PER_1M[bareModel] ?? GEMINI_TTS_FALLBACK_PRICE_PER_1M;
+    return (chars / 1_000_000) * price.input + ((seconds * GEMINI_AUDIO_TOKENS_PER_SECOND) / 1_000_000) * price.output;
+  }
+  if (bareModel === 'gpt-4o-mini-tts') {
+    return (chars / 1_000_000) * GPT_4O_MINI_TTS.inputPer1M + seconds * GPT_4O_MINI_TTS.audioPerSecond;
+  }
+  const rate = TTS_PRICE_PER_1M_CHARS[bareModel] ?? TTS_PRICE_PER_1M_CHARS_DEFAULT[provider];
   return (chars / 1_000_000) * rate;
 }
 
