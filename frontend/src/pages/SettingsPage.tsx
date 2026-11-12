@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { GroupsManager } from '../components/GroupsManager';
 import { AudioCppVoiceField } from './settings/AudioCppVoiceField';
 import { AudioCppModelField } from './settings/AudioCppModelField';
+import { CguAirModelField } from './settings/CguAirModelField';
 import { providerFieldVisibility } from './settings/providerFieldVisibility';
 import {
   ApiError,
@@ -132,6 +133,8 @@ export default function SettingsPage() {
   const [openaiLlmModel, setOpenaiLlmModel] = useState('gpt-5.6-luna');
   const [geminiLlmModel, setGeminiLlmModel] = useState('gemini-2.0-flash');
   const [cguAirLlmModel, setCguAirLlmModel] = useState('gpt-5.6-luna');
+  // 存檔後（可能剛換了 CGU Air 金鑰）重新讀一次 CGU Air 的模型清單。
+  const [cguAirModelsReload, setCguAirModelsReload] = useState(0);
   const [cguAirImageModel, setCguAirImageModel] = useState('');
   // 圖片供應商：'' = 跟著 LLM 供應商走（原本的行為）；否則固定用該服務產圖。
   const [imageProvider, setImageProvider] = useState<'' | ImageProvider>('');
@@ -482,6 +485,7 @@ export default function SettingsPage() {
       setCguAirApiKey(updated.cgu_air_api_key ?? '');
       setOpenrouterApiKey(updated.openrouter_api_key ?? '');
       setQwenApiKey(updated.qwen_api_key ?? '');
+      setCguAirModelsReload((n) => n + 1);
       window.setTimeout(() => navigate('/'), 300);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t('settings.saveError'));
@@ -1328,7 +1332,18 @@ export default function SettingsPage() {
                   ) : null}
                   {visibleFields.llm('cgu-air') ? (
                     <>
-                      <label className="block text-sm text-text">CGU Air LLM Model<input value={cguAirLlmModel} onChange={(e) => setCguAirLlmModel(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /></label>
+                      <CguAirModelField
+                        value={cguAirLlmModel}
+                        onChange={setCguAirLlmModel}
+                        reloadKey={cguAirModelsReload}
+                        labels={{
+                          groupOpenai: t('settings.cguAirModelGroupOpenai'),
+                          groupLocal: t('settings.cguAirModelGroupLocal'),
+                          missing: t('settings.cguAirModelMissing'),
+                          loading: t('settings.cguAirModelLoading'),
+                          fallback: t('settings.cguAirModelFallback'),
+                        }}
+                      />
                       <label className="block text-sm text-text">{t('settings.cguAirImageModelLabel')}<input value={cguAirImageModel} onChange={(e) => setCguAirImageModel(e.target.value)} placeholder={t('settings.cguAirImageModelPlaceholder')} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.cguAirImageModelHint')}</span></label>
                     </>
                   ) : null}
