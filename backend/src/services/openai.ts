@@ -764,11 +764,13 @@ export function shouldFailOverLlm(err: unknown): boolean {
 }
 
 /**
- * Providers tried, in this order, after the selected one and the configured secondary — only
- * those with a key (the account's own keys before system ones). This is what lets an account
- * that never set a secondary provider keep working when its provider goes down.
+ * The last resort after the selected provider and the configured secondary: OpenRouter, which the
+ * system provides by default under the shared weekly quota (assertDefaultSourceQuotaAvailable
+ * meters it; when the quota is spent the call fails with DEFAULT_SOURCE_QUOTA_EXCEEDED). Other
+ * providers are never picked automatically — only the ones the account chose. This is what lets an
+ * account that never set a secondary provider keep working when its provider goes down.
  */
-export const LLM_AUTO_FALLBACK_ORDER: readonly LlmProvider[] = ['openrouter', 'openai', 'gemini', 'cgu-air'];
+export const LLM_AUTO_FALLBACK_PROVIDER: LlmProvider = 'openrouter';
 
 /** How long a provider that just failed is tried last instead of first (per account). */
 const LLM_PROVIDER_COOLDOWN_MS = 2 * 60 * 1000;
@@ -798,7 +800,7 @@ function llmProviderHasKey(settings: RuntimeAiSettings, provider: LlmProvider): 
 
 /**
  * The providers an LLM call tries, in order: `first` (the run's sticky choice or the selected
- * provider), the configured secondary, then LLM_AUTO_FALLBACK_ORDER limited to providers with a
+ * provider), the configured secondary, then LLM_AUTO_FALLBACK_PROVIDER (OpenRouter) when it has a
  * key. A provider that failed within the last two minutes moves to the back, so while CGU Air is
  * down each request does not wait for it to fail again before reaching the one that works. With a
  * test stub client injected only `first` and the secondary are tried — the stub stands for every
@@ -816,10 +818,8 @@ export function llmFailoverChain(
     if (p && !chain.includes(p)) chain.push(p);
   };
   add(settings.secondaryLlmProvider);
-  if (!hasTestOpenAIClient()) {
-    const usable = LLM_AUTO_FALLBACK_ORDER.filter((p) => llmProviderHasKey(settings, p));
-    for (const p of usable) if (accountHasOwnProviderKey(accountId, p)) add(p);
-    for (const p of usable) add(p);
+  if (!hasTestOpenAIClient() && llmProviderHasKey(settings, LLM_AUTO_FALLBACK_PROVIDER)) {
+    add(LLM_AUTO_FALLBACK_PROVIDER);
   }
   const ready = chain.filter((p) => !isLlmProviderCoolingDown(accountId, p));
   const cooling = chain.filter((p) => isLlmProviderCoolingDown(accountId, p));
