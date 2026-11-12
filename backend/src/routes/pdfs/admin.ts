@@ -16,7 +16,7 @@ import {
   getAccountOwnApiKeys,
 } from '../../services/aiSettings';
 import { invalidateOpenAIClientCache, openRouterDefaultImageModel, resolveCguAirImageFallback, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
-import { getAccountWeeklyUsage } from '../../services/defaultSourceQuota';
+import { getAccountWeeklyUsage, isDefaultSourceQuotaExceededError } from '../../services/defaultSourceQuota';
 import { invalidateCguAirModelCache, listCguAirLlmModels } from '../../services/cguAirModels';
 import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
@@ -458,6 +458,9 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         .header('cache-control', 'no-store')
         .send(preview.audio);
     } catch (err) {
+      if (isDefaultSourceQuotaExceededError(err)) {
+        return reply.code(429).send(errorResponse('DEFAULT_SOURCE_QUOTA_EXCEEDED', err.message));
+      }
       request.log.warn({ err, provider }, 'tts-preview: synthesis failed');
       return reply.code(502).send(errorResponse('TTS_FAILED', err instanceof Error ? err.message : String(err)));
     }

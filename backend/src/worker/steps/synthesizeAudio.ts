@@ -1152,7 +1152,8 @@ async function synthesizeOnePageWithProvider(
       if (usingDefaultKey) {
         recordDefaultSourceCost(
           accountId,
-          estimateTtsCostUsd(provider, ttsModelLabelFor(provider, runtime), input.length),
+          // The audio's length prices token-billed TTS (Gemini, gpt-4o-mini-tts) — see llmUsage.ts.
+          estimateTtsCostUsd(provider, ttsModelLabelFor(provider, runtime), input.length, duration),
         );
       }
 
