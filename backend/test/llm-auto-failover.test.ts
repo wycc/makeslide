@@ -1,7 +1,7 @@
 /**
  * When the selected LLM provider is down (5xx / connection error after the SDK's retries) or
- * refuses for good (key, quota), the call moves on to the next provider with a key instead of
- * stopping — the configured secondary first, then LLM_AUTO_FALLBACK_ORDER. 2026-11-12: CGU Air's
+ * refuses for good (key, quota), the call moves on instead of stopping — the configured secondary
+ * first, then the system's default OpenRouter (metered by the shared weekly quota), nothing else. 2026-11-12: CGU Air's
  * gateway answered every model with 503 and the prompt outline chat simply failed, although the
  * system OpenRouter key was set.
  */
@@ -45,17 +45,22 @@ test('isProviderUnavailableError: 5xx, 429, connection errors and gone models �
   assert.equal(shouldFailOverLlm(new APIError(401, {}, 'Incorrect API key', undefined)), true);
 });
 
-test('failover chain: selected, secondary, then the providers that have a key', async () => {
+test('failover chain: selected, secondary, then only OpenRouter — other keyed providers are not picked', async () => {
   await withSystemKeys({ openrouterApiKey: 'sys-or', geminiApiKey: 'sys-gemini' }, () => {
     resetLlmProviderCooldownForTest();
     const account = 'llm-auto-failover-chain-01';
     setRuntimeAiSettings(account, { llmProvider: 'cgu-air', secondaryLlmProvider: '', cguAirApiKey: 'own-cgu', openaiApiKey: 'own-openai' });
     const settings = getRuntimeAiSettings(account);
-    assert.deepEqual(llmFailoverChain(settings, 'cgu-air', account), ['cgu-air', 'openrouter', 'openai', 'gemini']);
+    assert.deepEqual(llmFailoverChain(settings, 'cgu-air', account), ['cgu-air', 'openrouter']);
 
     const withSecondary = 'llm-auto-failover-chain-02';
     setRuntimeAiSettings(withSecondary, { llmProvider: 'cgu-air', secondaryLlmProvider: 'gemini', cguAirApiKey: 'own-cgu' });
     assert.deepEqual(llmFailoverChain(getRuntimeAiSettings(withSecondary), 'cgu-air', withSecondary), ['cgu-air', 'gemini', 'openrouter']);
+  });
+  await withSystemKeys({ geminiApiKey: 'sys-gemini' }, () => {
+    const noOpenRouter = 'llm-auto-failover-chain-03';
+    setRuntimeAiSettings(noOpenRouter, { llmProvider: 'cgu-air', secondaryLlmProvider: '', cguAirApiKey: 'own-cgu', openrouterApiKey: '' });
+    assert.deepEqual(llmFailoverChain(getRuntimeAiSettings(noOpenRouter), 'cgu-air', noOpenRouter), ['cgu-air'], 'no OpenRouter key anywhere: nothing to fall back to');
   });
 });
 
