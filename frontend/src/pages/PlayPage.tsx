@@ -3573,7 +3573,13 @@ export default function PlayPage() {
             });
           }
         }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
+        onTimeUpdate={(e) => {
+          // 這頁的語音載不起來時，播放時間由動畫計時器推進；每次重試載入音檔，瀏覽器都會送出
+          // currentTime=0 的 timeupdate，若照單全收，動畫每 ~0.8 秒就被拉回第一個畫面
+          // （2026-11-12，XWa9U7auJD）。
+          if (!currentPageAudioUsable) return;
+          setCurrentTime(e.currentTarget.currentTime || 0);
+        }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={handleEnded}

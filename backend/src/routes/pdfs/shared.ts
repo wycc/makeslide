@@ -781,6 +781,23 @@ export function timingRowsToPageMap(rows: Array<{
   return map;
 }
 
+
+/**
+ * Whether a page's narration file is really there. `audio_path` is assigned when a page is created
+ * (a blank slide gets `pages/<uid>.m4a` up front) and stays set when narration was never made or
+ * TTS was skipped. Advertising that as `audio_url` made the player fetch a 404 and retry every
+ * ~0.8 s; each retry reset the media element's time to 0, which dragged a no-audio animation back
+ * to its first frame (2026-11-12, deck XWa9U7auJD).
+ */
+function pageAudioExists(pdfId: string, audioPath: string | null | undefined): boolean {
+  if (!audioPath) return false;
+  try {
+    return fs.statSync(safeJoinPdfPath(pdfId, audioPath)).size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function rowToDetail(
   row: PdfRow,
   pages: PageRow[],
@@ -818,7 +835,7 @@ export function rowToDetail(
     thumbnail_url: p.image_path ? `api/pdfs/${row.id}/pages/${p.page_number}/thumbnail` : null,
     text_url: p.text_path ? `api/pdfs/${row.id}/pages/${p.page_number}/text` : null,
     script_url: p.script_path ? `api/pdfs/${row.id}/pages/${p.page_number}/script` : null,
-    audio_url: p.audio_path ? `api/pdfs/${row.id}/pages/${p.page_number}/audio` : null,
+    audio_url: pageAudioExists(row.id, p.audio_path) ? `api/pdfs/${row.id}/pages/${p.page_number}/audio` : null,
     audio_duration_seconds: p.audio_duration_seconds,
     render_type:
       p.render_type === 'gsap-image' || p.render_type === 'notebook' || p.render_type === 'react'
