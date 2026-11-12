@@ -151,6 +151,7 @@ export const en = {
   'settings.secondaryTtsProviderHint': 'If the primary TTS provider keeps failing after retrying, this run automatically switches to this provider and stays on it for the rest of the run.',
   'settings.secondaryProviderNone': 'None (failover disabled)',
   'settings.defaultSourceQuotaTitle': 'Shared default source — this week’s quota',
+  'settings.apiKeyUsingSystemDefault': 'No key of your own: using the system key (counts toward the shared weekly quota)',
   'settings.defaultSourceQuotaRemaining': 'Used ${used} of ${quota} this week, ${remaining} left (counts use of the system keys: LLM, speech and images — including OpenRouter images in place of CGU Air; services you add your own API key for are not counted)',
   'settings.defaultSourceQuotaReset': 'Resets automatically on {date} (UTC)',
   'settings.googleAuthEnabled': 'Enable Google account login',

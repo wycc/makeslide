@@ -13,6 +13,7 @@ import {
   setRuntimeAiSettings,
   transferAdminAccount,
   clampSemanticSearchMaxPdfs,
+  getAccountOwnApiKeys,
 } from '../../services/aiSettings';
 import { invalidateOpenAIClientCache, openRouterDefaultImageModel, resolveCguAirImageFallback, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
 import { getAccountWeeklyUsage } from '../../services/defaultSourceQuota';
@@ -84,18 +85,21 @@ function hasSystemAuthSettingsUpdate(data: Record<string, unknown>): boolean {
 
 function aiSettingsResponse(accountId: string, isAdmin: boolean, request: FastifyRequest) {
   const runtime = getRuntimeAiSettings(accountId);
+  // Only the account's own keys go to the browser — never the server's (system) keys. Blank means
+  // "no key of mine", and has_*_key still says whether the provider is usable (e.g. via the system key).
+  const ownKeys = getAccountOwnApiKeys(accountId);
   const location = getAccountSettingsLocation(accountId);
   const response: Record<string, unknown> = {
     account_id: location.accountId,
     account_settings_dir: location.accountDir,
     account_settings_file: location.envPath,
     is_admin: isAdmin,
-    openai_api_key: runtime.openaiApiKey,
+    openai_api_key: ownKeys.openaiApiKey,
     openai_base_url: runtime.openaiBaseUrl,
-    gemini_api_key: runtime.geminiApiKey,
-    cgu_air_api_key: runtime.cguAirApiKey,
+    gemini_api_key: ownKeys.geminiApiKey,
+    cgu_air_api_key: ownKeys.cguAirApiKey,
     cgu_air_base_url: runtime.cguAirBaseUrl,
-    openrouter_api_key: runtime.openrouterApiKey,
+    openrouter_api_key: ownKeys.openrouterApiKey,
     openrouter_base_url: runtime.openrouterBaseUrl,
     has_openai_key: hasProviderKey(runtime, 'openai'),
     has_gemini_key: hasProviderKey(runtime, 'gemini'),
@@ -123,7 +127,7 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     openai_image_model: runtime.openaiImageModel,
     gemini_image_model: runtime.geminiImageModel,
     qwen_image_backend: runtime.qwenImageBackend,
-    qwen_api_key: runtime.qwenApiKey,
+    qwen_api_key: ownKeys.qwenApiKey,
     qwen_base_url: runtime.qwenBaseUrl,
     qwen_image_model: runtime.qwenImageModel,
     openai_tts_model: runtime.openaiTtsModel,
