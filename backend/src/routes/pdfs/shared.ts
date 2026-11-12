@@ -27,7 +27,7 @@ import { accountIdFromOwnerSub } from '../../services/accountContext';
 import { readPageElementsSync } from '../../services/pageElements';
 import { readPageSteps } from '../../services/pageSteps';
 import { cutoutPreviewSourcePath } from '../../services/cutoutHistory';
-import { llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
+import { effectiveTtsProvider, llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
 import { synthesizeGeminiSpeech } from '../../services/gemini';
 import { loadPromptTemplate } from '../../services/promptTemplates';
 import { buildImagePrompt, IMAGE_PROMPT_TEMPLATES } from '../../services/imagePromptTemplates';
@@ -715,7 +715,9 @@ export function rowToListItem(row: PdfRow): PdfListItem {
     category: row.category?.trim() || DEFAULT_PDF_CATEGORY,
     owner_sub: row.owner_sub ?? null,
     visibility: row.visibility ?? 'private',
-    tts_provider: runtime.ttsProvider,
+    // The provider speech is really made with (an automatic substitute when the selected one has
+    // no key), so the voice dialog offers voices that provider has.
+    tts_provider: effectiveTtsProvider(runtime, accountIdFromOwnerSub(row.owner_sub)),
     tts_voice: row.tts_voice,
     tts_speed: row.tts_speed,
     host_mode: row.host_mode === 'dual' ? 'dual' : 'solo',
@@ -787,6 +789,7 @@ export function rowToDetail(
   commentPageNumbers: ReadonlySet<number> = new Set(),
 ): PdfDetail {
   const runtime = getRuntimeAiSettings(accountIdFromOwnerSub(row.owner_sub));
+  const ttsProvider = effectiveTtsProvider(runtime, accountIdFromOwnerSub(row.owner_sub));
   // Collection pages link to a source presentation; resolve each linked title once (the source
   // may since have been deleted, in which case the title is simply omitted).
   const linkTitles = new Map<string, string | null>();
@@ -862,13 +865,15 @@ export function rowToDetail(
     category: row.category?.trim() || DEFAULT_PDF_CATEGORY,
     owner_sub: row.owner_sub ?? null,
     visibility: row.visibility ?? 'private',
-    tts_provider: runtime.ttsProvider,
+    // The provider speech is really made with (an automatic substitute when the selected one has
+    // no key), so the voice dialog offers voices that provider has.
+    tts_provider: ttsProvider,
     tts_voice: row.tts_voice,
     tts_speaker1_voice: row.tts_speaker1_voice ?? null,
     tts_speaker2_voice: row.tts_speaker2_voice ?? null,
     // What "use the global voice" currently resolves to, so the dialog can label the option.
-    global_tts_speaker1_voice: globalSpeakerVoicesFor(runtime.ttsProvider, runtime).speaker1Voice || null,
-    global_tts_speaker2_voice: globalSpeakerVoicesFor(runtime.ttsProvider, runtime).speaker2Voice || null,
+    global_tts_speaker1_voice: globalSpeakerVoicesFor(ttsProvider, runtime).speaker1Voice || null,
+    global_tts_speaker2_voice: globalSpeakerVoicesFor(ttsProvider, runtime).speaker2Voice || null,
     tts_speed: row.tts_speed,
     host_mode: row.host_mode === 'dual' ? 'dual' : 'solo',
     content_language: normalizeContentLanguage(row.content_language),

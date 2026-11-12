@@ -19,6 +19,7 @@ import {
   videoPath,
 } from '../../services/storage';
 import { getAccountContentLanguage, getRuntimeAiSettings } from '../../services/aiSettings';
+import { effectiveTtsProvider } from '../../services/providerAvailability';
 import { normalizeContentLanguage } from '../../services/deckContentLanguage';
 import { callChatJSON } from '../../services/openai';
 import { extractPdfText, extractPdfTextPages, getPdfPageCount } from '../../worker/poppler';
@@ -818,10 +819,10 @@ export async function registerUploadRoutes(app: FastifyInstance): Promise<void> 
     const ttsVoice = parsedBody.data.tts_voice?.trim() || null;
     const ttsSpeed = parsedBody.data.tts_speed ?? null;
     const runtimeForTts = getRuntimeAiSettings();
-    if (ttsVoice && !isSupportedVoiceByProvider(runtimeForTts.ttsProvider, ttsVoice)) {
+    if (ttsVoice && !isSupportedVoiceByProvider(effectiveTtsProvider(runtimeForTts), ttsVoice)) {
       return reply
         .code(400)
-        .send(errorResponse('INVALID_REQUEST', `不支援的 tts_voice for provider=${runtimeForTts.ttsProvider}: ${ttsVoice}`));
+        .send(errorResponse('INVALID_REQUEST', `不支援的 tts_voice for provider=${effectiveTtsProvider(runtimeForTts)}: ${ttsVoice}`));
     }
     const scriptMaxCharsPerPage = parsedBody.data.script_max_chars_per_page ?? null;
     const imageStylePrompt = parsedBody.data.image_style_prompt?.trim() || null;

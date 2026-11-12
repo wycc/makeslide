@@ -16,7 +16,8 @@ import { logger } from '../../logger';
 import { getOpenAIClient, transcribeAudioBufferWithWordTimestamps } from '../../services/openai';
 import { isGeminiVoiceName, normalizeGeminiVoiceName, parseMimeRateAndChannels, synthesizeGeminiSpeech } from '../../services/gemini';
 import { audioCppSettingsOf, audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech, withAudioCppDefaultSpeakerVoices } from '../../services/audiocpp';
-import { CGU_AIR_DEFAULT_TTS_MODEL, getRuntimeAiSettings, accountHasOwnProviderKey, globalSpeakerVoicesFor, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
+import { CGU_AIR_DEFAULT_TTS_MODEL, accountHasOwnProviderKey, globalSpeakerVoicesFor, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
+import { getTtsRuntimeAiSettings } from '../../services/providerAvailability';
 import {
   defaultTtsTone,
   ttsLanguageInstruction,
@@ -710,7 +711,7 @@ async function synthesizeOnePageInner(
     throw new Error(`Page ${pageNumber} has empty script after removing tone markers, cannot synthesize`);
   }
 
-  const runtime = getRuntimeAiSettings();
+  const runtime = getTtsRuntimeAiSettings();
   const provider = getStickyTtsProvider() ?? runtime.ttsProvider;
   const progressId = registerProgress(input, provider);
   const result = await synthesizeOnePageWithProvider(
@@ -1265,7 +1266,7 @@ export async function synthesizeAudio(
   const speaker1Voice = opts.speaker1Voice?.trim() || deckRow?.tts_speaker1_voice?.trim() || null;
   const speaker2Voice = opts.speaker2Voice?.trim() || deckRow?.tts_speaker2_voice?.trim() || null;
   const speed = opts.speed ?? config.openaiTtsSpeed;
-  const runtime = getRuntimeAiSettings();
+  const runtime = getTtsRuntimeAiSettings();
   const ttsModel =
     runtime.ttsProvider === 'gemini' ? 'gemini-tts' : ttsModelLabelFor(runtime.ttsProvider, runtime);
   const runProviderVoices = globalSpeakerVoicesFor(runtime.ttsProvider, runtime);
