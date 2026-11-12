@@ -31,8 +31,10 @@ test('the play button and the paused badge judge by the step narration, not the 
   assert.match(panel.slice(destructureStart, destructureEnd), /\bcurrentStepAudioUrl,/, 'the panel takes it from the context');
   // The "no audio" branch of the shared playback button (see playbackButtonWiring.test.ts) must be
   // chosen by the step URL; reading the page-level field there is the bug this guards.
-  const noAudioBranch = panel.indexOf('if (!currentStepAudioUrl)');
-  assert.ok(noAudioBranch > 0, 'the disabled "no audio" button is chosen by the step URL');
+  // A page without narration but with an animation keeps a working button (its animation timer
+  // plays it — 2026-11-12, deck XWa9U7auJD), so the branch also checks for a playable animation.
+  const noAudioBranch = panel.indexOf('if (!currentStepAudioUrl && !hasPlayableAnimation(currentAnimationSpec))');
+  assert.ok(noAudioBranch > 0, 'the disabled "no audio" button is chosen by the step URL, and only without an animation');
   assert.match(panel.slice(noAudioBranch, noAudioBranch + 400), /play\.slidePanel\.noAudio/);
   assert.match(
     panel,

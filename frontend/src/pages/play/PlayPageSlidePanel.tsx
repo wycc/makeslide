@@ -25,6 +25,7 @@ import { ApiError, fetchPageGenerationPrompts, fetchPdfRunHistory, fetchPdfSlowA
 import { copyTextToClipboard } from '../../lib/clipboard';
 import { estimateSpeech, formatSpeakingTime, speechCountLabelParts } from '../../lib/speakingTimeEstimate';
 import { clamp } from '../../lib/clamp';
+import { hasPlayableAnimation } from '../../lib/animationSpec';
 import { normalizedPointerPosition } from '../../lib/normalizedPointerPosition';
 import { NarrationSlideOverlay } from './NarrationSlideOverlay';
 import { computeRemainingSeconds } from '../../lib/remainingTime';
@@ -627,7 +628,9 @@ export function PlayPageSlidePanel() {
         </button>
       );
     }
-    if (!currentStepAudioUrl) {
+    // A page without narration still plays when it has an animation (PlayPage's animation timer
+    // drives it), so only a page with neither gets the dead button.
+    if (!currentStepAudioUrl && !hasPlayableAnimation(currentAnimationSpec)) {
       return (
         <button
           type="button"

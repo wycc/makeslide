@@ -46,7 +46,8 @@ test('the button keeps all three states, and stays absent on a notebook page', (
   assert.match(body, /if \(audioError\)/, 'a failed load offers a retry');
   assert.match(body, /t\('play\.slidePanel\.audioRetry'\)/);
   // Step-built pages: judged by the step narration, never the page-level field.
-  assert.match(body, /if \(!currentStepAudioUrl\)/);
+  // …and a page without narration but with an animation still plays (its animation timer drives it).
+  assert.match(body, /if \(!currentStepAudioUrl && !hasPlayableAnimation\(currentAnimationSpec\)\)/);
   assert.match(body, /t\('play\.slidePanel\.noAudio'\)/);
   assert.match(body, /onClick=\{playPause\}/);
   assert.match(body, /\(Space\)/, 'the shortcut is in the tooltip, as the old button had it');
