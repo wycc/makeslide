@@ -3236,6 +3236,17 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `fix/llm-quota-reported-cost`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（純後端，17:18 自動重新載入）。
 - **未做**：已記入的多收約 $0.028 未回溯調整；工具呼叫多輪（tool rounds）時只計最後一輪的 usage，前幾輪的 token 與費用都沒計入。
 
+## 上傳 PDF 失敗：LLM 改走 OpenRouter 後產圖被送到沒有金鑰的 OpenAI（使用者回報，2026-11-12）★ 使用者回報 bug，不計入計數
+
+使用者回報：剛才上傳 PDF（`qaRqxrGaaF`，`2103.10626v2`，17 頁）失敗。
+
+- [x] **查證**：錯誤為 `OPENAI_API_KEY is not set — cannot call OpenAI`。流程：全文大綱先打 CGU Air 得 503 → 自動改走系統 OpenRouter，15 頁大綱成功（$0.0058，這次已依 OpenRouter 回報值計）→ 產第 1 頁圖時失敗。
+- [x] **根因**：`resolveImageTarget` 讓圖片跟著本次 run 實際使用的 LLM 供應商走；LLM 為 Gemini／OpenRouter 時圖片一律交給 OpenAI（舊規則）。帳號與系統都沒有 OpenAI 金鑰，於是 `ApiKeyMissingError`。原本 CGU Air 的圖片替代（→ OpenRouter）只在 LLM 仍是 CGU Air 時生效，自動切換後就不適用了。
+- [x] **修正**：圖片只因 LLM 是 Gemini／OpenRouter 才要送 OpenAI、而 OpenAI 沒有任何金鑰且 OpenRouter 有時，改用 OpenRouter（`openai/gpt-image-2`），系統金鑰照樣計入每週共用額度；有 OpenAI 金鑰時維持原規則。
+- [x] 測試：`image-client-provider.test.ts` 新增 1 條重現此情境，15/16 通過（失敗的「pinned Gemini／Qwen 無金鑰」在 master 上同樣失敗，本機 `.env` 有系統金鑰所致）；`image-fallback-quota` 7、`renderTextPagesHelpers` 8 通過，後端 tsc 通過。
+- 分支 `fix/image-follow-openrouter-failover`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測變更，以結束主行程完整重啟（17:29:18 上線）。
+- **未做**：`qaRqxrGaaF` 未代為重新產生（會再花費額度），需使用者重試。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3808,3 +3819,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者回報）CGU Air 整個 gateway 回 503（實測 4 個模型皆是），提示詞大綱對話直接失敗停住。原因：LLM 只在金鑰／額度錯誤時切換，且只切到手動設定的次要供應商。修正：`callChatJSON`／`streamChatText` 改走供應商鏈（選定 → 次要 → openrouter／openai／gemini／cgu-air 中有金鑰者，自己的金鑰優先），5xx／429（SDK 重試後）、連線錯誤、逾時、模型不存在也換下一個，取消與格式錯誤不換；失敗的供應商冷卻 2 分鐘排到最後；全部失敗時列出每家原因。新增 `llm-auto-failover.test.ts` 3 條（含本機假伺服器 503 → OpenRouter 實際回答），既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:04 自動重新載入 | fix/llm-auto-failover → master／worktree/demo16 |
 | 2026-11-12 | （使用者要求）LLM 自動替代改為：選定 → 次要 → 只用系統預設、受每週共用額度限制的 OpenRouter（`LLM_AUTO_FALLBACK_PROVIDER`），不再自動挑 openai／gemini／cgu-air；沒有 OpenRouter 金鑰就不替代。測試改寫，`llm-auto-failover.test.ts` 3/3、既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測到變更，以結束主行程完整重啟（17:09:44 上線，重啟前確認無進行中的同步場次） | fix/llm-failover-system-openrouter → master／worktree/demo16 |
 | 2026-11-12 | （使用者要求）核對二頁簡報 `BGwrwes5_N` 花費（記入約 $0.08）。LLM 5 次全走系統 OpenRouter `openai/gpt-5.6-luna`（CGU Air 503），實際約 $0.0043，額度因模型不在價格表以備用價計 $0.0319（約 7.4 倍）；圖片 2 張用 OpenRouter 回報值、語音 75.7 秒計 $0.0384，兩者正確；實際合計約 $0.054。修正：LLM 呼叫保留 OpenRouter `usage.cost`（一般與串流），額度有回報值就用回報值。另修冷卻期間成功的供應商未設為 run 固定供應商。新增 `llm-quota-reported-cost.test.ts` 2 條，額度／failover 相關 44 條、後端 tsc 通過。已記入的多收約 $0.028 未回溯。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:18 自動重新載入 | fix/llm-quota-reported-cost → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）上傳 PDF `qaRqxrGaaF` 失敗（`OPENAI_API_KEY is not set`）。CGU Air 503 → 大綱自動改走系統 OpenRouter 成功，但圖片跟著 run 的 LLM 供應商走，OpenRouter 文字依舊規則用 OpenAI 產圖，而 OpenAI 無任何金鑰。修正：此情況下改用 OpenRouter 產圖（有 OpenAI 金鑰時維持原規則）。`image-client-provider.test.ts` 新增 1 條，相關測試通過（1 條既有失敗與本次無關），後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，以結束主行程重啟（17:29:18）。該簡報未代為重產 | fix/image-follow-openrouter-failover → master／worktree/demo16 |
