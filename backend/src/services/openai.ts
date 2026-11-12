@@ -381,6 +381,14 @@ function resolveImageTarget(settings: RuntimeAiSettings, accountId: string): Ima
     if (substitute) return imageTargetFor(substitute, settings, accountId);
   }
   const provider: OpenAiCompatibleProvider = selected === 'openai' || selected === 'cgu-air' ? selected : 'openai';
+  // Gemini / OpenRouter text has always drawn with OpenAI. With no OpenAI key anywhere that cannot
+  // work, so draw with OpenRouter (it serves the same openai/gpt-image-2) when it has a key.
+  // 2026-11-12: CGU Air was down, the run's LLM failed over to the system OpenRouter key, and the
+  // images that followed it were sent to OpenAI — ApiKeyMissingError, and the upload (qaRqxrGaaF)
+  // failed right after its outline had been written.
+  if (provider === 'openai' && selected !== 'openai' && !settings.openaiApiKey.trim() && settings.openrouterApiKey.trim()) {
+    return imageTargetFor('openrouter', settings, accountId);
+  }
   return {
     client: openAiImagesClient(getOpenAIClient(accountId, provider)),
     model: providerImageModel(settings, provider),

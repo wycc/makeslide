@@ -269,3 +269,30 @@ test('openRouterDefaultImageModel qualifies a bare OpenAI model name and leaves 
   assert.equal(openRouterDefaultImageModel('gpt-image-2'), 'openai/gpt-image-2');
   assert.equal(openRouterDefaultImageModel('qwen/qwen-image-3'), 'qwen/qwen-image-3');
 });
+
+test('after the LLM fails over from CGU Air to OpenRouter with no OpenAI key anywhere, images go to OpenRouter, not OpenAI', () => {
+  // 2026-11-12: upload qaRqxrGaaF — CGU Air answered 503, the run moved to the system OpenRouter
+  // key, and the page images that followed were sent to OpenAI: ApiKeyMissingError.
+  const mutable = config as unknown as { openaiApiKey: string };
+  const savedOpenAi = mutable.openaiApiKey;
+  mutable.openaiApiKey = '';
+  const accountId = 'image-client-or-failover-no-openai-01';
+  try {
+    setRuntimeAiSettings(accountId, {
+      llmProvider: 'cgu-air', secondaryLlmProvider: '', imageProvider: '',
+      cguAirApiKey: 'sk-cgu-test', openaiApiKey: '', openrouterApiKey: 'sk-or-test',
+    });
+    setLlmUsageContext({});
+    setStickyLlmProvider('openrouter');
+    const { provider, model } = getImageClient(accountId);
+    assert.equal(provider, 'openrouter');
+    assert.equal(model, openRouterDefaultImageModel());
+
+    // With an OpenAI key the long-standing rule (OpenRouter text draws with OpenAI) still holds.
+    setRuntimeAiSettings(accountId, { openaiApiKey: 'sk-openai-test' });
+    assert.equal(getImageClient(accountId).provider, 'openai');
+  } finally {
+    setLlmUsageContext({});
+    mutable.openaiApiKey = savedOpenAi;
+  }
+});
