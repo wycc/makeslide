@@ -3220,6 +3220,22 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **調整（使用者要求，2026-11-12）**：次要供應商之後只改用系統預設、受每週共用額度限制的 OpenRouter，不再自動挑 openai／gemini／cgu-air。`LLM_AUTO_FALLBACK_ORDER` 改為 `LLM_AUTO_FALLBACK_PROVIDER = 'openrouter'`；沒有任何 OpenRouter 金鑰時就不再往下試。若帳號自己設了 OpenRouter 金鑰，會用自己的（不計額度）。`llm-auto-failover.test.ts` 改為驗證只接 OpenRouter、無 OpenRouter 金鑰時不替代，3/3、既有 failover 13/13、後端 tsc 通過。分支 `fix/llm-failover-system-openrouter`，已 merge 回 master、同步 `worktree/demo16`（tsx watch 未偵測變更，以結束主行程完整重啟，17:09:44 上線）。
 - **未做**：圖片產生的 failover（`resolveImageProviderFailover`）仍只看次要供應商與永久性錯誤；CGU Air 圖片本來就由 `CGU_AIR_IMAGE_FALLBACK` 代替。其他直接呼叫 `getOpenAIClient` 的路徑（STT 等）未納入。
 
+## 二頁簡報花費核對：LLM 共用額度依 OpenRouter 回報金額計（使用者要求，2026-11-12）★ 使用者要求，不計入計數
+
+使用者要求：檢查剛產生的二頁簡報（`BGwrwes5_N`，09:11–09:13 UTC）花費是否正確，只用了 0.08 USD。
+
+- [x] **逐項核對**（帳號 `105666534953208121774`，CGU Air 503 期間，LLM 全部自動改走系統 OpenRouter）：
+  - LLM `openai/gpt-5.6-luna` 5 次（大綱對話、標題、兩頁講稿、整份改寫），共輸入 9,309／輸出 2,024 tokens。OpenRouter 牌價 $0.20／$1.20 每百萬 → 實際約 **$0.0043**；但該模型不在價格表，額度以備用價 $1.25／$10 計 **$0.0319**（高估約 7.4 倍）。
+  - 圖片 `openai/gpt-image-2` low ×2：額度用 OpenRouter 回報的 `usage.cost`，正確（約 $0.011–0.013）。
+  - 語音 OpenRouter `google/gemini-3.1-flash-tts-preview`，523 字、75.7 秒：額度計 $0.0384；牌價輸入 $1／音訊輸出 $20 每百萬、約 25 token／秒 → 約 $0.038，正確。
+  - 合計記入約 **$0.08**（與使用者所見相符），實際約 **$0.054**；多記的約 $0.028 全來自 LLM 估價。
+  - 系統 OpenRouter 金鑰今日（UTC）實扣 $0.3897，帳號本週額度 $0.3809；OpenRouter 只提供已結束日期的逐筆活動，無法再細分今天其他簡報。
+- [x] **修正**（`services/openai.ts`）：`TokenUsage` 新增 `cost_usd`，一般與串流回應都保留 OpenRouter 的 `usage.cost`（實測兩者都有）；`defaultSourceLlmCostUsd` 有回報金額就用回報值，沒有才用 token 估價——與圖片既有規則一致。回應日誌也因此帶有 `cost_usd`。
+- [x] **順手修**：冷卻期間排到前面的供應商成功後也設為本次 run 的固定供應商（日誌顯示冷卻剛過時第 1 頁講稿又先試 CGU Air，多等 6 秒）。
+- [x] 測試：新增 `llm-quota-reported-cost.test.ts` 2 條；`llm-auto-failover` 3、`llm-provider-failover` 10、`default-source-quota` 9、`image-fallback-quota` 7、`llmUsage` 8、`tts-quota-pricing` 5 全部通過，後端 tsc 通過。
+- 分支 `fix/llm-quota-reported-cost`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（純後端，17:18 自動重新載入）。
+- **未做**：已記入的多收約 $0.028 未回溯調整；工具呼叫多輪（tool rounds）時只計最後一輪的 usage，前幾輪的 token 與費用都沒計入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3791,3 +3807,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者要求）檢查各步驟計費。以 demo16 帳號 `105666534953208121774` 當天兩份 2 頁簡報（`kRPQI383ie`、已刪的 `OIMIdp1tR3`）核對：LLM 走自己的 CGU Air 金鑰（gpt-6-luna），依設計不計；4 張圖走系統 OpenRouter `openai/gpt-image-2` low，按 OpenRouter 回報金額計約 $0.0065／張，正確；語音（第二份，OpenRouter `google/gemini-3.1-flash-tts-preview`，587 字、93 秒）以每百萬字 $15 計 $0.0088，但 Gemini TTS 按音訊輸出 token 計價（約 25 token／秒，$20／百萬），實際約 $0.047。額度記 $0.035，而系統 OpenRouter 金鑰當天實扣 $0.0728，吻合。修正：`estimateTtsCostUsd` 加入音訊長度，Gemini TTS（直連或經 OpenRouter）依模型的輸入＋音訊 token 計價（未知 Gemini 模型用最貴的 flash 費率），gpt-4o-mini-tts 依文字 token＋每分鐘約 $0.015，tts-1／-hd 與按字計價的 OpenRouter 模型照舊，audio.cpp 為 0；不知長度時以每秒 5 字估。`synthesizeAudio` 傳入實測長度。另發現試聽語音走系統金鑰時既不檢查也不計入額度，改為檢查並計費，額度用完回 429。前端價格參考表 Gemini／OpenRouter 語音由每千字 $0.0004（低估 200 倍）改為約 $0.08，並補上 OpenRouter／CGU Air／audio.cpp（原本 OpenRouter 會被當成 OpenAI 計價）。新增 `tts-quota-pricing.test.ts` 5 條，TTS／額度相關後端 135 條通過；前端 `costEstimate.test.ts` 原有「Gemini 比 OpenAI 便宜」的錯誤假設改正，19/19、前後端 tsc 通過。已記錄的 $0.035 未回溯調整。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 08:58 自動重新載入 | fix/tts-quota-pricing → master／worktree/demo16 |
 | 2026-11-12 | （使用者回報）CGU Air 整個 gateway 回 503（實測 4 個模型皆是），提示詞大綱對話直接失敗停住。原因：LLM 只在金鑰／額度錯誤時切換，且只切到手動設定的次要供應商。修正：`callChatJSON`／`streamChatText` 改走供應商鏈（選定 → 次要 → openrouter／openai／gemini／cgu-air 中有金鑰者，自己的金鑰優先），5xx／429（SDK 重試後）、連線錯誤、逾時、模型不存在也換下一個，取消與格式錯誤不換；失敗的供應商冷卻 2 分鐘排到最後；全部失敗時列出每家原因。新增 `llm-auto-failover.test.ts` 3 條（含本機假伺服器 503 → OpenRouter 實際回答），既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:04 自動重新載入 | fix/llm-auto-failover → master／worktree/demo16 |
 | 2026-11-12 | （使用者要求）LLM 自動替代改為：選定 → 次要 → 只用系統預設、受每週共用額度限制的 OpenRouter（`LLM_AUTO_FALLBACK_PROVIDER`），不再自動挑 openai／gemini／cgu-air；沒有 OpenRouter 金鑰就不替代。測試改寫，`llm-auto-failover.test.ts` 3/3、既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測到變更，以結束主行程完整重啟（17:09:44 上線，重啟前確認無進行中的同步場次） | fix/llm-failover-system-openrouter → master／worktree/demo16 |
+| 2026-11-12 | （使用者要求）核對二頁簡報 `BGwrwes5_N` 花費（記入約 $0.08）。LLM 5 次全走系統 OpenRouter `openai/gpt-5.6-luna`（CGU Air 503），實際約 $0.0043，額度因模型不在價格表以備用價計 $0.0319（約 7.4 倍）；圖片 2 張用 OpenRouter 回報值、語音 75.7 秒計 $0.0384，兩者正確；實際合計約 $0.054。修正：LLM 呼叫保留 OpenRouter `usage.cost`（一般與串流），額度有回報值就用回報值。另修冷卻期間成功的供應商未設為 run 固定供應商。新增 `llm-quota-reported-cost.test.ts` 2 條，額度／failover 相關 44 條、後端 tsc 通過。已記入的多收約 $0.028 未回溯。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:18 自動重新載入 | fix/llm-quota-reported-cost → master／worktree/demo16 |
