@@ -1,4 +1,4 @@
-import OpenAI, { APIError } from 'openai';
+import OpenAI, { APIError, APIUserAbortError } from 'openai';
 import { toFile } from 'openai/uploads';
 import { brotliDecompress as brotliDecompressRaw } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -735,6 +735,152 @@ export function isPermanentProviderError(err: unknown): boolean {
 }
 
 /**
+ * Errors that mean "this provider is not answering right now" (as opposed to "this request is
+ * wrong"): 5xx and 429 left over after the SDK's own retries, connection failures and timeouts,
+ * and a model the provider no longer serves. 2026-11-12: CGU Air's gateway answered every model
+ * with `503 Service Unavailable` and the prompt outline chat just stopped, although the system
+ * OpenRouter key was there to take over. A cancelled request (the caller aborted) is not one.
+ *
+ * Exported for unit testing only.
+ */
+export function isProviderUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  if (err instanceof APIUserAbortError || name === 'AbortError') return false;
+  if (err instanceof APIError) {
+    const status = err.status;
+    if (status === undefined) return true; // APIConnectionError / APIConnectionTimeoutError
+    if (status === 429 || (status >= 500 && status < 600)) return true;
+    if (status === 404 && /model/i.test(err.message ?? '')) return true;
+    return false;
+  }
+  const message = err instanceof Error ? err.message : '';
+  return /HTTP\s*(?:429|5\d\d)\b|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|socket hang up|timed? ?out/i.test(message);
+}
+
+/** Whether a failed LLM call should be retried with the next provider in the failover chain. */
+export function shouldFailOverLlm(err: unknown): boolean {
+  return isPermanentProviderError(err) || isProviderUnavailableError(err);
+}
+
+/**
+ * Providers tried, in this order, after the selected one and the configured secondary — only
+ * those with a key (the account's own keys before system ones). This is what lets an account
+ * that never set a secondary provider keep working when its provider goes down.
+ */
+export const LLM_AUTO_FALLBACK_ORDER: readonly LlmProvider[] = ['openrouter', 'openai', 'gemini', 'cgu-air'];
+
+/** How long a provider that just failed is tried last instead of first (per account). */
+const LLM_PROVIDER_COOLDOWN_MS = 2 * 60 * 1000;
+const llmProviderCooldown = new Map<string, number>();
+
+function markLlmProviderFailed(accountId: string, provider: LlmProvider): void {
+  llmProviderCooldown.set(`${accountId}:${provider}`, Date.now() + LLM_PROVIDER_COOLDOWN_MS);
+}
+
+function isLlmProviderCoolingDown(accountId: string, provider: LlmProvider): boolean {
+  const until = llmProviderCooldown.get(`${accountId}:${provider}`);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  llmProviderCooldown.delete(`${accountId}:${provider}`);
+  return false;
+}
+
+/** Test seam: forget which providers recently failed. */
+export function resetLlmProviderCooldownForTest(): void {
+  llmProviderCooldown.clear();
+}
+
+function llmProviderHasKey(settings: RuntimeAiSettings, provider: LlmProvider): boolean {
+  if (provider === 'gemini') return settings.geminiApiKey.trim().length > 0;
+  return providerApiKey(settings, provider).trim().length > 0;
+}
+
+/**
+ * The providers an LLM call tries, in order: `first` (the run's sticky choice or the selected
+ * provider), the configured secondary, then LLM_AUTO_FALLBACK_ORDER limited to providers with a
+ * key. A provider that failed within the last two minutes moves to the back, so while CGU Air is
+ * down each request does not wait for it to fail again before reaching the one that works. With a
+ * test stub client injected only `first` and the secondary are tried — the stub stands for every
+ * provider, so an automatic chain would just call it again.
+ *
+ * Exported for unit testing only.
+ */
+export function llmFailoverChain(
+  settings: RuntimeAiSettings,
+  first: LlmProvider,
+  accountId: string = currentAccountId(),
+): LlmProvider[] {
+  const chain: LlmProvider[] = [first];
+  const add = (p: LlmProvider | '' | undefined) => {
+    if (p && !chain.includes(p)) chain.push(p);
+  };
+  add(settings.secondaryLlmProvider);
+  if (!hasTestOpenAIClient()) {
+    const usable = LLM_AUTO_FALLBACK_ORDER.filter((p) => llmProviderHasKey(settings, p));
+    for (const p of usable) if (accountHasOwnProviderKey(accountId, p)) add(p);
+    for (const p of usable) add(p);
+  }
+  const ready = chain.filter((p) => !isLlmProviderCoolingDown(accountId, p));
+  const cooling = chain.filter((p) => isLlmProviderCoolingDown(accountId, p));
+  return [...ready, ...cooling];
+}
+
+/**
+ * Runs `attempt` with each provider of llmFailoverChain until one succeeds. A provider is left
+ * for the next only on shouldFailOverLlm errors (and when `canFailOver` still allows it, e.g. a
+ * stream that has not emitted anything yet); the provider that works becomes the run's sticky
+ * choice. If every provider fails, the error lists each attempt so the user can see the fallback
+ * really happened.
+ */
+async function withLlmFailover<R>(
+  label: string | undefined,
+  attempt: (provider: LlmProvider, isFallback: boolean) => Promise<R>,
+  canFailOver: () => boolean = () => true,
+): Promise<R> {
+  const runtime = getRuntimeAiSettings();
+  const accountId = currentAccountId();
+  const chain = llmFailoverChain(runtime, effectiveLlmProvider(runtime), accountId);
+  const failures: Array<{ provider: LlmProvider; err: unknown }> = [];
+  for (let i = 0; i < chain.length; i += 1) {
+    const provider = chain[i]!;
+    try {
+      const result = await attempt(provider, i > 0);
+      if (i > 0) setStickyLlmProvider(provider);
+      return result;
+    } catch (err) {
+      const next = chain[i + 1];
+      if (!shouldFailOverLlm(err) || !canFailOver()) {
+        if (failures.length === 0) throw err;
+        failures.push({ provider, err });
+        throw describeFailoverChainExhausted(failures);
+      }
+      markLlmProviderFailed(accountId, provider);
+      failures.push({ provider, err });
+      if (!next) break;
+      logger.warn(
+        { label, from: provider, to: next, err: errorMessageOf(err) },
+        'LLM provider failed — failing over to the next provider for the rest of this run',
+      );
+    }
+  }
+  if (failures.length === 1) throw failures[0]!.err;
+  throw describeFailoverChainExhausted(failures);
+}
+
+function describeFailoverChainExhausted(failures: Array<{ provider: LlmProvider; err: unknown }>): Error {
+  if (failures.length === 2) {
+    return describeFailoverExhausted(failures[0]!.provider, failures[0]!.err, failures[1]!.provider, failures[1]!.err);
+  }
+  const [first, ...rest] = failures;
+  return new Error(
+    `主要供應商（${first!.provider}）失敗：${errorMessageOf(first!.err)}；已依序自動切換至 ${rest
+      .map((f) => `${f.provider}（${errorMessageOf(f.err)}）`)
+      .join('、')}，但都失敗了`,
+  );
+}
+
+/**
  * Which LLM provider a call should actually use: the run's sticky failover choice if this run
  * already failed over (see setStickyLlmProvider), otherwise the account's configured primary.
  */
@@ -952,25 +1098,10 @@ export async function callChatJSON<T>(
   params: ChatJSONParams<T>,
 ): Promise<ChatJSONResult<T>> {
   const runtime = getRuntimeAiSettings();
-  const provider = effectiveLlmProvider(runtime);
-  try {
-    return await callChatJSONWithProvider(params, runtime, provider);
-  } catch (err) {
-    const secondary = runtime.secondaryLlmProvider;
-    if (secondary && secondary !== provider && getStickyLlmProvider() !== secondary && isPermanentProviderError(err)) {
-      logger.warn(
-        { label: params.label, from: provider, to: secondary, err: err instanceof Error ? err.message : String(err) },
-        'LLM primary provider failed permanently — failing over to secondary provider for the rest of this run',
-      );
-      setStickyLlmProvider(secondary);
-      try {
-        return await callChatJSONWithProvider(params, runtime, secondary);
-      } catch (secondaryErr) {
-        throw describeFailoverExhausted(provider, err, secondary, secondaryErr);
-      }
-    }
-    throw err;
-  }
+  // A model named by the caller belongs to the first provider; the others use their own.
+  return withLlmFailover(params.label, (provider, isFallback) =>
+    callChatJSONWithProvider(isFallback ? { ...params, model: undefined } : params, runtime, provider),
+  );
 }
 
 async function callChatJSONWithProvider<T>(
@@ -1273,7 +1404,6 @@ export interface ChatTextStreamParams {
  */
 export async function streamChatText(params: ChatTextStreamParams): Promise<ChatTextStreamResult> {
   const runtime = getRuntimeAiSettings();
-  const provider = effectiveLlmProvider(runtime);
   let emittedAny = false;
   const trackedParams: ChatTextStreamParams = {
     ...params,
@@ -1282,29 +1412,13 @@ export async function streamChatText(params: ChatTextStreamParams): Promise<Chat
       params.onDelta(delta);
     },
   };
-  try {
-    return await streamChatTextWithProvider(trackedParams, runtime, provider);
-  } catch (err) {
-    const secondary = runtime.secondaryLlmProvider;
-    if (
-      !emittedAny
-      && secondary && secondary !== provider
-      && getStickyLlmProvider() !== secondary
-      && isPermanentProviderError(err)
-    ) {
-      logger.warn(
-        { label: params.label, from: provider, to: secondary, err: err instanceof Error ? err.message : String(err) },
-        'LLM primary provider failed permanently — failing over to secondary provider for the rest of this run',
-      );
-      setStickyLlmProvider(secondary);
-      try {
-        return await streamChatTextWithProvider(trackedParams, runtime, secondary);
-      } catch (secondaryErr) {
-        throw describeFailoverExhausted(provider, err, secondary, secondaryErr);
-      }
-    }
-    throw err;
-  }
+  return withLlmFailover(
+    params.label,
+    (provider, isFallback) =>
+      streamChatTextWithProvider(isFallback ? { ...trackedParams, model: undefined } : trackedParams, runtime, provider),
+    // Once text has reached the caller, a second provider would append a different answer to it.
+    () => !emittedAny && !params.signal?.aborted,
+  );
 }
 
 async function streamChatTextWithProvider(
