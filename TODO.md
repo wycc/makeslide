@@ -3208,6 +3208,17 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **校正過的數字**：原稿把六月寫成「60 幾個 commit」，實際是 185 個（其中 26 個修 bug），已改並補上每月分布表——功能集中在 6–7 月，bug 一路修到 11 月。
 - 分支 `docs/quiz-pitfalls`（純文件），已 merge 回 master。
 
+## CGU Air 故障時自動改用下一個 LLM 供應商（使用者回報，2026-11-12）★ 使用者回報 bug，不計入計數
+
+使用者回報：檢查 CGU Air 現在是否有問題，有問題時自動使用下一個策略而不是停下來。
+
+- [x] **查證**：demo16 日誌 16:51–16:58 的「提示詞大綱對話」連續失敗，CGU Air 回 `503 Service Unavailable`（HTML 維護頁）。直接以帳號 `105666534953208121774` 的金鑰測 `gpt-6-luna`、`gpt-5.6-luna`、`gpt-6-sol`、`gpt-oss-120b`，全部 503——是 CGU Air 整個 gateway 暫停服務，不是單一模型。
+- [x] **根因**：`callChatJSON`／`streamChatText` 只在「永久性錯誤」（金鑰、額度）時切換，而且只切到手動設定的次要供應商；5xx 被視為暫時錯誤直接丟回。該帳號沒設次要供應商，所以停住，雖然伺服器有系統 OpenRouter 金鑰可用。
+- [x] **修正**（`services/openai.ts`）：新增 `llmFailoverChain`——依序為選定（或本次 run 已切過去的）供應商、次要供應商、再依 openrouter → openai → gemini → cgu-air 列出有金鑰者（帳號自己的金鑰優先，系統金鑰計入每週共用額度）。`isProviderUnavailableError`：SDK 重試後仍 5xx／429、連線錯誤與逾時、模型不存在（404）也會換下一個；使用者取消（`APIUserAbortError`）與格式驗證失敗不換。剛失敗的供應商 2 分鐘內排到最後，避免每個請求都先等 CGU Air 再失敗一次。換到別家時不沿用呼叫端指定的模型名；串流在已輸出文字後仍不切換。全部失敗時錯誤訊息列出每一家的原因。
+- [x] 測試：新增 `llm-auto-failover.test.ts` 3 條（錯誤分類、候選順序、以本機假伺服器讓 CGU Air 回 503 → 實際由 OpenRouter 回答且 CGU Air 進入冷卻），`llm-provider-failover.test.ts` 13/13、後端 tsc 通過。`provider-availability.test.ts`／`image-client-provider.test.ts` 有 5 條在 master 上同樣失敗（本機 `.env` 有系統金鑰），與本次無關。
+- 分支 `fix/llm-auto-failover`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（純後端，後端 17:04 自動重新載入）。
+- **未做**：圖片產生的 failover（`resolveImageProviderFailover`）仍只看次要供應商與永久性錯誤；CGU Air 圖片本來就由 `CGU_AIR_IMAGE_FALLBACK` 代替。其他直接呼叫 `getOpenAIClient` 的路徑（STT 等）未納入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3777,3 +3788,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者回報）CGU Air 模型選單只剩「gpt-5.6-luna（目前設定，CGU Air 未列出）」。原因：demo16 後端的 `tsx watch` 已不再偵測檔案變更，merge 後沒有重新載入，新路由 `/api/system/cgu-air/models` 回 404，前端因此得到空清單。以結束 `start.sh` 主行程（unit 為 `Restart=always`）完整重啟服務（08:36），新路由已載入。程式未改 | （部署修正，無分支） |
 | 2026-11-12 | （使用者回報）TTS 沒有可用的金鑰時沒有自動改用 OpenRouter 產生語音。原因：只有「選定供應商」與「次要供應商」兩層，帳號 TTS 選 `openai` 而帳號與伺服器都沒有 OpenAI 金鑰、也沒設次要供應商時，整份簡報的語音直接略過。新增自動替代（`providerAvailability.ts`：`ttsAutoFallbackProvider`／`effectiveTtsProvider`／`getTtsRuntimeAiSettings`）：選定的供應商沒有任何金鑰、且沒有帶金鑰的次要供應商時，依 openrouter → openai → gemini 先找帳號自己的金鑰，再用系統金鑰（實務上是系統 OpenRouter，計入每週共用額度）；CGU Air（已不提供 TTS）與 audio.cpp 不列入。`ttsAvailability` 把替代算作可用；合成、整份的語音與模型、為 TTS 寫的講稿風格、簡報語音對話框與上傳時的語音驗證都改看實際使用的供應商，存下的設定不變；設定頁 TTS 選單下顯示「{selected} 沒有可用的金鑰，語音會自動改用 {fallback}」。新增 `tts-auto-fallback.test.ts` 4 條，TTS 相關後端 132 條通過；`provider-availability.test.ts` 有 4 條在 master 上同樣失敗（本機 `.env` 有系統 `GEMINI_API_KEY`，測試假設沒有任何金鑰），與本次無關；前端設定／i18n 69/69、前後端 tsc 通過。demo16 確認帳號 `105666534953208121774`（TTS 仍為 openai）的語音實際改走 OpenRouter 系統金鑰。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 08:45 自動重新載入 | feat/tts-auto-fallback → master／worktree/demo16 |
 | 2026-11-12 | （使用者要求）檢查各步驟計費。以 demo16 帳號 `105666534953208121774` 當天兩份 2 頁簡報（`kRPQI383ie`、已刪的 `OIMIdp1tR3`）核對：LLM 走自己的 CGU Air 金鑰（gpt-6-luna），依設計不計；4 張圖走系統 OpenRouter `openai/gpt-image-2` low，按 OpenRouter 回報金額計約 $0.0065／張，正確；語音（第二份，OpenRouter `google/gemini-3.1-flash-tts-preview`，587 字、93 秒）以每百萬字 $15 計 $0.0088，但 Gemini TTS 按音訊輸出 token 計價（約 25 token／秒，$20／百萬），實際約 $0.047。額度記 $0.035，而系統 OpenRouter 金鑰當天實扣 $0.0728，吻合。修正：`estimateTtsCostUsd` 加入音訊長度，Gemini TTS（直連或經 OpenRouter）依模型的輸入＋音訊 token 計價（未知 Gemini 模型用最貴的 flash 費率），gpt-4o-mini-tts 依文字 token＋每分鐘約 $0.015，tts-1／-hd 與按字計價的 OpenRouter 模型照舊，audio.cpp 為 0；不知長度時以每秒 5 字估。`synthesizeAudio` 傳入實測長度。另發現試聽語音走系統金鑰時既不檢查也不計入額度，改為檢查並計費，額度用完回 429。前端價格參考表 Gemini／OpenRouter 語音由每千字 $0.0004（低估 200 倍）改為約 $0.08，並補上 OpenRouter／CGU Air／audio.cpp（原本 OpenRouter 會被當成 OpenAI 計價）。新增 `tts-quota-pricing.test.ts` 5 條，TTS／額度相關後端 135 條通過；前端 `costEstimate.test.ts` 原有「Gemini 比 OpenAI 便宜」的錯誤假設改正，19/19、前後端 tsc 通過。已記錄的 $0.035 未回溯調整。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 08:58 自動重新載入 | fix/tts-quota-pricing → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）CGU Air 整個 gateway 回 503（實測 4 個模型皆是），提示詞大綱對話直接失敗停住。原因：LLM 只在金鑰／額度錯誤時切換，且只切到手動設定的次要供應商。修正：`callChatJSON`／`streamChatText` 改走供應商鏈（選定 → 次要 → openrouter／openai／gemini／cgu-air 中有金鑰者，自己的金鑰優先），5xx／429（SDK 重試後）、連線錯誤、逾時、模型不存在也換下一個，取消與格式錯誤不換；失敗的供應商冷卻 2 分鐘排到最後；全部失敗時列出每家原因。新增 `llm-auto-failover.test.ts` 3 條（含本機假伺服器 503 → OpenRouter 實際回答），既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:04 自動重新載入 | fix/llm-auto-failover → master／worktree/demo16 |
