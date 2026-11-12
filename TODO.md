@@ -3247,6 +3247,18 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `fix/image-follow-openrouter-failover`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測變更，以結束主行程完整重啟（17:29:18 上線）。
 - **未做**：`qaRqxrGaaF` 未代為重新產生（會再花費額度），需使用者重試。
 
+## 無語音頁的自訂動畫播到一半跳回第一點（使用者回報，2026-11-12）★ 使用者回報 bug，不計入計數
+
+使用者回報：`XWa9U7auJD`（空白簡報、1 頁、只有一個 custom-script 動畫：點沿 y=x² 移動，9.3 秒）播到一半又跳回第一點。
+
+- [x] **查證**：動畫程式本身正確（進度 `min(t/duration, 1)`）。在瀏覽器實測：該頁講稿為空、沒有音檔，但後端仍回傳 `audio_url`（`GET …/pages/1/audio` 為 404）。播放器每約 0.83 秒換 `?retry=` 重載音檔，每次重載瀏覽器都送出 `emptied` → `timeupdate@0` → `loadstart` → `error`；`<audio onTimeUpdate>` 把播放時間設回 0，動畫計時器下一拍又推回去，於是點反覆被拉回起點。是音檔失敗造成的。
+- [x] **根因一（後端）**：空白頁建立時就預先登記 `audio_path = pages/<uid>.m4a`（`blankPageRowPaths`），檔案從未產生；詳情 API 只看 `audio_path` 是否有值就給 `audio_url`。修正：`rowToDetail` 只在音檔實際存在（且非空）時才給 `audio_url`（`pageAudioExists`）。
+- [x] **根因二（前端）**：語音不可用時播放時間由動畫計時器推進，但 `onTimeUpdate` 仍照收。修正：`!currentPageAudioUsable` 時忽略 `timeupdate`。
+- [x] **連帶修正**：拿掉 `audio_url` 後，共用播放按鈕走「沒有語音」分支被停用，動畫反而無法播放。改為只有「沒有語音且沒有可播放動畫」才停用。
+- [x] 測試：`blank-deck.test.ts` 新增「空白頁在音檔存在前沒有 audio_url」，相關後端（blank-deck、mcp-pptx-tools、page-steps、step-script-edit）30/30；前端新增 `missingAudioTimeupdate.test.ts`，更新 `stepAudioWiring`／`playbackButtonWiring` 的條件，`pages/play` 200/200，前後端 tsc 通過。瀏覽器實測：`audio_url` 為 null、音檔不再重試，按播放約 9.2 秒由左端連續走到 (3.00, 9.00) 停住，中途截圖 (1.03, 1.07)，未再跳回。
+- 分支 `fix/missing-audio-resets-animation`、`fix/play-button-animation-only-page`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 18:54 自動重新載入。
+- **未做**：其他「`audio_path` 有值但檔案不在」的頁面（TTS 失敗或略過）同樣受惠於後端修正，未逐一盤點；音檔 404 時的無限重試（每 0.8 秒）本身沒有加上限。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3820,3 +3832,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者要求）LLM 自動替代改為：選定 → 次要 → 只用系統預設、受每週共用額度限制的 OpenRouter（`LLM_AUTO_FALLBACK_PROVIDER`），不再自動挑 openai／gemini／cgu-air；沒有 OpenRouter 金鑰就不替代。測試改寫，`llm-auto-failover.test.ts` 3/3、既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測到變更，以結束主行程完整重啟（17:09:44 上線，重啟前確認無進行中的同步場次） | fix/llm-failover-system-openrouter → master／worktree/demo16 |
 | 2026-11-12 | （使用者要求）核對二頁簡報 `BGwrwes5_N` 花費（記入約 $0.08）。LLM 5 次全走系統 OpenRouter `openai/gpt-5.6-luna`（CGU Air 503），實際約 $0.0043，額度因模型不在價格表以備用價計 $0.0319（約 7.4 倍）；圖片 2 張用 OpenRouter 回報值、語音 75.7 秒計 $0.0384，兩者正確；實際合計約 $0.054。修正：LLM 呼叫保留 OpenRouter `usage.cost`（一般與串流），額度有回報值就用回報值。另修冷卻期間成功的供應商未設為 run 固定供應商。新增 `llm-quota-reported-cost.test.ts` 2 條，額度／failover 相關 44 條、後端 tsc 通過。已記入的多收約 $0.028 未回溯。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:18 自動重新載入 | fix/llm-quota-reported-cost → master／worktree/demo16 |
 | 2026-11-12 | （使用者回報）上傳 PDF `qaRqxrGaaF` 失敗（`OPENAI_API_KEY is not set`）。CGU Air 503 → 大綱自動改走系統 OpenRouter 成功，但圖片跟著 run 的 LLM 供應商走，OpenRouter 文字依舊規則用 OpenAI 產圖，而 OpenAI 無任何金鑰。修正：此情況下改用 OpenRouter 產圖（有 OpenAI 金鑰時維持原規則）。`image-client-provider.test.ts` 新增 1 條，相關測試通過（1 條既有失敗與本次無關），後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，以結束主行程重啟（17:29:18）。該簡報未代為重產 | fix/image-follow-openrouter-failover → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）`XWa9U7auJD` 無語音頁的自訂動畫播到一半跳回第一點。原因：空白頁預先登記的 `pages/<uid>.m4a` 從未產生，API 仍給 `audio_url`；播放器對 404 每 0.83 秒重試，每次重載觸發 `timeupdate@0` 把播放時間拉回 0。修正：詳情 API 只在音檔存在時給 `audio_url`；語音不可用時忽略 `timeupdate`；無語音但有動畫的頁面播放按鈕不再停用。後端相關 30/30、前端 `pages/play` 200/200、前後端 tsc 通過；瀏覽器實測動畫連續播完不再跳回。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/missing-audio-resets-animation、fix/play-button-animation-only-page → master／worktree/demo16 |
