@@ -552,6 +552,20 @@ export interface InstalledAudioCppModel {
   isDefault: boolean;
 }
 
+export type CguAirModelList = {
+  models: Array<{ id: string; owned_by: string }>;
+  /** 'fallback' = CGU Air's list could not be read (e.g. no key yet); a built-in list is shown. */
+  source: 'live' | 'fallback';
+  error?: string;
+};
+
+/** The chat models CGU Air serves, for the settings page's model menu. */
+export async function fetchCguAirModels(): Promise<CguAirModelList> {
+  const resp = await fetch('api/system/cgu-air/models');
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as CguAirModelList;
+}
+
 /** The TTS models audio.cpp has installed, so the settings page can offer them as a menu. */
 export async function fetchInstalledAudioCppModels(): Promise<{ checkout: string; models_root: string; models: InstalledAudioCppModel[] }> {
   const resp = await fetch('api/system/audiocpp/models');

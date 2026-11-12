@@ -17,6 +17,7 @@ import {
 } from '../../services/aiSettings';
 import { invalidateOpenAIClientCache, openRouterDefaultImageModel, resolveCguAirImageFallback, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
 import { getAccountWeeklyUsage } from '../../services/defaultSourceQuota';
+import { invalidateCguAirModelCache, listCguAirLlmModels } from '../../services/cguAirModels';
 import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
 import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
@@ -353,6 +354,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     // the old key/baseURL until the server restarts.
     if (typeof next.cguAirApiKey === 'string' || typeof next.cguAirBaseUrl === 'string') {
       invalidateOpenAIClientCache(accountId, 'cgu-air');
+      invalidateCguAirModelCache(accountId);
     }
     if (typeof next.openrouterApiKey === 'string' || typeof next.openrouterBaseUrl === 'string') {
       invalidateOpenAIClientCache(accountId, 'openrouter');
@@ -462,6 +464,11 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   // 這台機器上實際裝了哪些 audio.cpp TTS 模型，給設定頁產生選單——不必再手打絕對路徑，也不必
   // 記得哪個家族要填目錄、哪個要填檔案。來源是 audio.cpp 自己的套件目錄（model_specs/*.json），
   // 對照 models/ 底下檔案是否存在（services/audiocppModels.ts）。
+  // CGU Air 實際提供的對話模型（即時讀它的 /models，用帳號目前的金鑰），設定頁據此做成選單。
+  app.get('/api/system/cgu-air/models', async (_request, reply) => {
+    return reply.code(200).send(await listCguAirLlmModels(currentAccountId()));
+  });
+
   app.get('/api/system/audiocpp/models', async (_request, reply) => {
     const runtime = getRuntimeAiSettings();
     // 這個 checkout 沒裝（例如 demo 用的 git worktree）時，退回主 worktree 的 .audiocpp。
