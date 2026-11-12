@@ -156,6 +156,7 @@ export const en = {
   'settings.cguAirModelMissing': '{model} (current setting, not listed by CGU Air)',
   'settings.cguAirModelLoading': 'Loading models…',
   'settings.cguAirModelFallback': 'Could not read the model list from CGU Air (no key yet?); showing the built-in list.',
+  'settings.ttsProviderAutoFallback': 'No usable key for {selected}: speech automatically uses {fallback} instead (on the system key when you have none, counted toward the shared weekly quota)',
   'settings.apiKeyUsingSystemDefault': 'No key of your own: using the system key (counts toward the shared weekly quota)',
   'settings.defaultSourceQuotaRemaining': 'Used ${used} of ${quota} this week, ${remaining} left (counts use of the system keys: LLM, speech and images — including OpenRouter images in place of CGU Air; services you add your own API key for are not counted)',
   'settings.defaultSourceQuotaReset': 'Resets automatically on {date} (UTC)',

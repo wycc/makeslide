@@ -94,6 +94,8 @@ export interface SystemAiSettings {
   cgu_air_image_fallback?: CguAirImageFallback;
   /** Read-only: the provider automatic mode resolves to right now; null = images stay on CGU Air. */
   cgu_air_image_fallback_effective?: ImageProvider | null;
+  /** The TTS provider speech automatically uses because the selected one has no key; null = not needed / none usable. */
+  tts_provider_fallback?: TtsProvider | null;
   /** Read-only: the OpenRouter image model used when the field is blank (e.g. openai/gpt-image-2). */
   openrouter_image_model_default?: string;
   openai_image_model?: string;

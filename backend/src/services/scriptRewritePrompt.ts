@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { config } from '../config';
 import { getRuntimeAiSettings, type AppLanguage } from './aiSettings';
+import { effectiveTtsProvider } from './providerAvailability';
 import { breezeScriptInstruction, isBreezeTtsActive } from './breezeVocalEvents';
 import {
   contentLanguageInstruction,
@@ -56,7 +57,7 @@ function buildRewriteScriptSystemPromptBase(params: {
   const isDual = params.hostMode === 'dual';
   const charBounds = scriptCharBounds(params.targetChars);
   const charLimitInstruction = `【字數限制】逐字稿長度必須控制在 ${charBounds.min}～${charBounds.max} 字之間（目標約 ${params.targetChars} 字）：內容多時請優先濃縮、只挑核心重點講，不可超過 ${charBounds.max} 字上限；內容少時可適度展開，但不要灌水。`;
-  const scriptStyle = scriptStyleForTtsProvider(runtime.ttsProvider, runtime);
+  const scriptStyle = scriptStyleForTtsProvider(effectiveTtsProvider(runtime), runtime);
   const languageInstruction = contentLanguageInstruction(runtime.contentLanguage);
   const languageVars = promptLanguageVars(runtime.contentLanguage);
   // The stored target is a Chinese character count; an English script measured in characters comes

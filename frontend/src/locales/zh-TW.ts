@@ -156,6 +156,7 @@ export const zhTW = {
   'settings.cguAirModelMissing': '{model}（目前設定，CGU Air 未列出）',
   'settings.cguAirModelLoading': '讀取模型清單中…',
   'settings.cguAirModelFallback': '無法向 CGU Air 讀取模型清單（可能尚未設定金鑰），先顯示內建清單。',
+  'settings.ttsProviderAutoFallback': '{selected} 沒有可用的金鑰，語音會自動改用 {fallback}（沒有自己的金鑰時使用系統金鑰，計入每週共用額度）',
   'settings.apiKeyUsingSystemDefault': '未填自己的金鑰：使用系統預設金鑰（計入每週共用額度）',
   'settings.defaultSourceQuotaRemaining': '本週已用 ${used} / 每週 ${quota}，剩餘 ${remaining}（使用系統金鑰時計入，包含 LLM、語音與圖片——CGU Air 改用系統 OpenRouter 產圖也算；填入自己的 API Key 的服務不計入）',
   'settings.defaultSourceQuotaReset': '將於 {date}（UTC）自動重置',

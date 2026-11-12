@@ -20,7 +20,7 @@ import { getAccountWeeklyUsage } from '../../services/defaultSourceQuota';
 import { invalidateCguAirModelCache, listCguAirLlmModels } from '../../services/cguAirModels';
 import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
-import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
+import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAutoFallbackProvider, ttsAvailability } from '../../services/providerAvailability';
 import { synthesizeTtsPreview } from '../../services/ttsPreview';
 import {
   VOICE_FREEZE_TEXT,
@@ -110,6 +110,8 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     // 「這類功能現在能不能用」的單一判斷來源，前端據此停用對應按鈕（見 useProviderStatus）。
     llm_enabled: llmAvailability(accountId).enabled,
     tts_enabled: ttsAvailability(accountId).enabled,
+    // 選定的 TTS 供應商沒有金鑰時，語音實際改用哪一家（null＝不需要／沒有可用的）。
+    tts_provider_fallback: ttsAutoFallbackProvider(runtime, accountId),
     llm_provider: runtime.llmProvider,
     tts_provider: runtime.ttsProvider,
     secondary_llm_provider: runtime.secondaryLlmProvider,

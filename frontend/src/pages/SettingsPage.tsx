@@ -142,6 +142,8 @@ export default function SettingsPage() {
   const [cguAirImageFallback, setCguAirImageFallback] = useState<CguAirImageFallback>('');
   // 自動模式目前實際選到的供應商（後端依已儲存的金鑰算出）；null＝仍走 CGU Air。
   const [cguAirImageFallbackEffective, setCguAirImageFallbackEffective] = useState<ImageProvider | null>(null);
+  // 存下來的 TTS 供應商與它沒有金鑰時自動改用的那一家（只在選單仍是存下來的值時顯示）。
+  const [ttsFallback, setTtsFallback] = useState<{ selected: TtsProvider; fallback: TtsProvider } | null>(null);
   const [openrouterImageModel, setOpenrouterImageModel] = useState('');
   const [openrouterImageModelDefault, setOpenrouterImageModelDefault] = useState('openai/gpt-image-2');
   const [openaiImageModel, setOpenaiImageModel] = useState('');
@@ -266,6 +268,7 @@ export default function SettingsPage() {
       setImageProvider(s.image_provider ?? '');
       setCguAirImageFallback(s.cgu_air_image_fallback ?? '');
       setCguAirImageFallbackEffective(s.cgu_air_image_fallback_effective ?? null);
+      setTtsFallback(s.tts_provider_fallback ? { selected: s.tts_provider, fallback: s.tts_provider_fallback } : null);
       setOpenrouterImageModel(s.openrouter_image_model ?? '');
       if (s.openrouter_image_model_default) setOpenrouterImageModelDefault(s.openrouter_image_model_default);
       setOpenaiImageModel(s.openai_image_model ?? '');
@@ -486,6 +489,7 @@ export default function SettingsPage() {
       setOpenrouterApiKey(updated.openrouter_api_key ?? '');
       setQwenApiKey(updated.qwen_api_key ?? '');
       setCguAirModelsReload((n) => n + 1);
+      setTtsFallback(updated.tts_provider_fallback ? { selected: updated.tts_provider, fallback: updated.tts_provider_fallback } : null);
       window.setTimeout(() => navigate('/'), 300);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t('settings.saveError'));
@@ -1096,6 +1100,13 @@ export default function SettingsPage() {
                       <option value="openrouter">{providerOptionLabel('openrouter', 'OpenRouter（Gemini TTS）')}</option>
                       <option value="audiocpp">{providerOptionLabel('audiocpp', t('settings.audiocppProviderLabel'))}</option>
                     </select>
+                    {ttsFallback && ttsFallback.selected === ttsProvider ? (
+                      <span className="mt-1 block text-xs text-amber-600 dark:text-amber-300">
+                        {t('settings.ttsProviderAutoFallback')
+                          .replace('{selected}', ttsFallback.selected)
+                          .replace('{fallback}', ttsFallback.fallback)}
+                      </span>
+                    ) : null}
                   </label>
                   <label className="block text-sm text-text">
                     {t('settings.secondaryLlmProvider')}

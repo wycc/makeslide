@@ -1,6 +1,7 @@
 import { currentAccountId } from './accountContext';
 import { hasTestOpenAIClient } from './openai';
 import {
+  accountHasOwnProviderKey,
   getRuntimeAiSettings,
   type ImageProvider, type LlmProvider,
   type RuntimeAiSettings,
@@ -76,9 +77,13 @@ export function llmAvailability(accountId: string = currentAccountId()): Provide
   return availabilityOf(settings, settings.llmProvider, settings.secondaryLlmProvider);
 }
 
-export function ttsAvailability(accountId: string = currentAccountId()): ProviderAvailability<TtsProvider> {
+export function ttsAvailability(accountId: string = currentAccountId()): ProviderAvailability<TtsProvider> & { fallbackProvider: TtsProvider | null } {
   const settings = getRuntimeAiSettings(accountId);
-  return availabilityOf(settings, settings.ttsProvider, settings.secondaryTtsProvider);
+  const availability = availabilityOf(settings, settings.ttsProvider, settings.secondaryTtsProvider);
+  // An automatic substitute (ttsAutoFallbackProvider) keeps speech enabled without any key for
+  // the selected provider.
+  const fallbackProvider = ttsAutoFallbackProvider(settings, accountId);
+  return { ...availability, enabled: availability.enabled || fallbackProvider !== null, fallbackProvider };
 }
 
 export function isLlmEnabled(accountId: string = currentAccountId()): boolean {
@@ -92,4 +97,47 @@ export function isTtsEnabled(accountId: string = currentAccountId()): boolean {
 /** 給 API_KEY_MISSING 錯誤用的訊息，明講是哪個 provider 缺 key、該去哪裡補。 */
 export function missingKeyMessage(kind: 'LLM' | 'TTS', provider: LlmProvider | TtsProvider): string {
   return `尚未設定 ${provider} 的 API key，${kind} 功能已停用。請到「設定 → AI 設定」填入 API key 後再試。`;
+}
+
+/**
+ * TTS providers tried, in this order, when the selected one has no key at all. CGU Air is not in
+ * the list (it no longer serves TTS), nor is audio.cpp (only used when chosen explicitly).
+ */
+export const TTS_AUTO_FALLBACK_ORDER: readonly TtsProvider[] = ['openrouter', 'openai', 'gemini'];
+
+/**
+ * The TTS provider to use instead of the selected one, or null when none is needed or possible.
+ *
+ * Needed only when the selected provider has no key (neither the account's own nor a system one)
+ * and no secondary provider with a key is configured — otherwise speech used to be skipped for the
+ * whole deck (2026-11-12: an account on TTS "openai" with no OpenAI key anywhere got no audio,
+ * although the system OpenRouter key was there). The account's own keys come first; then a system
+ * key — in practice OpenRouter's, which counts against the shared weekly quota.
+ */
+export function ttsAutoFallbackProvider(
+  settings: RuntimeAiSettings,
+  accountId: string = currentAccountId(),
+): TtsProvider | null {
+  if (hasTestOpenAIClient()) return null;
+  if (hasProviderKey(settings, settings.ttsProvider)) return null;
+  const secondary = settings.secondaryTtsProvider;
+  if (secondary && hasProviderKey(settings, secondary)) return null; // the normal failover covers it
+  const usable = TTS_AUTO_FALLBACK_ORDER.filter((p) => p !== settings.ttsProvider && hasProviderKey(settings, p));
+  return usable.find((p) => accountHasOwnProviderKey(accountId, p)) ?? usable[0] ?? null;
+}
+
+/** The TTS provider speech is actually made with: the selected one, or its automatic substitute. */
+export function effectiveTtsProvider(settings: RuntimeAiSettings, accountId: string = currentAccountId()): TtsProvider {
+  return ttsAutoFallbackProvider(settings, accountId) ?? settings.ttsProvider;
+}
+
+/**
+ * The runtime settings as speech generation should see them: `ttsProvider` is the effective one.
+ * Everything that depends on the TTS provider — the provider called, its voices and model, the
+ * script style written for it — must agree, so they all read it from here.
+ */
+export function getTtsRuntimeAiSettings(accountId: string = currentAccountId()): RuntimeAiSettings {
+  const settings = getRuntimeAiSettings(accountId);
+  const provider = effectiveTtsProvider(settings, accountId);
+  return provider === settings.ttsProvider ? settings : { ...settings, ttsProvider: provider };
 }
