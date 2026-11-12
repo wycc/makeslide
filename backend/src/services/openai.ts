@@ -590,6 +590,28 @@ export interface TokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** What the service itself says the call cost, in USD — OpenRouter reports it as `usage.cost`. */
+  cost_usd?: number;
+}
+
+/**
+ * The USD cost a response reports for itself (OpenRouter's `usage.cost`, in both plain and
+ * streamed responses), or undefined when there is none. Only a positive finite number counts.
+ */
+export function reportedUsageCostUsd(usage: unknown): number | undefined {
+  const cost = Number((usage as { cost?: unknown } | null | undefined)?.cost);
+  return Number.isFinite(cost) && cost > 0 ? cost : undefined;
+}
+
+/** TokenUsage from an OpenAI-compatible `usage` object, keeping a reported cost when present. */
+function tokenUsageOf(usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null | undefined): TokenUsage {
+  const cost = reportedUsageCostUsd(usage);
+  return {
+    prompt_tokens: usage?.prompt_tokens ?? 0,
+    completion_tokens: usage?.completion_tokens ?? 0,
+    total_tokens: usage?.total_tokens ?? 0,
+    ...(cost !== undefined ? { cost_usd: cost } : {}),
+  };
 }
 
 export interface ChatJSONResult<T> {
@@ -840,13 +862,16 @@ async function withLlmFailover<R>(
 ): Promise<R> {
   const runtime = getRuntimeAiSettings();
   const accountId = currentAccountId();
-  const chain = llmFailoverChain(runtime, effectiveLlmProvider(runtime), accountId);
+  const first = effectiveLlmProvider(runtime);
+  const chain = llmFailoverChain(runtime, first, accountId);
   const failures: Array<{ provider: LlmProvider; err: unknown }> = [];
   for (let i = 0; i < chain.length; i += 1) {
     const provider = chain[i]!;
     try {
       const result = await attempt(provider, i > 0);
-      if (i > 0) setStickyLlmProvider(provider);
+      // Also when the cooldown put another provider first: once it answered, later calls of this
+      // run (the next page's script) should not wait on the failing one again.
+      if (provider !== first) setStickyLlmProvider(provider);
       return result;
     } catch (err) {
       const next = chain[i + 1];
@@ -949,10 +974,22 @@ function assertDefaultSourceQuotaAvailable(accountId: string, provider: LlmProvi
   }
 }
 
-/** Records this call's estimated cost against the account's weekly quota, only when it actually used the shared default key for `provider` (own-key usage is never metered). */
+/**
+ * Records this call's cost against the account's weekly quota, only when it actually used the
+ * shared default key for `provider` (own-key usage is never metered). The cost the service reported
+ * (OpenRouter's `usage.cost`) wins over the token estimate: models missing from the price table
+ * are estimated at a flagship-class fallback rate, which charged OpenRouter `openai/gpt-5.6-luna`
+ * ($0.20/$1.20 per 1M) about seven times what it cost (2026-11-12, deck BGwrwes5_N).
+ *
+ * Exported for unit testing only.
+ */
+export function defaultSourceLlmCostUsd(model: string, usage: TokenUsage): number {
+  return usage.cost_usd !== undefined && usage.cost_usd > 0 ? usage.cost_usd : estimateLlmCostForQuotaUsd(model, usage);
+}
+
 function recordDefaultSourceLlmUsage(accountId: string, provider: LlmProvider, model: string, usage: TokenUsage): void {
   if (accountHasOwnProviderKey(accountId, provider)) return;
-  recordDefaultSourceCost(accountId, estimateLlmCostForQuotaUsd(model, usage));
+  recordDefaultSourceCost(accountId, defaultSourceLlmCostUsd(model, usage));
 }
 
 // ── AI tool-calling (function-calling) support ──────────────────────────────────
@@ -1271,11 +1308,7 @@ async function callChatJSONWithProvider<T>(
     const latencyMs = Date.now() - startedAt;
     const rawContent = completion.choices[0]?.message?.content ?? '';
     const finishReason = completion.choices[0]?.finish_reason ?? null;
-    const usage: TokenUsage = {
-      prompt_tokens: completion.usage?.prompt_tokens ?? 0,
-      completion_tokens: completion.usage?.completion_tokens ?? 0,
-      total_tokens: completion.usage?.total_tokens ?? 0,
-    };
+    const usage: TokenUsage = tokenUsageOf(completion.usage);
     logger.debug(
       {
         label: params.label,
@@ -1551,13 +1584,7 @@ async function streamChatTextWithProvider(
         }
       }
       if (choice?.finish_reason) finish = choice.finish_reason;
-      if (chunk.usage) {
-        usage = {
-          prompt_tokens: chunk.usage.prompt_tokens ?? 0,
-          completion_tokens: chunk.usage.completion_tokens ?? 0,
-          total_tokens: chunk.usage.total_tokens ?? 0,
-        };
-      }
+      if (chunk.usage) usage = tokenUsageOf(chunk.usage);
     }
     return { content, toolCalls: [...calls.values()], finishReason: finish };
   };
