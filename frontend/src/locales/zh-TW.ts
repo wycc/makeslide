@@ -151,6 +151,7 @@ export const zhTW = {
   'settings.secondaryTtsProviderHint': '主要 TTS 供應商重試多次仍失敗時，本次產生會自動改用這個供應商，之後不會再切回主要供應商。',
   'settings.secondaryProviderNone': '不設定（停用容錯）',
   'settings.defaultSourceQuotaTitle': '共用預設來源本週額度',
+  'settings.apiKeyUsingSystemDefault': '未填自己的金鑰：使用系統預設金鑰（計入每週共用額度）',
   'settings.defaultSourceQuotaRemaining': '本週已用 ${used} / 每週 ${quota}，剩餘 ${remaining}（使用系統金鑰時計入，包含 LLM、語音與圖片——CGU Air 改用系統 OpenRouter 產圖也算；填入自己的 API Key 的服務不計入）',
   'settings.defaultSourceQuotaReset': '將於 {date}（UTC）自動重置',
   'settings.googleAuthEnabled': '啟用 Google 帳號登入',

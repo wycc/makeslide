@@ -375,17 +375,19 @@ export default function SettingsPage() {
     setErr(null);
     setMsg(null);
     // 不再因「選定的 provider 對應 API key 未填」而擋下儲存：尚未設定任何金鑰的帳號
-    // 也應該能存 user_code／語言等其他欄位，而且金鑰輸入框在每次儲存後會被清空，重存
-    // 時這種檢查會誤判成缺金鑰。缺金鑰留待實際呼叫 AI 時再回報即可。
+    // 也應該能存 user_code／語言等其他欄位，也可能正在用系統預設金鑰。缺金鑰留待實際
+    // 呼叫 AI 時再回報即可。
     setSaving(true);
     try {
       const updated = await updateSystemAiSettings({
-        openai_api_key: openaiApiKey.trim() || undefined,
+        // 金鑰欄位顯示的就是帳號自己存的金鑰（不含系統預設），所以照實送出：
+        // 清空＝移除自己的金鑰、改回系統預設。以前空白會變成 undefined（不更動），清不掉。
+        openai_api_key: openaiApiKey.trim(),
         openai_base_url: '',
-        gemini_api_key: geminiApiKey.trim() || undefined,
-        cgu_air_api_key: cguAirApiKey.trim() || undefined,
+        gemini_api_key: geminiApiKey.trim(),
+        cgu_air_api_key: cguAirApiKey.trim(),
         cgu_air_base_url: cguAirBaseUrl.trim() || DEFAULT_CGU_AIR_BASE_URL,
-        openrouter_api_key: openrouterApiKey.trim() || undefined,
+        openrouter_api_key: openrouterApiKey.trim(),
         openrouter_base_url: openrouterBaseUrl.trim() || DEFAULT_OPENROUTER_BASE_URL,
         llm_provider: llmProvider,
         tts_provider: ttsProvider,
@@ -474,10 +476,12 @@ export default function SettingsPage() {
       // 剛補上（或清掉）key，其他畫面上被停用的 AI 按鈕要立刻跟著解鎖／鎖上。
       void refreshProviderStatus();
       setMsg(t('settings.saved'));
-      setOpenaiApiKey('');
-      setGeminiApiKey('');
-      setCguAirApiKey('');
-      setOpenrouterApiKey('');
+      // 欄位要反映存下來的狀態；以前存完一律清空，畫面上看不出金鑰到底還在不在。
+      setOpenaiApiKey(updated.openai_api_key ?? '');
+      setGeminiApiKey(updated.gemini_api_key ?? '');
+      setCguAirApiKey(updated.cgu_air_api_key ?? '');
+      setOpenrouterApiKey(updated.openrouter_api_key ?? '');
+      setQwenApiKey(updated.qwen_api_key ?? '');
       window.setTimeout(() => navigate('/'), 300);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t('settings.saveError'));
@@ -644,6 +648,9 @@ export default function SettingsPage() {
     openrouter: openrouterApiKey,
     qwen: qwenApiKey,
   };
+  // 欄位空白但這家仍可用＝目前走系統預設金鑰；講清楚，免得使用者以為沒有金鑰。
+  const apiKeyPlaceholder = (provider: string, example: string) =>
+    !(providerKeyByName[provider] ?? '').trim() && savedProviderKeys[provider] ? t('settings.apiKeyUsingSystemDefault') : example;
   // Labels for the audio.cpp voice picker; the notes are the model's own language/dialect tags.
   const audiocppVoiceLabels = {
     inherit: t('settings.audiocppSpeakerVoiceInherit'),
@@ -1253,7 +1260,7 @@ export default function SettingsPage() {
                             <span className="text-xs text-amber-400" title={t('settings.apiKeyInvalid')}>?</span>
                           )}
                         </span>
-                        <input type="password" value={openaiApiKey} onChange={(e) => setOpenaiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="sk-..." />
+                        <input type="password" value={openaiApiKey} onChange={(e) => setOpenaiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('openai', "sk-...")} />
                       </label>
                     </>
                   ) : null}
@@ -1270,13 +1277,13 @@ export default function SettingsPage() {
                             <span className="text-xs text-amber-400" title={t('settings.apiKeyInvalid')}>?</span>
                           )}
                         </span>
-                        <input type="password" value={geminiApiKey} onChange={(e) => setGeminiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="AIza..." />
+                        <input type="password" value={geminiApiKey} onChange={(e) => setGeminiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('gemini', "AIza...")} />
                       </label>
                     </>
                   ) : null}
                   {visibleFields.credentials('cgu-air') ? (
                     <>
-                      <label className="block text-sm text-text sm:col-span-2">CGU_AIR_API_KEY<input type="password" value={cguAirApiKey} onChange={(e) => setCguAirApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="cgusk-..." /></label>
+                      <label className="block text-sm text-text sm:col-span-2">CGU_AIR_API_KEY<input type="password" value={cguAirApiKey} onChange={(e) => setCguAirApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('cgu-air', "cgusk-...")} /></label>
                       <label className="block text-sm text-text sm:col-span-2">CGU_AIR_BASE_URL<input value={cguAirBaseUrl} onChange={(e) => setCguAirBaseUrl(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" placeholder={DEFAULT_CGU_AIR_BASE_URL} /></label>
                     </>
                   ) : null}
@@ -1296,7 +1303,7 @@ export default function SettingsPage() {
                   ) : null}
                   {visibleFields.credentials('openrouter') ? (
                     <>
-                      <label className="block text-sm text-text sm:col-span-2">OPENROUTER_API_KEY<input type="password" value={openrouterApiKey} onChange={(e) => setOpenrouterApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="sk-or-..." /></label>
+                      <label className="block text-sm text-text sm:col-span-2">OPENROUTER_API_KEY<input type="password" value={openrouterApiKey} onChange={(e) => setOpenrouterApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('openrouter', "sk-or-...")} /></label>
                       <label className="block text-sm text-text sm:col-span-2">OPENROUTER_BASE_URL<input value={openrouterBaseUrl} onChange={(e) => setOpenrouterBaseUrl(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" placeholder={DEFAULT_OPENROUTER_BASE_URL} /></label>
                     </>
                   ) : null}

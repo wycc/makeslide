@@ -231,7 +231,8 @@ export function getOpenAIClient(accountId: string = currentAccountId(), provider
 
 export function setOpenAIApiKeyRuntime(accountId: string, apiKey: string): void {
   const state = getAccountState(accountId, 'openai');
-  state.apiKeyOverride = apiKey.trim();
+  // Blank = the account dropped its own key: back to the configured (system) key, not "no key".
+  state.apiKeyOverride = apiKey.trim() || null;
   state.client = null;
 }
 

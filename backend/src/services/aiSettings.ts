@@ -691,6 +691,23 @@ export function speakerPersonasFor(
   return { speaker1Persona: settings.openaiTtsSpeaker1, speaker2Persona: settings.openaiTtsSpeaker2 };
 }
 
+/** The provider API-key fields of an account's settings. */
+const API_KEY_FIELDS = ['openaiApiKey', 'geminiApiKey', 'cguAirApiKey', 'openrouterApiKey', 'qwenApiKey'] as const;
+type ApiKeyField = (typeof API_KEY_FIELDS)[number];
+
+/**
+ * The API keys this account saved itself — never the server's defaults.
+ *
+ * The settings page shows and edits these. It used to get the merged runtime values instead, so an
+ * account without its own key was shown (and sent to its browser) the operator's system key — and
+ * since that looked like the account's own key, there was no way to tell "my key" from "the
+ * shared one", nor to drop one's own key and go back to the shared, quota-limited one.
+ */
+export function getAccountOwnApiKeys(accountId: string = currentAccountId()): Record<ApiKeyField, string> {
+  const overrides = loadPerAccountOverrides(sanitizeAccountId(accountId));
+  return Object.fromEntries(API_KEY_FIELDS.map((field) => [field, (overrides[field] ?? '').trim()])) as Record<ApiKeyField, string>;
+}
+
 export function accountHasOwnProviderKey(accountId: string, provider: LlmProvider | TtsProvider | ImageProvider): boolean {
   // audio.cpp runs on this machine and has no key at all, so there is no shared default source to
   // meter: treat it as "the account brings its own", which is what keeps the weekly quota (whose
@@ -877,6 +894,14 @@ export function setRuntimeAiSettings(
     setSystemAuthSettings(systemPart);
   }
   if (Object.keys(accountPart).length > 0) {
+    // A blank API key means "no key of my own": fall back to the server default, exactly as a
+    // reload from disk would (loadPerAccountOverrides drops blank values). Caching the blank
+    // instead hid the system key from this account until the next restart.
+    const base = basePerAccountSettings();
+    for (const field of API_KEY_FIELDS) {
+      const value = accountPart[field];
+      if (typeof value === 'string' && !value.trim()) accountPart[field] = base[field];
+    }
     const current = loadPerAccountSettings(safeAccountId);
     perAccountCache.set(safeAccountId, { ...current, ...accountPart });
   }
