@@ -6,6 +6,7 @@ import {
   type TtsProvider,
 } from '../lib/ttsVoices';
 import { getImagePromptTemplates, getSystemAiSettings, type ImagePromptTemplate } from '../lib/api';
+import { isPageCountConfirmationRequired } from '../lib/api/common';
 import { listSkills, type Skill } from '../lib/api/skills';
 import { getStoredContentLanguage, useI18n, type AppLanguage, type TranslationKey } from '../i18n';
 import ContentLanguagePicker from './ContentLanguagePicker';
@@ -91,6 +92,8 @@ interface PromptModalProps {
       requireSplitConfirmation?: boolean;
       hostMode: 'solo' | 'dual';
       contentLanguage: AppLanguage;
+      /** Set on the resend after the user confirmed an over-threshold page count. */
+      confirmPageCount?: boolean;
     },
   ) => Promise<void>;
   /** Called when the user cancels / dismisses the modal. */
@@ -135,6 +138,9 @@ export default function PromptModal({
   const [selectedImageTemplateKey, setSelectedImageTemplateKey] = useState<string>('');
   const [imageStylePrompt, setImageStylePrompt] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  // The prompt the user submitted when /start asked to confirm an over-threshold page count; the
+  // confirm box resends exactly that (with confirmPageCount) so nothing is generated before it.
+  const [pageConfirm, setPageConfirm] = useState<{ prompt: string; message: string } | null>(null);
   const [llmModel, setLlmModel] = useState('gpt-5.6-luna');
   // LLM 停用時，這個對話框的兩顆送出鈕（用預設／開始生成）都會打 POST /api/pdfs/:id/start，
   // 後端會直接回 API_KEY_MISSING，所以先擋在這裡並說明原因。
@@ -221,7 +227,7 @@ export default function PromptModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, submitting]);
 
-  const handleSubmit = async (prompt: string) => {
+  const handleSubmit = async (prompt: string, confirmPageCount = false) => {
     if (submitting) return;
     if (prompt.length > MAX_PROMPT_CHARS) {
       setError(t('promptModal.errorPromptTooLong').replace('{max}', String(MAX_PROMPT_CHARS)));
@@ -229,6 +235,7 @@ export default function PromptModal({
     }
     setSubmitting(true);
     setError(null);
+    setPageConfirm(null);
     const normalizedTtsSpeed = Number.isFinite(ttsSpeed)
       ? Math.min(4, Math.max(0.25, ttsSpeed))
       : 1;
@@ -242,9 +249,17 @@ export default function PromptModal({
         tonePrompt: tonePrompt.trim() || undefined,
         imageStylePrompt: imageStylePrompt.trim() || undefined,
         requireSplitConfirmation,
+        confirmPageCount: confirmPageCount || undefined,
       });
       // Parent is responsible for closing the modal on success.
     } catch (err) {
+      if (isPageCountConfirmationRequired(err)) {
+        const message = pageCount != null && pageCount > 0
+          ? t('promptModal.pageConfirm.message').replace(/\{pages\}/g, String(pageCount))
+          : err.message;
+        setPageConfirm({ prompt, message });
+        return;
+      }
       const msg =
         err instanceof Error ? err.message : typeof err === 'string' ? err : t('promptModal.submitFailed');
       setError(msg);
@@ -599,6 +614,35 @@ export default function PromptModal({
         {llmDisabled ? (
           <div className="shrink-0 border-t border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
             {t('providerDisabled.llmHint')}
+          </div>
+        ) : null}
+
+        {pageConfirm ? (
+          <div
+            role="alertdialog"
+            aria-labelledby="page-confirm-title"
+            className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-4 py-3"
+          >
+            <p id="page-confirm-title" className="text-sm font-medium text-amber-200">{t('promptModal.pageConfirm.title')}</p>
+            <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-amber-100/90">{pageConfirm.message}</p>
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPageConfirm(null)}
+                disabled={submitting}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-60"
+              >
+                {t('promptModal.pageConfirm.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSubmit(pageConfirm.prompt, true)}
+                disabled={submitting}
+                className="rounded-lg bg-amber-400 px-3 py-1.5 text-sm font-medium text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+              >
+                {submitting ? t('promptModal.submitting') : t('promptModal.pageConfirm.confirm')}
+              </button>
+            </div>
           </div>
         ) : null}
 

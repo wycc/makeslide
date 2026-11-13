@@ -659,6 +659,12 @@ export const TOOLS = [
             '選填：這份簡報要用哪一種語言產生內容（逐字稿、投影片文字、語音）。這是開始生成前的最後一次機會，' +
             '省略時沿用建立這份簡報時記下的語言（也就是當時的系統輸出語言）。生成開始後要改請用 set_content_language。',
         },
+        confirm_page_count: {
+          type: 'boolean',
+          description:
+            '選填：PDF 頁數超過上限（預設 50 頁）且使用者用自己的 API key 時，第一次呼叫會回報頁數並要求確認；' +
+            '向使用者確認要產生這麼多頁之後，再帶 true 重新呼叫。使用系統額度的帳號超過上限一律無法產生。',
+        },
       },
       required: ['id'],
     },
@@ -2431,6 +2437,7 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
     if (imageStylePrompt !== undefined) startBody.image_style_prompt = imageStylePrompt;
     if (scriptMaxChars !== undefined) startBody.script_max_chars_per_page = scriptMaxChars;
     if (contentLanguage !== undefined) startBody.content_language = contentLanguage;
+    if (args.confirm_page_count === true) startBody.confirm_page_count = true;
     const data = await apiPost(`/api/pdfs/${encodeURIComponent(id)}/start`, startBody) as Record<string, unknown>;
 
     const settingLines = [

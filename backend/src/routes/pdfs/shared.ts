@@ -162,6 +162,9 @@ export const StartBodySchema = z.object({
   // 產生之前改掉。省略 = 沿用簡報既有的設定。
   content_language: ContentLanguageSchema.optional(),
   image_style_prompt: z.string().max(8000, 'image_style_prompt 不可超過 8000 字').optional(),
+  // 用自己 key 的帳號上傳超過 OPENAI_MAX_PAGES 頁的 PDF 時，/start 會先回 409
+  // PAGE_COUNT_CONFIRMATION_REQUIRED；使用者確認後帶 true 重送才開始產生（見 services/pageCap.ts）。
+  confirm_page_count: z.boolean().optional().default(false),
 });
 
 export const PageParamSchema = z.object({

@@ -45,6 +45,7 @@ import { splitTextWithLlm } from './steps/splitTextWithLlm';
 import { extractText } from './steps/extractText';
 import { extractPdfFigures } from './steps/extractPdfFigures';
 import { getPdfPageCount } from './poppler';
+import { pageLimitExceededMessage, systemQuotaPageCap } from '../services/pageCap';
 import { generateScript } from './steps/generateScript';
 import { generateTitle } from './steps/generateTitle';
 import { getEnabledSkillPrompts } from '../services/skills';
@@ -1068,14 +1069,13 @@ async function runPipeline(pdfId: string): Promise<void> {
     }
 
     // -------- Step 4 (M3): generate per-page script --------
-    // Cost guardrail: keep the legacy page cap for PDF inputs. TXT imports
-    // can legitimately produce many short pages and should not be blocked by
-    // the PDF-centric hard limit.
+    // Cost guardrail for the shared system keys only (see services/pageCap.ts): POST /start
+    // already refuses these up front; this catches a retry of an old deck or a key removed since.
+    // TXT imports can legitimately produce many short pages and are never capped.
     const isTextImport = fs.existsSync(sourceTextPath(pdfId));
-    if (!isTextImport && pageCount > config.openaiMaxPages) {
-      throw new Error(
-        `PDF 頁數超過 LLM 處理上限 (${config.openaiMaxPages})，請聯絡管理員或分批上傳`,
-      );
+    const systemPageCap = systemQuotaPageCap();
+    if (!isTextImport && systemPageCap !== null && pageCount > systemPageCap) {
+      throw new Error(pageLimitExceededMessage(pageCount, systemPageCap));
     }
 
     setProgress(pdfId, 'scripting', 0, pageCount);
