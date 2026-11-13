@@ -3291,6 +3291,23 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `feat/page-cap-system-quota-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入。
 - **注意**：`accountHasOwnProviderKey` 只看欄位非空，帳號 `106613003945100057951`（就是 53 頁那位）的 CGU Air 金鑰存成 51 個「●」遮罩字元，會被當成「自己的 key」而只要求確認、不會擋。設定頁把遮罩值存回去的 bug 尚未處理。列表卡片在 `progress_step` 非空時不顯示失敗提示，也未處理。
 
+## 同步測驗課堂壓力模擬：找出測驗還可能失敗的原因（使用者要求，2026-11-13）★ 使用者要求，不計入計數
+
+使用者要求：寫測試程式用瀏覽器模擬 40 人以上同時作答，混合退出、重新進入、長時間 idle、斷線後重連等意外，找出 quiz 還可能失敗的原因。
+
+- [x] **模擬程式** `e2e/specs/quiz-classroom-stress.spec.ts`（Playwright，獨立後端／DB／假 LLM，不碰 demo16）：每位學生獨立 browser context、各自登入，老師以 API 操作（主控續租、開始／結束、允許重進）。情境輪流分配：正常、idle 70 秒、作答中斷線 40 秒、交卷那一刻斷線、重整、關分頁再開（新 client_id）、短／長離開、沒設代碼、晚到、同一人開兩個分頁、老師結束時還沒交卷。結束後以伺服器作答紀錄與老師名單逐人核對，報告寫到 `e2e/artifacts/<run>/quiz-stress-report.md`。另有 API 探測：學生能否自行取得重進許可。預設跳過，`E2E_STRESS=1` 才跑；`E2E_QUIZ_STUDENTS`、`E2E_QUIZ_PERSONA`（只跑某情境）、`E2E_QUIZ_DEBUG`（開前端 debug log）。
+- [x] **45 人實跑**（2.6 分鐘）：45 人都有作答紀錄、老師名單 45 列、後端 0 個 error；idle、作答中斷線、重整、關分頁重開、沒設代碼、晚到、老師結束時未交卷都正確（紀錄筆數 1、逐題與實際勾選一致）。
+- **找到的問題**（皆已重現，未修）：
+  1. **交卷後可在第二個分頁重考**（嚴重）：同一學生開兩個分頁，在 A 交卷後 B 仍停在規則畫面，按「開始測驗」可再作答並交卷——5/5 重現，伺服器存 2 筆（不同 client_id），最後一筆全對 100 分。原因：gate 只在 sessionKey／allowReentry 變動時讀 localStorage 的完成旗標；後端作答以 `(session_id, client_id)` 為鍵、不檢查同代碼是否已交卷。
+  2. **學生能自己給自己「允許重新進入」**（嚴重）：`POST /sync/quiz/progress` 只要求呼叫者是 follower，學生用自己的登入送 `reentry_allowed:true` 就會把自己的 client_id 與代碼加入許可，被鎖卷後可自行解鎖。探測測試重現。
+  3. **按「返回全螢幕繼續作答」後 0.9 秒內再離開，整次離開不計**：`enterFullscreen` 設 900 ms 的 `GRACE_MS`，`handleLeave` 在寬限內直接 return（不記 awaySince），之後離開多久都不會計違規、也不鎖卷。20 人全跑離開情境：第三次離開前間隔 ≤0.8 秒的 11/11 沒被計入、≥0.9 秒的 9/9 正確鎖卷。
+  4. **交卷那一刻斷線：畫面顯示「你已完成作答」但伺服器沒有紀錄**：前端重試 3×1.5 秒後放棄，完成旗標已設，連回網路也不補送；只有分頁一直開著、等到老師按「結束」或「顯示答案」時才補送（45 人實跑 5/5 都在老師結束那一刻才寫入）。小規模試跑時則完全遺失。學生若交卷後關掉分頁，作答就沒了。
+  5. **分享連結進來的學生，播放頁從不輪詢同步狀態**（45/45）：`syncEnabled` 在 detail 載入前就為 true，輪詢 effect 跑時 `syncClientIdRef` 還是空的就 return；之後 join 設好 ref，但 effect 的相依（`syncRole` 仍是 'follower'）都沒變，不會再跑。結果學生看不到老師換頁、測驗開始時也不會被自動導向測驗頁（也不會出現「回到測驗」按鈕），只能自己點進測驗頁。demo16 11/3 那堂課一小時約 56k 次 sync/state，量級符合測驗頁的 1.2 秒輪詢而非播放頁的 0.25 秒，與此一致。
+  6. 重整（嚴格模式）後被鎖的畫面寫「因多次離開測驗畫面，系統已自動交卷」，但學生只是重整、也沒有被交卷——訊息誤導。
+- [x] 順帶：本機 `node_modules` 的 `playwright`／`@playwright/test` 漂到 1.62.1 而 `playwright-core` 仍是 1.60.0，worker 一出錯就崩潰（`filteredStackTrace is not a function`）。以 `npm install --no-save playwright@1.60.0 @playwright/test@1.60.0` 還原成 lockfile 的版本（未改 package.json／lockfile）。
+- [x] 順帶修正：上一個工作新增的 `frontend/src/lib/api/startPageConfirm.test.ts` 不過 strict tsc（`noUncheckedIndexedAccess`），而前端 build 會先跑 `tsc --noEmit`，等於 demo16 下次重啟重建前端就會失敗。已修正（分支 `fix/page-confirm-test-types`），merge 回 master 並同步 demo16。
+- 分支 `test/quiz-classroom-stress`（只有測試檔，預設跳過），以 `--no-ff` merge 回 master。**上述 6 個問題尚未修正**。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3868,3 +3885,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-13 | （使用者回報）`utnkoIhzum` TTS 選 cgu-air，CGU Air 回 `404 不支援 POST /v1/audio/speech`，全部頁面無語音，也沒改用 OpenRouter。原因：自動替補只在「沒有 key」時生效，執行期 failover 只切到有設定的次要 TTS。修正：新增 `ttsRuntimeFallbackProvider`，主要／次要失敗後依 openrouter → openai → gemini 找有 key 的 provider（自有 key 優先）並設為 sticky；錯誤訊息列出所有嘗試；log 的 attempts 改為實際次數。相關測試通過、tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/tts-runtime-auto-fallback → master／worktree/demo16 |
 | 2026-11-13 | （使用者回報）學生沒切到 CGU Air（OpenAI 欄位填 CGU key／MCP 網址 → 401，或 OpenAI 429 no credits）時圖片生成失敗、整份簡報失敗，不會自動切換。修正：新增 `failOverImageTarget`，任何非取消的失敗都依序試次要 LLM 對應的圖片 provider、openrouter → openai → gemini 中有 key 的（自有 key 優先），並設為 sticky；批次、重新生成、互動編輯都改為一路試到成功；釘選圖片供應商也會替補。LLM 的 `shouldFailOverLlm` 改為任何 provider 錯誤都切換。相關測試與 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/image-auto-fallback → master／worktree/demo16 |
 | 2026-11-13 | （使用者要求）PDF 頁數上限（`OPENAI_MAX_PAGES`=50）改為只限用系統額度的帳號；`POST /start` 開工前檢查頁數：系統額度超過回 400 `PAGE_LIMIT_EXCEEDED`（含頁數），用自己 key 超過回 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，對話框顯示「將產生 N 頁」確認框、確認後重送；pipeline 保留系統額度的後備檢查並改寫訊息；MCP `define_prompt` 加 `confirm_page_count`。後端新測試 4/4、前端相關 14/14、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入 | feat/page-cap-system-quota-only → master／worktree/demo16 |
+| 2026-11-13 | （使用者要求）新增同步測驗課堂壓力模擬 `e2e/specs/quiz-classroom-stress.spec.ts`：45 位學生各自登入的瀏覽器同時作答，混合 idle、斷線、交卷時斷線、重整、關分頁重開、離開、沒代碼、晚到、雙分頁、老師結束時未交卷，結束後逐人核對伺服器紀錄。45 人實跑大多正確，找到 6 個問題（交卷後可在第二分頁重考、學生可自行取得重進許可、返回全螢幕後 0.9 秒內離開不計違規、交卷時斷線顯示已完成但未存、分享連結學生播放頁不輪詢故不會自動進測驗、重整鎖卷訊息誤導），皆已重現、未修。順帶還原本機 playwright 版本漂移，並修正前一工作測試檔造成前端 build 失敗（fix/page-confirm-test-types） | test/quiz-classroom-stress、fix/page-confirm-test-types → master／worktree/demo16 |
