@@ -126,6 +126,25 @@ export function ttsAutoFallbackProvider(
   return usable.find((p) => accountHasOwnProviderKey(accountId, p)) ?? usable[0] ?? null;
 }
 
+/**
+ * The TTS provider to try after every configured one (`tried`) has failed at run time, or null.
+ *
+ * ttsAutoFallbackProvider only covers a provider with no key. 2026-11-13: an account on TTS
+ * "cgu-air" with its own CGU Air key got `404 … 不支援 POST /v1/audio/speech` on every page, no
+ * secondary was set, and the deck came out silent although its own OpenRouter key was there.
+ * Same order and preference as ttsAutoFallbackProvider: the account's own keys first, then a
+ * system key (counted against the shared weekly quota).
+ */
+export function ttsRuntimeFallbackProvider(
+  settings: RuntimeAiSettings,
+  tried: readonly TtsProvider[],
+  accountId: string = currentAccountId(),
+): TtsProvider | null {
+  if (hasTestOpenAIClient()) return null;
+  const usable = TTS_AUTO_FALLBACK_ORDER.filter((p) => !tried.includes(p) && hasProviderKey(settings, p));
+  return usable.find((p) => accountHasOwnProviderKey(accountId, p)) ?? usable[0] ?? null;
+}
+
 /** The TTS provider speech is actually made with: the selected one, or its automatic substitute. */
 export function effectiveTtsProvider(settings: RuntimeAiSettings, accountId: string = currentAccountId()): TtsProvider {
   return ttsAutoFallbackProvider(settings, accountId) ?? settings.ttsProvider;

@@ -15,6 +15,7 @@ import {
   getTtsRuntimeAiSettings,
   ttsAutoFallbackProvider,
   ttsAvailability,
+  ttsRuntimeFallbackProvider,
 } from '../src/services/providerAvailability';
 
 type MutableKeys = { openaiApiKey: string; geminiApiKey: string; openrouterApiKey: string; cguAirApiKey: string };
@@ -77,4 +78,33 @@ test('nothing usable anywhere: speech stays disabled, as before', async () => {
     assert.equal(availability.fallbackProvider, null);
     assert.equal(availability.enabled, false);
   });
+});
+
+test('a selected provider that has a key but fails at run time still falls back to OpenRouter', async () => {
+  // 2026-11-13: TTS "cgu-air" with a CGU Air key answered 404 for /v1/audio/speech on every page.
+  await withSystemKeys({ openrouterApiKey: 'sys-or', cguAirApiKey: 'sys-cgu' }, () => {
+    const account = 'tts-runtime-fallback-01';
+    setRuntimeAiSettings(account, { ttsProvider: 'cgu-air', secondaryTtsProvider: '' });
+    const settings = getRuntimeAiSettings(account);
+    assert.equal(ttsAutoFallbackProvider(settings, account), null, 'has a key, so no up-front substitute');
+    assert.equal(ttsRuntimeFallbackProvider(settings, ['cgu-air'], account), 'openrouter');
+    assert.equal(ttsRuntimeFallbackProvider(settings, ['cgu-air', 'openrouter'], account), null, 'nothing left to try');
+  });
+});
+
+test('run-time fallback skips providers already tried and prefers the account\'s own key', async () => {
+  const account = 'tts-runtime-fallback-own-01';
+  const dir = path.join(config.repoRoot, 'accounts', account);
+  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    await withSystemKeys({ openrouterApiKey: 'sys-or', openaiApiKey: 'sys-openai' }, async () => {
+      await persistEnvSettings(account, { geminiApiKey: 'own-gemini' });
+      setRuntimeAiSettings(account, { ttsProvider: 'cgu-air', secondaryTtsProvider: 'openai', cguAirApiKey: 'own-cgu', geminiApiKey: 'own-gemini' });
+      const settings = getRuntimeAiSettings(account);
+      assert.equal(ttsRuntimeFallbackProvider(settings, ['cgu-air', 'openai'], account), 'gemini');
+      assert.equal(ttsRuntimeFallbackProvider(settings, ['cgu-air', 'openai', 'gemini'], account), 'openrouter');
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
