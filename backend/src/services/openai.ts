@@ -21,7 +21,7 @@ import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_M
 import { geminiImageClient, openRouterImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
 export type { ImageApiClient, ImageRequestOptions } from './imageAdapters';
 import { currentAccountId, sanitizeAccountId } from './accountContext';
-import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, estimateImageCostForQuotaUsd, estimateLlmCostForQuotaUsd } from './llmUsage';
+import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, getStickyImageProvider, setStickyImageProvider, estimateImageCostForQuotaUsd, estimateLlmCostForQuotaUsd } from './llmUsage';
 import { redactLogObject, redactTextForLog } from './logSanitizer';
 import { ApiKeyMissingError, isApiKeyMissingError } from './apiKeyErrors';
 import {
@@ -366,14 +366,20 @@ function openAiImagesClient(client: OpenAI): ImageApiClient {
  */
 export function getImageClient(accountId: string = currentAccountId()): ImageGenerationTarget {
   const settings = getRuntimeAiSettings(accountId);
-  return withImageQuota(resolveImageTarget(settings, accountId), accountId, settings);
+  // A run whose images already failed over automatically (failOverImageTarget) stays there.
+  const sticky = getStickyImageProvider();
+  const target = sticky ? imageTargetFor(sticky, settings, accountId) : resolveImageTarget(settings, accountId);
+  return withImageQuota(target, accountId, settings);
 }
 
-function resolveImageTarget(settings: RuntimeAiSettings, accountId: string): ImageGenerationTarget {
+function resolveImageTarget(
+  settings: RuntimeAiSettings,
+  accountId: string,
+  selected: LlmProvider = effectiveLlmProvider(settings),
+): ImageGenerationTarget {
   // An explicit image provider (settings page "圖片供應商") pins images to that service; it does
-  // not follow the LLM provider or its sticky failover (see resolveImageProviderFailover).
+  // not follow the LLM provider or its sticky failover (see failOverImageTarget).
   if (settings.imageProvider) return imageTargetFor(settings.imageProvider, settings, accountId);
-  const selected = effectiveLlmProvider(settings);
   // CGU Air no longer serves gpt-image: images that would follow the LLM there go to the
   // configured (or first usable) substitute instead — see resolveCguAirImageFallback.
   if (selected === 'cgu-air') {
@@ -788,8 +794,15 @@ export function isProviderUnavailableError(err: unknown): boolean {
   return /HTTP\s*(?:429|5\d\d)\b|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|socket hang up|timed? ?out/i.test(message);
 }
 
-/** Whether a failed LLM call should be retried with the next provider in the failover chain. */
+/**
+ * Whether a failed LLM call should be retried with the next provider in the failover chain: any
+ * error the provider itself returned (2026-11-13: fail over after every provider failure, not only
+ * bad keys and outages — a 400/404 from one gateway says nothing about the next), plus connection
+ * failures. Not a cancel, and not our own output validation (that is not the provider failing).
+ */
 export function shouldFailOverLlm(err: unknown): boolean {
+  if (err instanceof APIUserAbortError) return false;
+  if (err instanceof APIError) return true;
   return isPermanentProviderError(err) || isProviderUnavailableError(err);
 }
 
@@ -901,7 +914,7 @@ async function withLlmFailover<R>(
   throw describeFailoverChainExhausted(failures);
 }
 
-function describeFailoverChainExhausted(failures: Array<{ provider: LlmProvider; err: unknown }>): Error {
+export function describeFailoverChainExhausted(failures: ReadonlyArray<{ provider: string; err: unknown }>): Error {
   if (failures.length === 2) {
     return describeFailoverExhausted(failures[0]!.provider, failures[0]!.err, failures[1]!.provider, failures[1]!.err);
   }
@@ -922,24 +935,60 @@ function effectiveLlmProvider(runtime: RuntimeAiSettings): LlmProvider {
 }
 
 /**
- * Whether — and to what provider — image generation (renderTextPagesWithLlm.ts, page-operations.ts,
- * regenerate.ts) should fail over after `err`, using the same sticky mechanism/config as
- * callChatJSON/streamChatText (getImageClient is routed by the same llmProvider/secondaryLlmProvider
- * setting). Image generation has its own retry loop per call site for transient errors — callers
- * should only reach for this once that loop is about to give up. Returns null when there's nothing
- * to fail over to (no secondary configured, already on it, or `err` isn't a permanent provider
- * error), in which case the caller should just propagate the original error.
+ * Whether a failed image call should move to another provider: every failure except a cancel. A
+ * student who left the default OpenAI provider with a CGU Air key (or an MCP URL) in the OpenAI box
+ * got `401 Incorrect API key` and the whole deck failed (2026-11-13: M99utPJbLn, JKJlqSzKF5 and a
+ * dozen more), and an OpenAI account out of credits answers `429 You have no credits remaining`,
+ * which no amount of waiting fixes — while the system OpenRouter key was there all along.
  */
-export function resolveImageProviderFailover(accountId: string, err: unknown): LlmProvider | null {
-  if (!isPermanentProviderError(err)) return null;
-  const runtime = getRuntimeAiSettings(accountId);
-  // A pinned image provider is a deliberate choice of *where images come from*; the LLM's
-  // secondary provider says nothing about images, so there is nothing sensible to fail over to.
-  if (runtime.imageProvider) return null;
-  const secondary = runtime.secondaryLlmProvider;
-  const current = effectiveLlmProvider(runtime);
-  if (!secondary || secondary === current || getStickyLlmProvider() === secondary) return null;
-  return secondary;
+export function shouldFailOverImage(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown };
+  if (err instanceof APIUserAbortError || e.name === 'AbortError' || e.code === 'CANCELLED') return false;
+  return true;
+}
+
+/**
+ * The image target to retry with after `failed` (the providers already tried) and `err`, or null
+ * when there is nothing left — the caller then propagates the error. Image generation has its own
+ * retry loop per call site for transient errors; callers reach for this once that loop gives up.
+ *
+ * In order: the account's secondary LLM provider, as images follow it (not when an image provider
+ * is pinned; becomes the run's sticky LLM choice too, as before), then the first of
+ * CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER with a key that has not been tried — the account's own keys
+ * first, then a system key metered by the shared weekly quota. That one becomes the run's sticky
+ * image provider, so later pages do not wait on the failing one again.
+ */
+export function failOverImageTarget(
+  accountId: string,
+  err: unknown,
+  failed: readonly ImageTargetProvider[],
+): ImageGenerationTarget | null {
+  if (!shouldFailOverImage(err)) return null;
+  const settings = getRuntimeAiSettings(accountId);
+  const secondary = settings.secondaryLlmProvider;
+  if (!settings.imageProvider && secondary && secondary !== effectiveLlmProvider(settings) && getStickyLlmProvider() !== secondary) {
+    try {
+      const target = resolveImageTarget(settings, accountId, secondary);
+      if (!failed.includes(target.provider)) {
+        setStickyLlmProvider(secondary);
+        return withImageQuota(target, accountId, settings);
+      }
+    } catch {
+      // The secondary cannot draw (no key) — fall through to the automatic substitutes.
+    }
+  }
+  if (hasTestOpenAIClient()) return null;
+  const hasKey: Record<string, string> = {
+    openrouter: settings.openrouterApiKey,
+    openai: settings.openaiApiKey,
+    gemini: settings.geminiApiKey,
+  };
+  const usable = CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER.filter((p) => !failed.includes(p) && (hasKey[p] ?? '').trim());
+  const next = usable.find((p) => accountHasOwnProviderKey(accountId, p)) ?? usable[0];
+  if (!next) return null;
+  setStickyImageProvider(next);
+  return withImageQuota(imageTargetFor(next, settings, accountId), accountId, settings);
 }
 
 function errorMessageOf(err: unknown): string {

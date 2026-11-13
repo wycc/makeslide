@@ -43,6 +43,11 @@ test('isProviderUnavailableError: 5xx, 429, connection errors and gone models �
   assert.equal(isProviderUnavailableError(new APIUserAbortError()), false);
   assert.equal(isProviderUnavailableError(new Error('OpenAI returned invalid JSON after 2 attempts: x')), false);
   assert.equal(shouldFailOverLlm(new APIError(401, {}, 'Incorrect API key', undefined)), true);
+  // Any error the provider returned fails over (2026-11-13); a cancel and our own validation do not.
+  assert.equal(shouldFailOverLlm(new APIError(400, { code: 'invalid_request_error' }, 'Missing parameter', undefined)), true);
+  assert.equal(shouldFailOverLlm(new APIError(404, {}, '不支援 POST /v1/chat/completions', undefined)), true);
+  assert.equal(shouldFailOverLlm(new APIUserAbortError()), false);
+  assert.equal(shouldFailOverLlm(new Error('OpenAI returned invalid JSON after 2 attempts: x')), false);
 });
 
 test('failover chain: selected, secondary, then only OpenRouter — other keyed providers are not picked', async () => {

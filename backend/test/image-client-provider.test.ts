@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { APIError } from 'openai';
+import { APIError, APIUserAbortError } from 'openai';
 import { config } from '../src/config';
 import { CGU_AIR_DEFAULT_IMAGE_MODEL, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DEFAULT_IMAGE_MODEL, setRuntimeAiSettings } from '../src/services/aiSettings';
 import { isApiKeyMissingError } from '../src/services/apiKeyErrors';
-import { getImageClient, openRouterDefaultImageModel, resolveCguAirImageFallback, resolveImageProviderFailover } from '../src/services/openai';
+import { failOverImageTarget, getImageClient, openRouterDefaultImageModel, resolveCguAirImageFallback } from '../src/services/openai';
 import { setLlmUsageContext, setStickyLlmProvider } from '../src/services/llmUsage';
 
 test('getImageClient routes images through the selected CGU Air provider + its image model', () => {
@@ -108,28 +108,33 @@ test('getImageClient follows the run-sticky failover provider once a run has fai
   }
 });
 
-test('resolveImageProviderFailover only returns a provider for a permanent error with a usable, not-yet-active secondary', () => {
-  const accountId = 'image-client-failover-resolve-01';
+test('failOverImageTarget: the secondary first, then any provider with a key, then nothing — never after a cancel', () => {
+  // 2026-11-13: students left the default OpenAI provider with a CGU Air key in the OpenAI box —
+  // `401 Incorrect API key` — and whole decks failed although an OpenRouter key was there.
+  const accountId = 'image-client-failover-chain-01';
   setRuntimeAiSettings(accountId, {
     llmProvider: 'openai',
-    openaiApiKey: 'sk-openai-test',
-    secondaryLlmProvider: 'gemini',
-    geminiApiKey: 'sk-gemini-test',
+    openaiApiKey: 'sk-mercury-in-the-wrong-box',
+    secondaryLlmProvider: 'cgu-air',
+    cguAirApiKey: 'sk-cgu-air-test',
+    cguAirImageFallback: 'cgu-air',
+    openrouterApiKey: 'sk-or-test',
+    imageProvider: '',
   });
   setLlmUsageContext({});
   try {
-    const permanentErr = new APIError(403, { code: 'account_deactivated' }, 'nope', undefined);
-    assert.equal(resolveImageProviderFailover(accountId, permanentErr), 'gemini');
+    const badKey = new APIError(401, {}, 'Incorrect API key provided', undefined);
+    assert.equal(failOverImageTarget(accountId, new APIUserAbortError(), ['openai']), null, 'a cancel stays a cancel');
 
-    const transientErr = new APIError(500, {}, 'server error', undefined);
-    assert.equal(resolveImageProviderFailover(accountId, transientErr), null, 'transient errors should not trigger failover');
+    const second = failOverImageTarget(accountId, badKey, ['openai']);
+    assert.equal(second?.provider, 'cgu-air', 'the configured secondary first');
 
-    setStickyLlmProvider('gemini');
-    assert.equal(
-      resolveImageProviderFailover(accountId, permanentErr),
-      null,
-      'already on the secondary — nothing further to fail over to',
-    );
+    const noCredits = new APIError(429, {}, 'You have no credits remaining', undefined);
+    const third = failOverImageTarget(accountId, noCredits, ['openai', 'cgu-air']);
+    assert.equal(third?.provider, 'openrouter', 'then a provider with a key, whatever the error');
+    assert.equal(getImageClient(accountId).provider, 'openrouter', 'and the rest of the run stays there');
+
+    assert.equal(failOverImageTarget(accountId, badKey, ['openai', 'cgu-air', 'openrouter', 'gemini']), null, 'nothing left to try');
   } finally {
     setLlmUsageContext({});
   }
@@ -186,7 +191,7 @@ test('a pinned Gemini / Qwen image provider without its key fails as a missing-k
   assert.equal(getImageClient(accountId).provider, 'qwen');
 });
 
-test('a pinned image provider never fails over to the LLM secondary provider', () => {
+test('a pinned image provider skips the LLM secondary but still falls back to a provider with a key', () => {
   const accountId = 'image-client-pinned-failover-01';
   setRuntimeAiSettings(accountId, {
     llmProvider: 'openai',
@@ -195,13 +200,14 @@ test('a pinned image provider never fails over to the LLM secondary provider', (
     cguAirApiKey: 'sk-cgu-air-test',
     imageProvider: 'gemini',
     geminiApiKey: 'AIza-test',
+    openrouterApiKey: 'sk-or-test',
   });
   setLlmUsageContext({});
   try {
-    const permanentErr = new APIError(403, { code: 'account_deactivated' }, 'nope', undefined);
-    assert.equal(resolveImageProviderFailover(accountId, permanentErr), null, 'images are pinned; the LLM fallback says nothing about images');
     setStickyLlmProvider('cgu-air');
-    assert.equal(getImageClient(accountId).provider, 'gemini', 'nor does a sticky LLM failover move images');
+    assert.equal(getImageClient(accountId).provider, 'gemini', 'a sticky LLM failover does not move pinned images');
+    const permanentErr = new APIError(403, { code: 'account_deactivated' }, 'nope', undefined);
+    assert.equal(failOverImageTarget(accountId, permanentErr, ['gemini'])?.provider, 'openrouter');
   } finally {
     setLlmUsageContext({});
   }

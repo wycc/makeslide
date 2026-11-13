@@ -7,11 +7,11 @@ import { nanoid } from 'nanoid';
 import { config } from '../config';
 import { db } from '../db';
 import { logger } from '../logger';
-import { getImageClient, resolveImageProviderFailover, describeFailoverExhausted } from '../services/openai';
+import { getImageClient, failOverImageTarget, describeFailoverChainExhausted, type ImageTargetProvider } from '../services/openai';
 import { accountIdFromOwnerSub, currentAccountId, runWithAccountId } from '../services/accountContext';
 import { runWithDeckContentLanguage } from '../services/deckContentLanguage';
 import { getEnabledSkillPrompts } from '../services/skills';
-import { setLlmUsageContext, setStickyLlmProvider } from '../services/llmUsage';
+import { setLlmUsageContext } from '../services/llmUsage';
 import { isTtsEnabled } from '../services/providerAvailability';
 import { buildImagePrompt, deckImageStylePrompt } from '../services/imagePromptTemplates';
 import { getRuntimeAiSettings } from '../services/aiSettings';
@@ -1542,22 +1542,27 @@ async function runRegenerateImages(
     try {
       generated = await withExponentialBackoffRetry(attemptImageCall, retryOptions);
     } catch (err) {
-      const failoverProvider = resolveImageProviderFailover(accountId, err);
-      if (!failoverProvider) throw err;
-      const primaryErr = err;
-      const primaryProvider = imageProvider;
-      logger.warn(
-        { pdfId, pageNumber: p.page_number, jobId: state.job_id, from: primaryProvider, to: failoverProvider },
-        'regenerate(image): primary provider failed permanently — failing over to secondary provider for the rest of this job',
-      );
-      setStickyLlmProvider(failoverProvider);
-      ({ client, model: imageModel, provider: imageProvider } = getImageClient(accountId));
-      try {
-        generated = await withExponentialBackoffRetry(attemptImageCall, retryOptions);
-      } catch (failoverErr) {
-        // Both attempts failed — say so explicitly, so error_message doesn't read identically to
+      // Move to the next provider (secondary, then any with a key) until one draws the page or
+      // none is left; the one that works stays for the rest of this job.
+      const failures: Array<{ provider: ImageTargetProvider; err: unknown }> = [{ provider: imageProvider, err }];
+      for (let next = failOverImageTarget(accountId, err, [imageProvider]); next && !generated; ) {
+        logger.warn(
+          { pdfId, pageNumber: p.page_number, jobId: state.job_id, from: imageProvider, to: next.provider },
+          'regenerate(image): provider failed — failing over to the next provider for the rest of this job',
+        );
+        ({ client, model: imageModel, provider: imageProvider } = next);
+        try {
+          generated = await withExponentialBackoffRetry(attemptImageCall, retryOptions);
+        } catch (failoverErr) {
+          failures.push({ provider: imageProvider, err: failoverErr });
+          next = failOverImageTarget(accountId, failoverErr, failures.map((f) => f.provider));
+        }
+      }
+      if (!generated) {
+        // Every attempt failed — say so explicitly, so error_message doesn't read identically to
         // "failover never triggered" (see openai.ts's describeFailoverExhausted).
-        throw describeFailoverExhausted(primaryProvider, primaryErr, failoverProvider, failoverErr);
+        if (failures.length === 1) throw err;
+        throw describeFailoverChainExhausted(failures);
       }
     }
     const b64 = generated.data?.[0]?.b64_json;

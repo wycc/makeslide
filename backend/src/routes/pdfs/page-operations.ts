@@ -18,8 +18,8 @@ import { config } from '../../config';
 import { sessionSub } from '../auth';
 import type { PageRow, PdfRow } from '../../types';
 import { callChatJSON, streamChatText } from '../../services/openai';
-import { getImageClient, resolveImageProviderFailover, describeFailoverExhausted, type ImageGenerationTarget } from '../../services/openai';
-import { setStickyLlmProvider } from '../../services/llmUsage';
+import { getImageClient, failOverImageTarget, describeFailoverChainExhausted, type ImageGenerationTarget, type ImageTargetProvider } from '../../services/openai';
+import { logger } from '../../logger';
 import { getProposalAiTools, getReadonlyAiTools, type AiToolProposal } from '../../services/aiTools';
 import { buildAskCorpus, describeCorpusCoverage, type AskCorpusPage } from '../../services/askCorpus';
 import { accountIdFromOwnerSub, currentAccountId, runWithAccountId } from '../../services/accountContext';
@@ -90,30 +90,32 @@ export function imageEditTimeoutMs(): number {
 }
 
 /**
- * Runs a single images.generate/edit call and, if it fails with a permanent provider error,
- * retries once after failing over to the account's configured secondary provider (see
- * resolveImageProviderFailover) — the same sticky mechanism callChatJSON/streamChatText use, so a
- * later LLM/TTS call in the same request also stays on the secondary. These interactive per-page
- * edit endpoints have no transient-error retry loop of their own (unlike the batch pipeline's
- * renderTextPagesWithLlm), so this only adds the cross-provider fallback.
+ * Runs a single images.generate/edit call and, if it fails, retries with the next provider
+ * failOverImageTarget offers — the account's secondary, then any provider with a key — until one
+ * works or none is left. These interactive per-page edit endpoints have no transient-error retry
+ * loop of their own (unlike the batch pipeline's renderTextPagesWithLlm), so this only adds the
+ * cross-provider fallback.
  */
 export async function withImageProviderFailover<T>(
   accountId: string,
   attempt: (target: ImageGenerationTarget) => Promise<T>,
 ): Promise<T> {
-  const target = getImageClient(accountId);
-  try {
-    return await attempt(target);
-  } catch (err) {
-    const failoverProvider = resolveImageProviderFailover(accountId, err);
-    if (!failoverProvider) throw err;
-    setStickyLlmProvider(failoverProvider);
+  let target = getImageClient(accountId);
+  const failures: Array<{ provider: ImageTargetProvider; err: unknown }> = [];
+  for (;;) {
     try {
-      return await attempt(getImageClient(accountId));
-    } catch (failoverErr) {
-      // Both attempts failed — say so explicitly, so error_message doesn't read identically to
-      // "failover never triggered" (see openai.ts's describeFailoverExhausted).
-      throw describeFailoverExhausted(target.provider, err, failoverProvider, failoverErr);
+      return await attempt(target);
+    } catch (err) {
+      failures.push({ provider: target.provider, err });
+      const next = failOverImageTarget(accountId, err, failures.map((f) => f.provider));
+      if (!next) {
+        // Every attempt failed — say so explicitly, so error_message doesn't read identically to
+        // "failover never triggered" (see openai.ts's describeFailoverExhausted).
+        if (failures.length === 1) throw err;
+        throw describeFailoverChainExhausted(failures);
+      }
+      logger.warn({ accountId, from: target.provider, to: next.provider }, 'image edit: provider failed — failing over to the next provider');
+      target = next;
     }
   }
 }

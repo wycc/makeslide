@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { LlmUsageSummary } from '../types';
-import type { LlmProvider, TtsProvider } from './aiSettings';
+import type { ImageProvider, LlmProvider, TtsProvider } from './aiSettings';
 import { logger } from '../logger';
 
 /**
@@ -168,6 +168,8 @@ export interface LlmCallContext {
    */
   activeLlmProvider?: LlmProvider;
   activeTtsProvider?: TtsProvider;
+  /** Image provider an automatic image failover moved to (openai.ts's failOverImageTarget). */
+  activeImageProvider?: ImageProvider;
 }
 
 const llmContextStorage = new AsyncLocalStorage<LlmCallContext>();
@@ -229,6 +231,17 @@ export function getStickyTtsProvider(): TtsProvider | undefined {
 export function setStickyTtsProvider(provider: TtsProvider): void {
   const store = llmContextStorage.getStore();
   if (store) store.activeTtsProvider = provider;
+}
+
+/** 這次 run 的圖片生成是否已經自動切到其他 provider；情境外一律回傳 undefined。 */
+export function getStickyImageProvider(): ImageProvider | undefined {
+  return llmContextStorage.getStore()?.activeImageProvider;
+}
+
+/** 記住這次 run 之後的圖片都改用 `provider`。情境外（無 run context）為 no-op。 */
+export function setStickyImageProvider(provider: ImageProvider): void {
+  const store = llmContextStorage.getStore();
+  if (store) store.activeImageProvider = provider;
 }
 
 function llmLogContextFields(): { pdf_id?: string; run_id?: string } {
