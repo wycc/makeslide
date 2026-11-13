@@ -28,8 +28,8 @@ test('startProcessing sends confirm_page_count only once the user confirmed', as
   } finally {
     globalThis.fetch = original;
   }
-  assert.equal('confirm_page_count' in bodies[0], false);
-  assert.equal(bodies[1].confirm_page_count, true);
+  assert.equal('confirm_page_count' in (bodies[0] ?? {}), false);
+  assert.equal(bodies[1]?.confirm_page_count, true);
 });
 
 test('the prompt modal resends the same prompt with confirmPageCount from its confirm box', () => {
