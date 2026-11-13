@@ -3281,6 +3281,16 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `fix/image-auto-fallback`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 12:07 自動重新載入（只改後端）。
 - **未做**：已失敗的簡報不會自動重跑；學生把 CGU key 填進 OpenAI 欄位的設定本身沒有在設定頁提示（可考慮偵測 `sk-mercu` 前綴提醒）。另發現 `GET /api/pdfs/eH8EuXhcOk/export.h5p` 500：`Invalid character in header content ["content-disposition"]`（檔名含非 ASCII 字元），未處理。
 
+## PDF 頁數上限只限系統額度，超過時開始前先確認（使用者要求，2026-11-13）★ 使用者要求，不計入計數
+
+使用者要求：頁數上限只在使用系統 quota 時檢查，用自己 key 的不限制；但頁數超過時要一開始就告訴使用者會產生多少頁，確認後才開始產生。
+
+- [x] **起因**：demo16 `SYPLekMtGO`（53 頁）跑完轉圖、抽字、標題後才在寫講稿前失敗，訊息「PDF 頁數超過 LLM 處理上限 (50)，請聯絡管理員或分批上傳」。`OPENAI_MAX_PAGES` 是每週共用額度出現前的全站上限，連用自己 key 的帳號也擋。
+- [x] **修正**：新增 `services/pageCap.ts`：`systemQuotaPageCap` 只在帳號的主要 LLM provider 沒有自己的 key 時回傳上限。`POST /api/pdfs/:id/start` 在開工前檢查 PDF 頁數（TXT／YouTube／文件模式頁數要等 AI 分頁，不檢查）：系統額度且超過 → 400 `PAGE_LIMIT_EXCEEDED`（訊息含頁數與上限、提示刪減／分批或填自己的 key）；自己的 key 且超過 → 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，帶 `confirm_page_count: true` 重送才開始。pipeline 的檢查保留為系統額度的後備（舊簡報重試、之後移除 key）。前端「設定生成風格」對話框收到 409 時在按鈕上方顯示確認框（「這份 PDF 有 N 頁，將產生 N 頁投影片與講稿…」），按「確定產生」以同樣設定重送；MCP `define_prompt` 新增 `confirm_page_count`。
+- [x] 測試：新增後端 `start-page-cap.test.ts` 4 條（系統額度擋下且確認也不放行、自己 key 先 409 確認後 202、未超過直接開始、`systemQuotaPageCap`），既有 `start-host-mode` 通過；前端 `startPageConfirm.test.ts` 3 條＋`PromptModal.scroll`／`common` 共 14/14；前後端 tsc 通過。
+- 分支 `feat/page-cap-system-quota-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入。
+- **注意**：`accountHasOwnProviderKey` 只看欄位非空，帳號 `106613003945100057951`（就是 53 頁那位）的 CGU Air 金鑰存成 51 個「●」遮罩字元，會被當成「自己的 key」而只要求確認、不會擋。設定頁把遮罩值存回去的 bug 尚未處理。列表卡片在 `progress_step` 非空時不顯示失敗提示，也未處理。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3857,3 +3867,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者回報）`XWa9U7auJD` 無語音頁的自訂動畫播到一半跳回第一點。原因：空白頁預先登記的 `pages/<uid>.m4a` 從未產生，API 仍給 `audio_url`；播放器對 404 每 0.83 秒重試，每次重載觸發 `timeupdate@0` 把播放時間拉回 0。修正：詳情 API 只在音檔存在時給 `audio_url`；語音不可用時忽略 `timeupdate`；無語音但有動畫的頁面播放按鈕不再停用。後端相關 30/30、前端 `pages/play` 200/200、前後端 tsc 通過；瀏覽器實測動畫連續播完不再跳回。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/missing-audio-resets-animation、fix/play-button-animation-only-page → master／worktree/demo16 |
 | 2026-11-13 | （使用者回報）`utnkoIhzum` TTS 選 cgu-air，CGU Air 回 `404 不支援 POST /v1/audio/speech`，全部頁面無語音，也沒改用 OpenRouter。原因：自動替補只在「沒有 key」時生效，執行期 failover 只切到有設定的次要 TTS。修正：新增 `ttsRuntimeFallbackProvider`，主要／次要失敗後依 openrouter → openai → gemini 找有 key 的 provider（自有 key 優先）並設為 sticky；錯誤訊息列出所有嘗試；log 的 attempts 改為實際次數。相關測試通過、tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/tts-runtime-auto-fallback → master／worktree/demo16 |
 | 2026-11-13 | （使用者回報）學生沒切到 CGU Air（OpenAI 欄位填 CGU key／MCP 網址 → 401，或 OpenAI 429 no credits）時圖片生成失敗、整份簡報失敗，不會自動切換。修正：新增 `failOverImageTarget`，任何非取消的失敗都依序試次要 LLM 對應的圖片 provider、openrouter → openai → gemini 中有 key 的（自有 key 優先），並設為 sticky；批次、重新生成、互動編輯都改為一路試到成功；釘選圖片供應商也會替補。LLM 的 `shouldFailOverLlm` 改為任何 provider 錯誤都切換。相關測試與 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/image-auto-fallback → master／worktree/demo16 |
+| 2026-11-13 | （使用者要求）PDF 頁數上限（`OPENAI_MAX_PAGES`=50）改為只限用系統額度的帳號；`POST /start` 開工前檢查頁數：系統額度超過回 400 `PAGE_LIMIT_EXCEEDED`（含頁數），用自己 key 超過回 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，對話框顯示「將產生 N 頁」確認框、確認後重送；pipeline 保留系統額度的後備檢查並改寫訊息；MCP `define_prompt` 加 `confirm_page_count`。後端新測試 4/4、前端相關 14/14、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入 | feat/page-cap-system-quota-only → master／worktree/demo16 |
