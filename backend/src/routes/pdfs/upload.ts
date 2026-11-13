@@ -24,6 +24,7 @@ import { normalizeContentLanguage } from '../../services/deckContentLanguage';
 import { callChatJSON } from '../../services/openai';
 import { extractPdfText, extractPdfTextPages, getPdfPageCount } from '../../worker/poppler';
 import { buildTextWithPdfPageMarkers } from '../../services/pdfPageMarkers';
+import { pageCountConfirmationMessage, pageLimitExceededMessage, slidePdfPageCount, systemQuotaPageCap } from '../../services/pageCap';
 import { enqueuePdfProcessing } from '../../worker/pipeline';
 import { generateVideo } from '../../worker/steps/generateVideo';
 import type { ApiError, PageRow, PdfListItem, PdfMetadata, PdfMetadataPage, PdfRow, PdfStatus } from '../../types';
@@ -804,6 +805,22 @@ export async function registerUploadRoutes(app: FastifyInstance): Promise<void> 
           `PDF ${id} 已經在處理或已完成 (status=${row.status})，無法重新提交提示詞`,
         ),
       );
+    }
+
+    // 頁數上限只擋用系統 quota 的帳號，而且在開工前就擋（以前要等轉圖、抽字、標題都跑完才
+    // 失敗）；用自己 key 的帳號不擋，但超過時要使用者先確認會產生幾頁。
+    const slidePageCount = await slidePdfPageCount(id, row.page_count);
+    if (slidePageCount !== null && slidePageCount > config.openaiMaxPages) {
+      const cap = systemQuotaPageCap();
+      if (cap !== null) {
+        return reply.code(400).send(errorResponse('PAGE_LIMIT_EXCEEDED', pageLimitExceededMessage(slidePageCount, cap)));
+      }
+      if (!parsedBody.data.confirm_page_count) {
+        return reply.code(409).send(errorResponse(
+          'PAGE_COUNT_CONFIRMATION_REQUIRED',
+          pageCountConfirmationMessage(slidePageCount, config.openaiMaxPages),
+        ));
+      }
     }
 
     const prompt = parsedBody.data.prompt.trim();

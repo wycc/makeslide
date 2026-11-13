@@ -1227,6 +1227,8 @@ export async function startProcessing(
     hostMode?: 'solo' | 'dual';
     /** 產生語言；省略則沿用簡報在上傳畫面就記下的語言。 */
     contentLanguage?: 'zh-TW' | 'en';
+    /** 使用者已確認要產生超過頁數門檻的 PDF（後端回 PAGE_COUNT_CONFIRMATION_REQUIRED 之後）。 */
+    confirmPageCount?: boolean;
   } = {},
 ): Promise<StartProcessingResponse> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/start`, {
@@ -1243,6 +1245,7 @@ export async function startProcessing(
       content_language: opts.contentLanguage,
       tone_prompt: opts.tonePrompt,
       image_style_prompt: opts.imageStylePrompt,
+      confirm_page_count: opts.confirmPageCount || undefined,
     }),
   });
   if (!resp.ok) {
