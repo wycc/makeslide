@@ -3259,6 +3259,17 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `fix/missing-audio-resets-animation`、`fix/play-button-animation-only-page`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 18:54 自動重新載入。
 - **未做**：其他「`audio_path` 有值但檔案不在」的頁面（TTS 失敗或略過）同樣受惠於後端修正，未逐一盤點；音檔 404 時的無限重試（每 0.8 秒）本身沒有加上限。
 
+## CGU Air TTS 失敗時沒有改用 OpenRouter（使用者回報，2026-11-13）★ 使用者回報 bug，不計入計數
+
+使用者回報：剛生成的簡報 `utnkoIhzum`（帳號 `111891044144240617135`，TTS 選 `cgu-air`）全部 8 頁沒有語音，沒有自動改用 OpenRouter。
+
+- [x] **查證**：demo16 日誌每頁都是 `404 not_found: MercuryAPI_PJ_CGU 不支援 POST /v1/audio/speech`（CGU Air gateway 已不提供 TTS）。帳號有自己的 CGU Air、OpenRouter、OpenAI、Gemini key，沒有設定次要 TTS。
+- [x] **根因**：`ttsAutoFallbackProvider` 只在選定 provider「沒有 key」時替補；執行期 failover（`synthesizeAudio`）只切到「有設定」的次要 TTS。有 key 但呼叫失敗、又沒設次要時，沒有任何替補（LLM 在 11/12 已有 `LLM_AUTO_FALLBACK_PROVIDER`，TTS 沒跟上）。
+- [x] **修正**：新增 `ttsRuntimeFallbackProvider`。主要（及次要）用完重試仍失敗時，依 `TTS_AUTO_FALLBACK_ORDER`（openrouter → openai → gemini）找下一個有 key、還沒試過的 provider，帳號自己的 key 優先，並設為本次執行的 sticky provider；全部失敗時錯誤訊息列出每一次嘗試。另修正 log 的 `attempts` 一律寫成 10，改為實際嘗試次數。
+- [x] 測試：`tts-auto-fallback.test.ts` 新增 2 項（有 key 但執行期失敗仍會換 OpenRouter；跳過已試過的並以自有 key 優先），相關測試（tts-auto-fallback、cgu-air-tts）全過；backend tsc 通過。`provider-availability.test.ts` 有 4 項在 master 上本來就失敗（本機系統 `.env` 有 OpenRouter key 影響），與本次修改無關。
+- 分支 `fix/tts-runtime-auto-fallback`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 08:41 自動重新載入（只改後端，未重建前端）。
+- **未做**：沒有讓 `cgu-air` 一開始就直接換掉（仍會先失敗一次，404 很快）；講稿風格仍依原 provider 撰寫。`utnkoIhzum` 需要重新產生語音。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3833,3 +3844,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者要求）核對二頁簡報 `BGwrwes5_N` 花費（記入約 $0.08）。LLM 5 次全走系統 OpenRouter `openai/gpt-5.6-luna`（CGU Air 503），實際約 $0.0043，額度因模型不在價格表以備用價計 $0.0319（約 7.4 倍）；圖片 2 張用 OpenRouter 回報值、語音 75.7 秒計 $0.0384，兩者正確；實際合計約 $0.054。修正：LLM 呼叫保留 OpenRouter `usage.cost`（一般與串流），額度有回報值就用回報值。另修冷卻期間成功的供應商未設為 run 固定供應商。新增 `llm-quota-reported-cost.test.ts` 2 條，額度／failover 相關 44 條、後端 tsc 通過。已記入的多收約 $0.028 未回溯。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:18 自動重新載入 | fix/llm-quota-reported-cost → master／worktree/demo16 |
 | 2026-11-12 | （使用者回報）上傳 PDF `qaRqxrGaaF` 失敗（`OPENAI_API_KEY is not set`）。CGU Air 503 → 大綱自動改走系統 OpenRouter 成功，但圖片跟著 run 的 LLM 供應商走，OpenRouter 文字依舊規則用 OpenAI 產圖，而 OpenAI 無任何金鑰。修正：此情況下改用 OpenRouter 產圖（有 OpenAI 金鑰時維持原規則）。`image-client-provider.test.ts` 新增 1 條，相關測試通過（1 條既有失敗與本次無關），後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，以結束主行程重啟（17:29:18）。該簡報未代為重產 | fix/image-follow-openrouter-failover → master／worktree/demo16 |
 | 2026-11-12 | （使用者回報）`XWa9U7auJD` 無語音頁的自訂動畫播到一半跳回第一點。原因：空白頁預先登記的 `pages/<uid>.m4a` 從未產生，API 仍給 `audio_url`；播放器對 404 每 0.83 秒重試，每次重載觸發 `timeupdate@0` 把播放時間拉回 0。修正：詳情 API 只在音檔存在時給 `audio_url`；語音不可用時忽略 `timeupdate`；無語音但有動畫的頁面播放按鈕不再停用。後端相關 30/30、前端 `pages/play` 200/200、前後端 tsc 通過；瀏覽器實測動畫連續播完不再跳回。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/missing-audio-resets-animation、fix/play-button-animation-only-page → master／worktree/demo16 |
+| 2026-11-13 | （使用者回報）`utnkoIhzum` TTS 選 cgu-air，CGU Air 回 `404 不支援 POST /v1/audio/speech`，全部頁面無語音，也沒改用 OpenRouter。原因：自動替補只在「沒有 key」時生效，執行期 failover 只切到有設定的次要 TTS。修正：新增 `ttsRuntimeFallbackProvider`，主要／次要失敗後依 openrouter → openai → gemini 找有 key 的 provider（自有 key 優先）並設為 sticky；錯誤訊息列出所有嘗試；log 的 attempts 改為實際次數。相關測試通過、tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/tts-runtime-auto-fallback → master／worktree/demo16 |
