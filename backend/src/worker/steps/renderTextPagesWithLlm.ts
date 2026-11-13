@@ -3,8 +3,7 @@ import path from 'node:path';
 import { coverImagePath, pageImagePath, pageTextPath, pagesDir, pdfDir, sourcePdfPath } from '../../services/storage';
 import { commitPresentationFiles } from '../../services/presentationGit';
 import { generateCoverThumbnail, generatePageThumbnail, ensurePageThumbnail } from '../../services/thumbnails';
-import { getImageClient, resolveImageProviderFailover, describeFailoverExhausted } from '../../services/openai';
-import { setStickyLlmProvider } from '../../services/llmUsage';
+import { getImageClient, failOverImageTarget, describeFailoverChainExhausted, type ImageTargetProvider } from '../../services/openai';
 import { currentAccountId } from '../../services/accountContext';
 import { logger } from '../../logger';
 import { config } from '../../config';
@@ -310,27 +309,32 @@ export async function renderTextPagesWithLlm(
           willRetry ? 'Text image generation: page attempt failed, retrying' : 'Text image generation: page failed',
         );
         if (!willRetry) {
-          const failoverProvider = resolveImageProviderFailover(accountId, err);
-          if (failoverProvider) {
-            const primaryErr = err;
-            const primaryProvider = imageProvider;
+          // Move to the next provider (secondary, then any with a key) until one draws the page or
+          // none is left; the one that works stays for the rest of this render step.
+          const failures: Array<{ provider: ImageTargetProvider; err: unknown }> = [{ provider: imageProvider, err }];
+          let drawn = false;
+          for (let next = failOverImageTarget(accountId, err, [imageProvider]); next; ) {
             logger.warn(
-              { pdfId: opts.pdfId, pageNumber: p.pageNumber, from: primaryProvider, to: failoverProvider },
-              'Text image generation: primary provider failed permanently — failing over to secondary provider for the rest of this render step',
+              { pdfId: opts.pdfId, pageNumber: p.pageNumber, from: imageProvider, to: next.provider, error: errorInfo },
+              'Text image generation: provider failed — failing over to the next provider for the rest of this render step',
             );
-            setStickyLlmProvider(failoverProvider);
-            ({ client, model: imageModel, provider: imageProvider } = getImageClient(accountId));
+            ({ client, model: imageModel, provider: imageProvider } = next);
             try {
               image = await attemptGenerate();
+              drawn = true;
               break;
             } catch (failoverErr) {
-              // Both attempts failed — say so explicitly, so error_message doesn't read
-              // identically to "failover never triggered" (see openai.ts's
-              // describeFailoverExhausted for the same reasoning).
-              err = describeFailoverExhausted(primaryProvider, primaryErr, failoverProvider, failoverErr);
-              errorInfo = extractErrorInfo(err);
-              lastErrorInfo = errorInfo;
+              failures.push({ provider: imageProvider, err: failoverErr });
+              next = failOverImageTarget(accountId, failoverErr, failures.map((f) => f.provider));
             }
+          }
+          if (drawn) break;
+          if (failures.length > 1) {
+            // Every attempt failed — say so explicitly, so error_message doesn't read identically
+            // to "failover never triggered" (see openai.ts's describeFailoverExhausted).
+            err = describeFailoverChainExhausted(failures);
+            errorInfo = extractErrorInfo(err);
+            lastErrorInfo = errorInfo;
           }
           const endedAt = new Date().toISOString();
           opts.onPage?.(p.pageNumber, imagePath, {
