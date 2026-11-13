@@ -3270,6 +3270,17 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `fix/tts-runtime-auto-fallback`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 08:41 自動重新載入（只改後端，未重建前端）。
 - **未做**：沒有讓 `cgu-air` 一開始就直接換掉（仍會先失敗一次，404 很快）；講稿風格仍依原 provider 撰寫。`utnkoIhzum` 需要重新產生語音。
 
+## 學生沒切到 CGU Air 時圖片生成失敗不會自動切換（使用者回報，2026-11-13）★ 使用者回報 bug，不計入計數
+
+使用者回報：學生忘了把 provider 切到 CGU Air 時，失敗後不會自動改用備援。要求：只要失敗都自動切換。
+
+- [x] **查證**：demo16 當天上午十多份簡報（`M99utPJbLn`、`JKJlqSzKF5`、`ZmSsq4Lj7w`、`6VjlVm2BBU`…）都在「Text image generation」失敗：學生停在預設 OpenAI，OpenAI 欄位填的是 CGU key（`sk-mercu…`）或 MCP 網址 → `401 Incorrect API key`；另有 OpenAI 帳號 `429 You have no credits remaining`。LLM 已會自動切到 OpenRouter，TTS 上午已修，只剩圖片。
+- [x] **根因**：圖片 failover（`resolveImageProviderFailover`）只在「永久錯誤」時切到「有設定的次要 LLM」；沒設次要、429 no credits、或釘選了圖片供應商時都直接失敗。
+- [x] **修正**：新增 `failOverImageTarget`：除了取消之外，任何失敗都依序改試次要 LLM 對應的圖片 provider，再試 openrouter → openai → gemini 中有 key、還沒試過的（自有 key 優先），成功的設為本次執行的 sticky 圖片 provider（新增 `activeImageProvider`）。批次生成（`renderTextPagesWithLlm`）、重新生成（`regenerate`）、互動編輯（`withImageProviderFailover`）都改成一路試到成功或沒有可試的，全失敗時錯誤訊息列出每次嘗試。釘選圖片供應商也會自動替補。LLM 的 `shouldFailOverLlm` 也改為任何 provider 回的錯誤（含 400／404）都切換，只排除取消和本程式自己的 JSON 驗證錯誤。
+- [x] 測試：`image-client-provider.test.ts` 改寫 failover 測試（401 先試次要、429 再換 OpenRouter 並 sticky、取消不切、試完回 null；釘選時也會換），`llm-auto-failover.test.ts` 補 400／404／取消／JSON 驗證；相關測試（image-client-provider、llm-auto-failover、llm-provider-failover、tts-auto-fallback、render-text-pages、regenerate-image-*）通過，backend tsc 通過。`image-client-provider` 第 9 項與 `provider-availability` 4 項在 master 上本來就失敗（本機系統 `.env` 的 Gemini／OpenRouter key 影響），與本次無關。
+- 分支 `fix/image-auto-fallback`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 12:07 自動重新載入（只改後端）。
+- **未做**：已失敗的簡報不會自動重跑；學生把 CGU key 填進 OpenAI 欄位的設定本身沒有在設定頁提示（可考慮偵測 `sk-mercu` 前綴提醒）。另發現 `GET /api/pdfs/eH8EuXhcOk/export.h5p` 500：`Invalid character in header content ["content-disposition"]`（檔名含非 ASCII 字元），未處理。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3845,3 +3856,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-12 | （使用者回報）上傳 PDF `qaRqxrGaaF` 失敗（`OPENAI_API_KEY is not set`）。CGU Air 503 → 大綱自動改走系統 OpenRouter 成功，但圖片跟著 run 的 LLM 供應商走，OpenRouter 文字依舊規則用 OpenAI 產圖，而 OpenAI 無任何金鑰。修正：此情況下改用 OpenRouter 產圖（有 OpenAI 金鑰時維持原規則）。`image-client-provider.test.ts` 新增 1 條，相關測試通過（1 條既有失敗與本次無關），後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，以結束主行程重啟（17:29:18）。該簡報未代為重產 | fix/image-follow-openrouter-failover → master／worktree/demo16 |
 | 2026-11-12 | （使用者回報）`XWa9U7auJD` 無語音頁的自訂動畫播到一半跳回第一點。原因：空白頁預先登記的 `pages/<uid>.m4a` 從未產生，API 仍給 `audio_url`；播放器對 404 每 0.83 秒重試，每次重載觸發 `timeupdate@0` 把播放時間拉回 0。修正：詳情 API 只在音檔存在時給 `audio_url`；語音不可用時忽略 `timeupdate`；無語音但有動畫的頁面播放按鈕不再停用。後端相關 30/30、前端 `pages/play` 200/200、前後端 tsc 通過；瀏覽器實測動畫連續播完不再跳回。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/missing-audio-resets-animation、fix/play-button-animation-only-page → master／worktree/demo16 |
 | 2026-11-13 | （使用者回報）`utnkoIhzum` TTS 選 cgu-air，CGU Air 回 `404 不支援 POST /v1/audio/speech`，全部頁面無語音，也沒改用 OpenRouter。原因：自動替補只在「沒有 key」時生效，執行期 failover 只切到有設定的次要 TTS。修正：新增 `ttsRuntimeFallbackProvider`，主要／次要失敗後依 openrouter → openai → gemini 找有 key 的 provider（自有 key 優先）並設為 sticky；錯誤訊息列出所有嘗試；log 的 attempts 改為實際次數。相關測試通過、tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/tts-runtime-auto-fallback → master／worktree/demo16 |
+| 2026-11-13 | （使用者回報）學生沒切到 CGU Air（OpenAI 欄位填 CGU key／MCP 網址 → 401，或 OpenAI 429 no credits）時圖片生成失敗、整份簡報失敗，不會自動切換。修正：新增 `failOverImageTarget`，任何非取消的失敗都依序試次要 LLM 對應的圖片 provider、openrouter → openai → gemini 中有 key 的（自有 key 優先），並設為 sticky；批次、重新生成、互動編輯都改為一路試到成功；釘選圖片供應商也會替補。LLM 的 `shouldFailOverLlm` 改為任何 provider 錯誤都切換。相關測試與 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/image-auto-fallback → master／worktree/demo16 |
