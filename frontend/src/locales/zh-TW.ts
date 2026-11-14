@@ -2676,6 +2676,7 @@ export const zhTW = {
   'quiz.proctor.leaveCount': '已記錄離開 {count} 次',
   'quiz.proctor.returnButton': '返回全螢幕繼續作答',
   'quiz.proctor.lockedTitle': '本次測驗已結束',
+  'quiz.proctor.lockedReentryBody': '偵測到你在作答中重新整理或重新開啟了測驗頁，為了公平，本次測驗已鎖定（這不是交卷）。你已作答的內容會保留，老師結束測驗時會自動交出；如需繼續作答，請找老師按「允許重新進入」。',
   'quiz.proctor.lockedBody': '因多次離開測驗畫面，系統已自動交卷。同一次測驗不允許再次進入。',
   'quiz.proctor.completedTitle': '你已完成作答',
   'quiz.proctor.completedBody': '本次測驗已交卷。同一次測驗不允許再次進入。',

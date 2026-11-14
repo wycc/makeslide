@@ -2677,6 +2677,7 @@ export const en = {
   'quiz.proctor.leaveCount': 'Leaves recorded: {count}',
   'quiz.proctor.returnButton': 'Return to fullscreen and continue',
   'quiz.proctor.lockedTitle': 'This attempt has ended',
+  'quiz.proctor.lockedReentryBody': 'The quiz page was reloaded or reopened while you were answering, so this quiz is locked for fairness (it has not been submitted). The answers you already gave are kept and will be submitted when the teacher ends the quiz; ask the teacher to allow re-entry if you need to continue.',
   'quiz.proctor.lockedBody': 'Your quiz was auto-submitted after repeatedly leaving the screen. You cannot re-enter the same attempt.',
   'quiz.proctor.completedTitle': 'You have finished',
   'quiz.proctor.completedBody': 'This attempt has been submitted. You cannot re-enter the same attempt.',

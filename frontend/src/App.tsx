@@ -14,6 +14,7 @@ import { useI18n } from './i18n';
 import { useLocation, useNavigate } from 'react-router-dom';
 import CreditExhaustedDialog from './components/CreditExhaustedDialog';
 import ApiKeyRequiredDialog, { shouldShowApiKeyOnboardingPrompt } from './components/ApiKeyRequiredDialog';
+import { isAtLockedPath, useQuizNavigationLock } from './lib/quizNavigationLock';
 
 const PUBLIC_AUTH_PATHS = new Set(['/settings']);
 
@@ -28,6 +29,13 @@ export default function App() {
   const [apiKeyOnboardingOpen, setApiKeyOnboardingOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  // 作答鎖（docs/quiz-robustness-fixes.md #9）：學生作答中，網址被「上一頁」手勢或連結改掉時，路由仍渲染
+  // 同一個測驗頁（不卸載、不重新掛載），並立刻把網址換回測驗頁。
+  const quizLock = useQuizNavigationLock();
+  const quizLockRedirect = quizLock && !isAtLockedPath(quizLock, location.pathname, location.search) ? quizLock.path : null;
+  useEffect(() => {
+    if (quizLockRedirect) navigate(quizLockRedirect, { replace: true });
+  }, [quizLockRedirect, navigate]);
 
   useEffect(() => {
     let alive = true;
@@ -67,7 +75,7 @@ export default function App() {
 
   return (
     <>
-      <Routes>
+      <Routes location={quizLockRedirect ?? location}>
         <Route path="/" element={<HomePage />} />
         <Route path="/import-text" element={<ImportTextPage />} />
         <Route path="/play/:id" element={<PlayPage />} />
