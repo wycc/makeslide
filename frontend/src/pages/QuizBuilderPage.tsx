@@ -12,6 +12,7 @@ import { EssayAnswerUploader } from '../components/EssayAnswerUploader';
 import { QuizReviewFullscreen } from '../components/QuizReviewFullscreen';
 import { analyzeQuiz, attemptsForAnalysis, correctPercent } from '../lib/quizAnalysis';
 import { clearQuizAnswerDraft, isBlankAnswerSheet, readQuizAnswerDraft, writeQuizAnswerDraft } from '../lib/quizAnswerDraft';
+import { enqueuePendingAttempt, hasPendingAttempt, listPendingAttempts, removePendingAttempt } from '../lib/quizPendingAttempts';
 import { EssayAnswersPanel } from '../components/EssayAnswersPanel';
 import { formatRelativeTime, buildRelativeTimeLabels } from '../lib/relativeTime';
 import { summarizeQuizProgress } from '../lib/quizProgress';
@@ -211,6 +212,36 @@ export default function QuizBuilderPage() {
     answers: Record<string, number[]>;
   } | null>(null);
   const previousActiveQuizIdRef = useRef<number | null>(null);
+  // 連線狀態（docs/quiz-robustness-fixes.md #14、#15）：瀏覽器的 offline 事件或同步輪詢的網路錯誤都算斷線；
+  // 恢復時 reconnectTick 加一，讓進度、草稿、交卷佇列立刻補送，不必等學生再改一次答案。
+  const [networkDown, setNetworkDown] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
+  const networkDownRef = useRef(networkDown);
+  const [reconnectTick, setReconnectTick] = useState(0);
+  const markNetwork = useCallback((up: boolean) => {
+    if (up) {
+      if (!networkDownRef.current) return;
+      networkDownRef.current = false;
+      setNetworkDown(false);
+      lastReportedProgressRef.current = null;
+      setReconnectTick((n) => n + 1);
+    } else {
+      if (networkDownRef.current) return;
+      networkDownRef.current = true;
+      setNetworkDown(true);
+    }
+  }, []);
+  useEffect(() => {
+    const onOnline = () => markNetwork(true);
+    const onOffline = () => markNetwork(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [markNetwork]);
+  // 目前場次的交卷上傳狀態：pending＝已交卷但還在佇列裡等網路。
+  const [attemptUploadState, setAttemptUploadState] = useState<'idle' | 'sending' | 'pending' | 'saved'>('idle');
   // 問答題已上傳的照片數（題目 id → 張數）：交卷前檢查未作答、作答證明 PDF 都要用。
   // ref 給交卷的 callback 讀最新值，state 給確認框渲染。
   const [essayPhotoCounts, setEssayPhotoCounts] = useState<Record<string, number>>({});
@@ -430,7 +461,7 @@ export default function QuizBuilderPage() {
       }).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [pdfId, isFollowerTesting, activeQuiz, studentAnswers, syncQuizSessionId]);
+  }, [pdfId, isFollowerTesting, activeQuiz, studentAnswers, syncQuizSessionId, reconnectTick]);
 
   useEffect(() => {
     if (!pdfId || syncRole !== 'follower' || !activeQuiz || !syncQuizSessionId) return;
@@ -566,15 +597,27 @@ export default function QuizBuilderPage() {
       answers: snapshot.answers,
       score,
     };
+    // 先放進交卷佇列（localStorage），送成功才移除：斷線、關分頁再開都還補送得到（#5、#6）。
+    enqueuePendingAttempt({
+      pdfId: snapshot.pdfId,
+      quizId: snapshot.quizId,
+      payload: { client_id: clientId, session_id: snapshot.sessionId, code: snapshot.code ?? null, answers: snapshot.answers },
+    });
+    const dequeue = () => removePendingAttempt(snapshot.pdfId, snapshot.quizId, snapshot.sessionId, clientId);
+    setAttemptUploadState('sending');
     const attempt = (remaining: number) => {
       void submitQuizAttempt(snapshot.pdfId, snapshot.quizId, payload).then(
         (saved) => {
+          dequeue();
+          setAttemptUploadState('saved');
           setMessage(null);
           if (quiz) void downloadAnswerReceipt(snapshot, quiz, clientId, saved);
         },
         (err: unknown) => {
           // 伺服器說這位學生本場已經交過（另一個分頁或裝置）：不重試、不當成失敗，直接顯示已完成。
           if (err instanceof ApiError && err.code === 'QUIZ_ALREADY_SUBMITTED') {
+            dequeue();
+            setAttemptUploadState('saved');
             const sessionKey = `${snapshot.quizId}:${snapshot.sessionId}`;
             markQuizFinished(sessionKey);
             setFinishedSessionKey(sessionKey);
@@ -585,7 +628,9 @@ export default function QuizBuilderPage() {
             window.setTimeout(() => attempt(remaining - 1), ATTEMPT_SUBMIT_RETRY_MS);
             return;
           }
+          // 仍留在佇列：連線恢復、每 10 秒、或下次打開測驗頁都會補送（見 flushPendingAttempts）。
           submittedAttemptRef.current = null;
+          setAttemptUploadState('pending');
           const detail = err instanceof ApiError ? err.message : '';
           setMessage(interpolateTemplate(t('quiz.attemptSubmitFailed'), { detail }));
           if (quiz) void downloadAnswerReceipt(snapshot, quiz, clientId, null);
@@ -637,7 +682,6 @@ export default function QuizBuilderPage() {
   // 作答草稿同步到伺服器（docs/quiz-robustness-fixes.md #16）：改答案後 1.5 秒送一次。沒交卷就斷線、
   // 關分頁、被鎖卷時，伺服器仍有最後一份草稿，測驗結束時自動提交。還原完成前不送，避免空白蓋掉。
   const lastUploadedDraftRef = useRef<{ key: string; answers: string } | null>(null);
-  const [draftRetryTick, setDraftRetryTick] = useState(0);
   useEffect(() => {
     if (!pdfId || syncRole !== 'follower' || !activeQuiz || !syncQuizSessionId || !studentAnswersKey) return;
     if (restoredAnswersKeyRef.current !== studentAnswersKey) return;
@@ -659,17 +703,59 @@ export default function QuizBuilderPage() {
           await saveQuizDraft(pdfId, quizId, { client_id: clientId, session_id: sessionId, code, answers });
           lastUploadedDraftRef.current = { key: sessionKey, answers: serialized };
         } catch {
-          // 斷線或場次剛結束：下一次改答案、或連線恢復時（draftRetryTick）再送。已交卷（409）由狀態輪詢處理。
+          // 斷線或場次剛結束：下一次改答案、或連線恢復時（reconnectTick）再送。已交卷（409）由狀態輪詢處理。
         }
       })();
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [pdfId, syncRole, activeQuiz, syncQuizSessionId, studentAnswersKey, studentAnswers, finishedSessionKey, draftRetryTick]);
+  }, [pdfId, syncRole, activeQuiz, syncQuizSessionId, studentAnswersKey, studentAnswers, finishedSessionKey, reconnectTick]);
+
+  // 交卷佇列補送：打開頁面、連線恢復時，以及佇列不空時每 10 秒。永久性錯誤（已交過、測驗不存在、
+  // 沒權限、格式錯）就移出佇列，其餘（網路、5xx）留著下次再送。
+  const flushingPendingRef = useRef(false);
+  const flushPendingAttempts = useCallback(async () => {
+    if (!pdfId || flushingPendingRef.current) return;
+    const pending = listPendingAttempts(pdfId);
+    if (pending.length === 0) return;
+    flushingPendingRef.current = true;
+    try {
+      for (const item of pending) {
+        const { client_id: clientId, session_id: sessionId } = item.payload;
+        const isCurrent = clientId === syncClientIdRef.current;
+        try {
+          await submitQuizAttempt(item.pdfId, item.quizId, { ...item.payload, code: item.payload.code ?? undefined });
+          removePendingAttempt(item.pdfId, item.quizId, sessionId, clientId);
+          if (isCurrent) { setAttemptUploadState('saved'); setMessage(null); }
+          markNetwork(true);
+        } catch (err) {
+          if (err instanceof ApiError && (err.code === 'QUIZ_ALREADY_SUBMITTED' || [400, 403, 404].includes(err.status))) {
+            removePendingAttempt(item.pdfId, item.quizId, sessionId, clientId);
+            if (isCurrent) setAttemptUploadState('saved');
+            continue;
+          }
+          break;
+        }
+      }
+    } finally {
+      flushingPendingRef.current = false;
+    }
+  }, [pdfId, markNetwork]);
   useEffect(() => {
-    const onOnline = () => setDraftRetryTick((n) => n + 1);
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, []);
+    void flushPendingAttempts();
+  }, [flushPendingAttempts, reconnectTick]);
+  useEffect(() => {
+    if (!pdfId) return;
+    const timer = window.setInterval(() => {
+      if (listPendingAttempts(pdfId).length > 0) void flushPendingAttempts();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [pdfId, flushPendingAttempts]);
+  // 換場次或重開頁面：依佇列決定目前場次是不是「已交卷、等待上傳」。
+  useEffect(() => {
+    const clientId = syncClientIdRef.current;
+    if (!pdfId || !activeQuiz || !syncQuizSessionId || !clientId) return;
+    setAttemptUploadState(hasPendingAttempt(pdfId, activeQuiz.id, syncQuizSessionId, clientId) ? 'pending' : 'idle');
+  }, [pdfId, activeQuiz, syncQuizSessionId]);
 
   // 監考記下的離開紀錄：立刻連同目前進度回報，老師端「測驗中的學員」即時看到離開次數與時間。
   // 後端以離開時間合併，所以每次送完整清單即可（重整後的新清單也不會洗掉先前的紀錄）。
@@ -882,8 +968,11 @@ export default function QuizBuilderPage() {
           setSyncQuizProgress(state.quiz_progress ?? []);
         }
         setSyncError(null);
+        markNetwork(true);
       } catch (err) {
         if (!cancelled) setSyncError(err instanceof ApiError ? err.message : t('quiz.syncLoadFailed'));
+        // fetch 本身失敗（不是伺服器回的錯誤）＝連不上伺服器。
+        if (!cancelled && !(err instanceof ApiError)) markNetwork(false);
       }
     };
 
@@ -1847,6 +1936,12 @@ export default function QuizBuilderPage() {
               onBeforeStart={activeQuiz.record_camera === false ? undefined : quizRecorder.start}
               onEnd={activeQuiz.record_camera === false ? undefined : quizRecorder.stopAndUpload}
               endedExtra={renderAnswerReceiptStatus()}
+              statusBanner={networkDown || attemptUploadState === 'pending' ? (
+                <div role="status" className="sticky top-0 z-40 mb-2 space-y-1 rounded-md border border-amber-400/60 bg-amber-600/90 px-3 py-2 text-sm font-medium text-amber-50 shadow">
+                  {networkDown ? <p>{t('quiz.offlineBanner')}</p> : null}
+                  {attemptUploadState === 'pending' ? <p>{t('quiz.attemptPendingBanner')}</p> : null}
+                </div>
+              ) : null}
             >
               {renderQuizTakingView(activeQuiz)}
             </QuizProctorGate>
