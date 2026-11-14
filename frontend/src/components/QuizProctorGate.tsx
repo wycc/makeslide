@@ -169,11 +169,12 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     }
     // 非防弊模式不因「重整後重新進入」而鎖定；只有先前真的被鎖卷（例如老師中途改了設定）才擋。
     // 兩種鎖卷分開顯示（#11）：違規鎖卷是真的自動交卷了；重新進入而鎖定則沒有交卷，答案仍保留。
-    if (isQuizFinished(sessionKey)) {
-      setPhase('completed');
-    } else if (isQuizLockedOut(sessionKey)) {
+    // 鎖卷優先於已完成：違規鎖卷會自動交卷，伺服器隨後也會回報「已交卷」而設上完成旗標。
+    if (isQuizLockedOut(sessionKey)) {
       setLockReason('violation');
       setPhase('locked');
+    } else if (isQuizFinished(sessionKey)) {
+      setPhase('completed');
     } else if (strict && isQuizStarted(sessionKey)) {
       setLockReason('reentry');
       setPhase('locked');
@@ -189,13 +190,13 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       if (allowReentry) return;
       const current = phaseRef.current;
       if (current !== 'rules' && current !== 'testing') return;
-      if (isQuizFinished(sessionKey)) {
-        setShowWarning(false);
-        setPhase('completed');
-      } else if (isQuizLockedOut(sessionKey)) {
+      if (isQuizLockedOut(sessionKey)) {
         setShowWarning(false);
         setLockReason('violation');
         setPhase('locked');
+      } else if (isQuizFinished(sessionKey)) {
+        setShowWarning(false);
+        setPhase('completed');
       } else {
         return;
       }
@@ -485,7 +486,8 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   // testing 即卸載事件）、退出全螢幕、結束錄影上傳。之後老師若公布答案，active 轉 false 會直接
   // 顯示答案（見下方 !active 分支）。
   useEffect(() => {
-    if (finished && phaseRef.current !== 'completed') {
+    // 已鎖卷的不改成「已完成」：違規鎖卷時自動交卷，伺服器接著回報已交卷，測驗頁會傳 finished 進來。
+    if (finished && phaseRef.current !== 'completed' && phaseRef.current !== 'locked') {
       setShowWarning(false);
       setPhase('completed');
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
