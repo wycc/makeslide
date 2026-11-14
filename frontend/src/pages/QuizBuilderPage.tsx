@@ -13,7 +13,7 @@ import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { EssayAnswerUploader } from '../components/EssayAnswerUploader';
 import { QuizReviewFullscreen } from '../components/QuizReviewFullscreen';
 import { analyzeQuiz, attemptsForAnalysis, correctPercent } from '../lib/quizAnalysis';
-import { clearQuizAnswerDraft, isBlankAnswerSheet, readQuizAnswerDraft, writeQuizAnswerDraft } from '../lib/quizAnswerDraft';
+import { isBlankAnswerSheet } from '../lib/quizAnswerDraft';
 import { enqueuePendingAttempt, hasPendingAttempt, listPendingAttempts, removePendingAttempt } from '../lib/quizPendingAttempts';
 import { EssayAnswersPanel } from '../components/EssayAnswersPanel';
 import { formatRelativeTime, buildRelativeTimeLabels } from '../lib/relativeTime';
@@ -147,8 +147,6 @@ export default function QuizBuilderPage() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [deletingQuizId, setDeletingQuizId] = useState<number | null>(null);
   const [studentAnswers, setStudentAnswers] = useState<Record<string, number[]>>({});
-  // 已回復過草稿的 sessionKey，避免回復後又被同一個 effect 覆蓋回去。
-  const restoredDraftKeyRef = useRef<string | null>(null);
   const [resetStudentAnswersBusy, setResetStudentAnswersBusy] = useState(false);
   const [showEditorAnswers, setShowEditorAnswers] = useState(false);
   // 小考分析：把這份測驗的作答統計疊在「答案與解析」上。預設看最近一場，可切換場次或全部合計。
@@ -374,8 +372,9 @@ export default function QuizBuilderPage() {
     };
   }, [navLockActive]);
 
-  // 作答內容暫存到 localStorage（鍵 quizId:quizSessionId），分頁被回收或重開連結後還原，不必整份重做。
-  // 先還原再開始寫入，避免剛載入時的空白作答把暫存蓋掉。
+  // 作答內容暫存到 localStorage（鍵 quizId:quizSessionId），切 App、鎖屏、重整、分頁被回收或重開連結後
+  // 還原，不必整份重做。先還原再開始寫入，避免剛載入時的空白作答把暫存蓋掉。原本另有一套
+  // quizAnswerDraft 存同樣的內容、清除時機不同（docs/quiz-robustness-fixes.md #17），已合併到這一套。
   const studentAnswersKey = isFollowerTesting && activeQuiz ? quizAnswersKey(activeQuiz.id, syncQuizSessionId) : null;
   const restoredAnswersKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -708,7 +707,6 @@ export default function QuizBuilderPage() {
   const handleFinishQuiz = useCallback(() => {
     if (!pdfId || !activeQuiz) return;
     markQuizFinished(`${activeQuiz.id}:${syncQuizSessionId ?? ''}`);
-    clearQuizAnswerDraft(`${activeQuiz.id}:${syncQuizSessionId ?? ''}`);
     reportFollowerSubmittedProgress();
     submitFollowerAttempt();
     setFinishedSessionKey(`${activeQuiz.id}:${syncQuizSessionId ?? ''}`);
@@ -819,25 +817,6 @@ export default function QuizBuilderPage() {
       leaves,
     }).catch(() => {});
   }, [activeQuiz, pdfId, studentAnswers, syncQuizSessionId, reportOwnProgress]);
-
-  // 作答草稿：切 App、鎖屏、重整或當掉後回到同一場測驗時把答案接回來（原本重整就全部歸零，
-  // 學生得從第一題重答，老師那邊也會看到 answered_count 掉回 0）。
-  const answerDraftKey = activeQuiz && syncQuizSessionId ? `${activeQuiz.id}:${syncQuizSessionId}` : null;
-  useEffect(() => {
-    if (!isFollowerTesting || !answerDraftKey) return;
-    if (restoredDraftKeyRef.current === answerDraftKey) return;
-    restoredDraftKeyRef.current = answerDraftKey;
-    const draft = readQuizAnswerDraft(answerDraftKey);
-    if (Object.keys(draft).length === 0) return;
-    // 只在本機還沒作答時回復，免得蓋掉這個頁面已經選好的答案。
-    setStudentAnswers((prev) => (Object.keys(prev).length === 0 ? draft : prev));
-  }, [isFollowerTesting, answerDraftKey]);
-
-  useEffect(() => {
-    if (!isFollowerTesting || !answerDraftKey) return;
-    if (restoredDraftKeyRef.current !== answerDraftKey) return;
-    writeQuizAnswerDraft(answerDraftKey, studentAnswers);
-  }, [isFollowerTesting, answerDraftKey, studentAnswers]);
 
   const handleForceSubmitQuiz = useCallback(() => {
     reportFollowerSubmittedProgress();
@@ -1060,7 +1039,8 @@ export default function QuizBuilderPage() {
     const totalQuestions = activeQuiz.questions.length;
     setResetStudentAnswersBusy(true);
     setStudentAnswers({});
-    if (answerDraftKey) clearQuizAnswerDraft(answerDraftKey);
+    // 本機暫存也清掉，否則重整後答案會從暫存回來（寫入 effect 接著會寫入空白作答）。
+    if (studentAnswersKey) clearStoredQuizAnswers(studentAnswersKey);
     submittedAttemptRef.current = null;
     if (latestAttemptSnapshotRef.current?.quizId === activeQuiz.id) {
       latestAttemptSnapshotRef.current = {

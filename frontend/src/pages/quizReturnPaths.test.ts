@@ -13,12 +13,11 @@ const DIR = path.dirname(new URL(import.meta.url).pathname);
 const PAGE = fs.readFileSync(path.join(DIR, 'QuizBuilderPage.tsx'), 'utf8');
 const PLAY = fs.readFileSync(path.join(DIR, 'PlayPage.tsx'), 'utf8');
 
-test('answers are restored from, and written to, the local draft', () => {
-  assert.match(PAGE, /const answerDraftKey = activeQuiz && syncQuizSessionId \? `\$\{activeQuiz\.id\}:\$\{syncQuizSessionId\}` : null;/, 'same key shape as the proctor flags');
-  assert.match(PAGE, /setStudentAnswers\(\(prev\) => \(Object\.keys\(prev\)\.length === 0 \? draft : prev\)\)/, 'a restore must not clobber answers this page already has');
-  assert.match(PAGE, /writeQuizAnswerDraft\(answerDraftKey, studentAnswers\)/);
-  assert.match(PAGE, /clearQuizAnswerDraft\(`\$\{activeQuiz\.id\}:\$\{syncQuizSessionId \?\? ''\}`\)/, 'finishing clears the draft');
-  assert.match(PAGE, /setStudentAnswers\(\{\}\);\s*\n\s*if \(answerDraftKey\) clearQuizAnswerDraft\(answerDraftKey\);/, "the teacher's answer reset clears it too, or the draft would come straight back");
+test('answers are restored from, and written to, one local store (#17)', () => {
+  assert.doesNotMatch(PAGE, /readQuizAnswerDraft|writeQuizAnswerDraft|clearQuizAnswerDraft/, 'the second, duplicate store is gone');
+  assert.match(PAGE, /const studentAnswersKey = isFollowerTesting && activeQuiz \? quizAnswersKey\(activeQuiz\.id, syncQuizSessionId\) : null;/, 'same key shape as the proctor flags');
+  assert.match(PAGE, /writeStoredQuizAnswers\(studentAnswersKey, studentAnswers\)/);
+  assert.match(PAGE, /setStudentAnswers\(\{\}\);\s*\n\s*\/\/[^\n]*\n\s*if \(studentAnswersKey\) clearStoredQuizAnswers\(studentAnswersKey\);/, "the answer reset clears it too, or the answers would come straight back");
 });
 
 test('a blank sheet is never recorded as an attempt', () => {
