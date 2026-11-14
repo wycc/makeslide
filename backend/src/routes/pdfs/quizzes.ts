@@ -19,7 +19,8 @@ import { essayPhotoFilename, clampEssayScore, gradeEssayAnswer, processEssayPhot
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema } from './shared';
 import { QUIZ_MARKDOWN_PROMPT } from '../../services/quizPromptFormat';
-import { getLiveActiveQuizId } from './sync';
+import { getLiveActiveQuizId, getLiveQuizSession, onQuizSessionEnded } from './sync';
+import { listStudentAttempts } from '../../services/quizAttemptIdentity';
 
 // Stricter variant for this file's one destructive/irreversible route (deleting a quiz set
 // outright, which also cascades to its attempts). Reuses canEditPdf()'s owner/public_editable
@@ -190,6 +191,18 @@ const SubmitQuizAttemptBodySchema = z.object({
   score: z.number().min(0).max(1000).optional(),
 });
 
+const SaveQuizDraftBodySchema = z.object({
+  client_id: z.string().trim().min(1).max(128),
+  session_id: z.string().trim().min(1).max(80),
+  code: z.string().trim().max(80).nullish(),
+  answers: QuizAttemptAnswersSchema,
+});
+
+const QuizDraftQuerySchema = z.object({
+  client_id: z.string().trim().min(1).max(128),
+  session_id: z.string().trim().min(1).max(80),
+});
+
 interface QuizAttemptRow {
   id: number;
   pdf_id: string;
@@ -207,6 +220,8 @@ interface QuizAttemptRow {
   tutor_answered?: number | null;
   tutor_level_estimate?: number | null;
   tutor_merged_at?: string | null;
+  /** 1＝測驗結束時由伺服器把作答草稿自動提交（學生沒有自己交卷）。 */
+  auto_submitted?: number | null;
 }
 
 function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
@@ -233,6 +248,7 @@ function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
     tutor_answered: row.tutor_answered ?? null,
     tutor_level_estimate: row.tutor_level_estimate ?? null,
     tutor_merged_at: row.tutor_merged_at ?? null,
+    auto_submitted: Boolean(row.auto_submitted),
   };
 }
 
@@ -597,7 +613,90 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
   });
 }
 
+function isBlankAnswers(answers: Record<string, number[]>): boolean {
+  return Object.values(answers).every((selected) => !selected || selected.length === 0);
+}
+
+/**
+ * 測驗場次結束時，把「沒有有效正式作答」的學生的草稿自動提交為正式作答（docs/quiz-robustness-fixes.md #16）。
+ * - 同一位學生（帳號，其次代碼，都沒有就是 client）只取最新的一份草稿：換過分頁或瀏覽器會留下好幾份。
+ * - 已有有效作答的學生不動；被老師重開而沒有重交的，用重交期間的草稿覆寫那一列。
+ * - 空白草稿不提交：空白卷在多選題仍會拿到部份分數，會被誤認成一次真的低分作答。
+ * 學生端在結束時仍會自己送出（答案可能比最後一份草稿新），同一個 client 的那一筆會覆寫這裡寫入的。
+ */
+export function finalizeQuizDrafts(pdfId: string, quizId: number, sessionId: string): number {
+  const quiz = db.prepare(`SELECT questions_json FROM quiz_sets WHERE id = ? AND pdf_id = ?`).get(quizId, pdfId) as
+    | { questions_json: string }
+    | undefined;
+  if (!quiz) return 0;
+  const drafts = db
+    .prepare(
+      `SELECT client_id, code, sub, answers_json FROM quiz_attempt_drafts
+        WHERE quiz_id = ? AND session_id = ? ORDER BY updated_at DESC`,
+    )
+    .all(quizId, sessionId) as Array<{ client_id: string; code: string | null; sub: string | null; answers_json: string }>;
+  const seen = new Set<string>();
+  let finalized = 0;
+  const now = nowIso();
+  db.transaction(() => {
+    for (const draft of drafts) {
+      const identityKey = draft.sub ? `sub:${draft.sub}` : draft.code ? `code:${draft.code}` : `client:${draft.client_id}`;
+      if (seen.has(identityKey)) continue;
+      seen.add(identityKey);
+      let raw: unknown = {};
+      try { raw = JSON.parse(draft.answers_json); } catch { raw = {}; }
+      const parsedAnswers = QuizAttemptAnswersSchema.safeParse(raw);
+      if (!parsedAnswers.success || isBlankAnswers(parsedAnswers.data)) continue;
+      const existing = listStudentAttempts(sessionId, { clientId: draft.client_id, sub: draft.sub, code: draft.code });
+      if (existing.some((row) => row.reopened_at === null)) continue;
+      const score = computeAttemptScore(quiz.questions_json, parsedAnswers.data);
+      const answersJson = JSON.stringify(parsedAnswers.data);
+      const reopened = existing[0];
+      if (reopened) {
+        db.prepare(
+          `UPDATE quiz_attempts SET client_id = ?, code = ?, sub = ?, answers_json = ?, score = ?, submitted_at = ?, updated_at = ?,
+                  reopened_at = NULL, auto_submitted = 1
+            WHERE id = ?`,
+        ).run(draft.client_id, draft.code, draft.sub, answersJson, score, now, now, reopened.id);
+      } else {
+        db.prepare(
+          `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at, auto_submitted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+           ON CONFLICT (session_id, client_id) DO NOTHING`,
+        ).run(pdfId, quizId, sessionId, draft.client_id, draft.code, draft.sub, answersJson, score, now, now, now);
+      }
+      recordMissingEssayAnswersAsZero({
+        pdfId,
+        quizId,
+        questionsJson: quiz.questions_json,
+        sessionId,
+        clientId: draft.client_id,
+        code: draft.code,
+        sub: draft.sub,
+        now,
+      });
+      finalized += 1;
+    }
+    db.prepare(`DELETE FROM quiz_attempt_drafts WHERE quiz_id = ? AND session_id = ?`).run(quizId, sessionId);
+  })();
+  if (finalized > 0) logger.info({ pdfId, quizId, sessionId, finalized }, 'Auto-submitted quiz drafts at session end');
+  return finalized;
+}
+
+// buildApp() 在測試裡會被呼叫很多次；只註冊一次，避免同一場次被重複處理。
+let quizDraftFinalizerRegistered = false;
+
 export async function registerQuizRoutes(app: FastifyInstance): Promise<void> {
+  if (!quizDraftFinalizerRegistered) {
+    quizDraftFinalizerRegistered = true;
+    onQuizSessionEnded(({ pdfId, quizId, sessionId }) => {
+      try {
+        finalizeQuizDrafts(pdfId, quizId, sessionId);
+      } catch (err) {
+        logger.error({ err, pdfId, quizId, sessionId }, 'Failed to auto-submit quiz drafts');
+      }
+    });
+  }
   app.get('/api/pdfs/:id/quizzes', async (request, reply) => {
     const parsed = IdParamSchema.safeParse(request.params);
     if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid pdf id'));
@@ -833,20 +932,43 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     const now = nowIso();
     const code = body.data.code?.trim() || null;
     const sub = sessionSub(request);
+    // 一位學生一場只算一份（docs/quiz-robustness-fixes.md #2）：同一場次已有同一位學生（帳號，其次代碼）
+    // 由「別的 client」交的有效作答，就拒絕——第二個分頁、清掉資料後重開都是新的 client_id。同一個
+    // client 重送（重試、老師結束時補送）照舊覆寫；老師允許重新進入時舊作答被標成 reopened，重交覆寫它。
+    const others = listStudentAttempts(body.data.session_id, { clientId: body.data.client_id, sub, code })
+      .filter((row) => row.client_id !== body.data.client_id);
+    if (others.some((row) => row.reopened_at === null)) {
+      return reply.code(409).send(errorResponse('QUIZ_ALREADY_SUBMITTED', '本場測驗你已經交過卷'));
+    }
     // Score is always recomputed server-side from the quiz's answer key; a client-submitted score is never trusted.
     const score = computeAttemptScore(quiz.questions_json, body.data.answers);
     const answersJson = JSON.stringify(body.data.answers);
-    db.prepare(
-      `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (session_id, client_id) DO UPDATE SET
-         code = excluded.code,
-         sub = excluded.sub,
-         answers_json = excluded.answers_json,
-         score = excluded.score,
-         submitted_at = excluded.submitted_at,
-         updated_at = excluded.updated_at`,
-    ).run(parsed.data.id, parsed.data.quizId, body.data.session_id, body.data.client_id, code, sub, answersJson, score, now, now, now);
+    db.transaction(() => {
+      const ownRow = db
+        .prepare(`SELECT id FROM quiz_attempts WHERE session_id = ? AND client_id = ?`)
+        .get(body.data.session_id, body.data.client_id) as { id: number } | undefined;
+      const reopened = others.filter((row) => row.reopened_at !== null);
+      if (reopened.length > 0) {
+        // 重交：沿用被重開的那一列（成績單上同一位學生只有一列），多出來的舊列刪掉。
+        const [keep, ...rest] = ownRow ? [null, ...reopened] : reopened;
+        if (keep) db.prepare(`UPDATE quiz_attempts SET client_id = ? WHERE id = ?`).run(body.data.client_id, keep.id);
+        for (const row of rest) if (row) db.prepare(`DELETE FROM quiz_attempts WHERE id = ?`).run(row.id);
+      }
+      db.prepare(
+        `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (session_id, client_id) DO UPDATE SET
+           code = excluded.code,
+           sub = excluded.sub,
+           answers_json = excluded.answers_json,
+           score = excluded.score,
+           submitted_at = excluded.submitted_at,
+           updated_at = excluded.updated_at,
+           reopened_at = NULL,
+           auto_submitted = 0`,
+      ).run(parsed.data.id, parsed.data.quizId, body.data.session_id, body.data.client_id, code, sub, answersJson, score, now, now, now);
+      db.prepare(`DELETE FROM quiz_attempt_drafts WHERE session_id = ? AND client_id = ?`).run(body.data.session_id, body.data.client_id);
+    })();
     recordMissingEssayAnswersAsZero({
       pdfId: parsed.data.id,
       quizId: parsed.data.quizId,
@@ -860,12 +982,76 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     const row = db
       .prepare(
         `SELECT id, pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at,
-                tutor_answered, tutor_level_estimate, tutor_merged_at
+                tutor_answered, tutor_level_estimate, tutor_merged_at, auto_submitted
          FROM quiz_attempts WHERE session_id = ? AND client_id = ?`,
       )
       .get(body.data.session_id, body.data.client_id) as QuizAttemptRow;
     const displayName = row.sub ? getAccountDisplayNames([row.sub]).get(row.sub) ?? null : null;
     return reply.code(201).send(rowToQuizAttempt(row, displayName));
+  });
+
+  // 作答草稿（docs/quiz-robustness-fixes.md #16）：學生每改一次答案（前端防抖）就存一份到伺服器，
+  // 沒交卷就斷線、關掉分頁、被鎖卷時仍保有部份答案，測驗結束時由 finalizeQuizDrafts() 自動提交。
+  // 只接受「進行中場次」的草稿；已有有效正式作答的學生不再收草稿（交卷後的草稿沒有意義）。
+  app.put('/api/pdfs/:id/quizzes/:quizId/draft', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const body = SaveQuizDraftBodySchema.safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', body.error.issues[0]?.message ?? 'Invalid body'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canReadPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限作答此簡報的測驗'));
+    }
+    const live = getLiveQuizSession(parsed.data.id);
+    if (!live || live.quizId !== parsed.data.quizId || live.sessionId !== body.data.session_id) {
+      return reply.code(409).send(errorResponse('QUIZ_SESSION_NOT_ACTIVE', '這場測驗已結束或不是進行中的場次'));
+    }
+    const code = body.data.code?.trim() || null;
+    const sub = sessionSub(request);
+    const submitted = listStudentAttempts(body.data.session_id, { clientId: body.data.client_id, sub, code })
+      .some((row) => row.reopened_at === null);
+    if (submitted) return reply.code(409).send(errorResponse('QUIZ_ALREADY_SUBMITTED', '本場測驗你已經交過卷'));
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO quiz_attempt_drafts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (session_id, client_id) DO UPDATE SET
+         code = excluded.code,
+         sub = excluded.sub,
+         answers_json = excluded.answers_json,
+         updated_at = excluded.updated_at`,
+    ).run(parsed.data.id, parsed.data.quizId, body.data.session_id, body.data.client_id, code, sub, JSON.stringify(body.data.answers), now, now);
+    return reply.send({ ok: true, updated_at: now });
+  });
+
+  // 取回自己的草稿：換瀏覽器、清掉資料、或從 LINE 重開連結後，本機沒有答案時從伺服器接回來。
+  // 同一個 client 的優先；登入的學生也認得自己（同帳號）在別的 client 存的草稿。
+  app.get('/api/pdfs/:id/quizzes/:quizId/draft', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const query = QuizDraftQuerySchema.safeParse(request.query ?? {});
+    if (!query.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid draft query'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canReadPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視此簡報的測驗'));
+    }
+    const sub = sessionSub(request);
+    const row = db
+      .prepare(
+        `SELECT answers_json, updated_at FROM quiz_attempt_drafts
+          WHERE quiz_id = ? AND session_id = ? AND (client_id = ? OR (? IS NOT NULL AND sub = ?))
+          ORDER BY (client_id = ?) DESC, updated_at DESC LIMIT 1`,
+      )
+      .get(parsed.data.quizId, query.data.session_id, query.data.client_id, sub, sub, query.data.client_id) as
+      | { answers_json: string; updated_at: string }
+      | undefined;
+    if (!row) return reply.code(404).send(errorResponse('QUIZ_DRAFT_NOT_FOUND', 'No draft'));
+    let answers: unknown = {};
+    try { answers = JSON.parse(row.answers_json); } catch { answers = {}; }
+    const answersParsed = QuizAttemptAnswersSchema.safeParse(answers);
+    return reply.send({ answers: answersParsed.success ? answersParsed.data : {}, updated_at: row.updated_at });
   });
 
   app.get('/api/pdfs/:id/quizzes/:quizId/attempts', async (request, reply) => {
@@ -881,7 +1067,7 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     let rows = db
       .prepare(
         `SELECT id, pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at,
-                tutor_answered, tutor_level_estimate, tutor_merged_at
+                tutor_answered, tutor_level_estimate, tutor_merged_at, auto_submitted
          FROM quiz_attempts WHERE quiz_id = ? ORDER BY submitted_at DESC`,
       )
       .all(parsed.data.quizId) as QuizAttemptRow[];

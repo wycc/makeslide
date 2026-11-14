@@ -30,7 +30,9 @@ test('an ended attempt still reports once, as submitted, so a new client shows u
 });
 
 test('answers are restored from local storage before they are saved, and cleared when the quiz ends', () => {
-  assert.match(PAGE, /const stored = readStoredQuizAnswers\(studentAnswersKey\);\s*if \(stored && Object\.keys\(stored\)\.length > 0\) setStudentAnswers\(stored\);/);
+  assert.match(PAGE, /const stored = readStoredQuizAnswers\(studentAnswersKey\);\s*if \(stored && Object\.keys\(stored\)\.length > 0\) \{\s*setStudentAnswers\(stored\);/);
+  // 本機沒有就從伺服器的作答草稿接回來（docs/quiz-robustness-fixes.md #16）
+  assert.match(PAGE, /void fetchQuizDraft\(pdfId, activeQuiz\.id, clientId, syncQuizSessionId\)/);
   assert.match(PAGE, /if \(!studentAnswersKey \|\| restoredAnswersKeyRef\.current !== studentAnswersKey\) return;\s*writeStoredQuizAnswers\(studentAnswersKey, studentAnswers\);/, 'never writes before restoring');
   assert.match(PAGE, /clearStoredQuizAnswers\(restoredAnswersKeyRef\.current\);\s*navigate\(`\/play\/\$\{encodeURIComponent\(pdfId\)\}\?fullscreen=1`\)/);
 });

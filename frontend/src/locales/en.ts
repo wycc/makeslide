@@ -2831,6 +2831,7 @@ export const en = {
   'quiz.copyTo': 'Copy to…',
   'quiz.copyDone': 'Quiz copied',
   'quiz.copyFailed': 'Copy failed',
+  'quiz.alreadySubmitted': 'You have already submitted this quiz (perhaps in another tab or device) and cannot answer it again. Ask the teacher to allow re-entry if you need to retake it.',
   'quiz.attemptSubmitFailed': 'Your answers could not be uploaded. Stay on this page; the next submit or answer reveal will retry. {detail}',
   'quiz.finishQuizUnansweredTitle': 'Some questions are unanswered',
   'quiz.finishQuizUnansweredBody': 'Question {list} not answered yet ({count} in total). Please check before submitting; you cannot re-enter this quiz afterwards.',

@@ -4,7 +4,7 @@ import { useI18n } from '../i18n';
 import { MarkdownMath } from '../components/MarkdownMath';
 import { hasMarkdownOrMath } from '../lib/quizMarkdown';
 import { QuizProctorGate } from '../components/QuizProctorGate';
-import { clearQuizProctorState, isQuizSessionEnded, markQuizFinished } from '../lib/quizProctor';
+import { clearQuizProctorState, isQuizFinished, isQuizSessionEnded, markQuizFinished } from '../lib/quizProctor';
 import { clearStoredQuizAnswers, quizAnswersKey, readStoredQuizAnswers, writeStoredQuizAnswers } from '../lib/quizAnswersStorage';
 import { useQuizRecorder } from '../hooks/useQuizRecorder';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
@@ -33,6 +33,7 @@ import {
   fetchPdfs,
   fetchPlaybackSyncState,
   fetchQuizAttempts,
+  fetchQuizDraft,
   fetchQuizRecordings,
   fetchQuizSets,
   quizRecordingFileUrl,
@@ -44,6 +45,7 @@ import {
   generateQuizSet,
   joinPlaybackSync,
   joinSharedPlaybackSync,
+  saveQuizDraft,
   saveQuizSet,
   submitQuizAttempt,
   submitSyncQuizProgress,
@@ -136,6 +138,8 @@ export default function QuizBuilderPage() {
   const [syncQuizSessionId, setSyncQuizSessionId] = useState<string | null>(null);
   const [syncQuizShowAnswers, setSyncQuizShowAnswers] = useState(false);
   const [syncQuizAllowReentry, setSyncQuizAllowReentry] = useState(false);
+  // 伺服器上這位學生本場已有有效的正式作答（第二個分頁、清掉資料、換瀏覽器也認得）。
+  const [syncQuizAttemptSubmitted, setSyncQuizAttemptSubmitted] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [deletingQuizId, setDeletingQuizId] = useState<number | null>(null);
   const [studentAnswers, setStudentAnswers] = useState<Record<string, number[]>>({});
@@ -302,7 +306,19 @@ export default function QuizBuilderPage() {
     if (!studentAnswersKey || restoredAnswersKeyRef.current === studentAnswersKey) return;
     restoredAnswersKeyRef.current = studentAnswersKey;
     const stored = readStoredQuizAnswers(studentAnswersKey);
-    if (stored && Object.keys(stored).length > 0) setStudentAnswers(stored);
+    if (stored && Object.keys(stored).length > 0) {
+      setStudentAnswers(stored);
+      return;
+    }
+    // 本機沒有（換瀏覽器、清掉資料、從 LINE 重開）：從伺服器的作答草稿接回來（docs/quiz-robustness-fixes.md #16）。
+    const clientId = syncClientIdRef.current;
+    if (!pdfId || !activeQuiz || !syncQuizSessionId || !clientId) return;
+    void fetchQuizDraft(pdfId, activeQuiz.id, clientId, syncQuizSessionId)
+      .then((answers) => {
+        if (!answers || isBlankAnswerSheet(answers)) return;
+        setStudentAnswers((prev) => (isBlankAnswerSheet(prev) ? answers : prev));
+      })
+      .catch(() => undefined);
   }, [studentAnswersKey]);
   useEffect(() => {
     if (!studentAnswersKey || restoredAnswersKeyRef.current !== studentAnswersKey) return;
@@ -557,6 +573,14 @@ export default function QuizBuilderPage() {
           if (quiz) void downloadAnswerReceipt(snapshot, quiz, clientId, saved);
         },
         (err: unknown) => {
+          // 伺服器說這位學生本場已經交過（另一個分頁或裝置）：不重試、不當成失敗，直接顯示已完成。
+          if (err instanceof ApiError && err.code === 'QUIZ_ALREADY_SUBMITTED') {
+            const sessionKey = `${snapshot.quizId}:${snapshot.sessionId}`;
+            markQuizFinished(sessionKey);
+            setFinishedSessionKey(sessionKey);
+            setMessage(t('quiz.alreadySubmitted'));
+            return;
+          }
           if (remaining > 0) {
             window.setTimeout(() => attempt(remaining - 1), ATTEMPT_SUBMIT_RETRY_MS);
             return;
@@ -599,6 +623,53 @@ export default function QuizBuilderPage() {
     submitFollowerAttempt();
     setFinishedSessionKey(`${activeQuiz.id}:${syncQuizSessionId ?? ''}`);
   }, [pdfId, activeQuiz, syncQuizSessionId, reportFollowerSubmittedProgress, submitFollowerAttempt]);
+
+  // 伺服器說這位學生本場已交卷（docs/quiz-robustness-fixes.md #2、#3）：第二個分頁、清掉 localStorage、
+  // 換瀏覽器的學生本機沒有完成旗標，原本會從規則畫面重新開始再考一次。改為直接顯示已完成。
+  useEffect(() => {
+    if (syncRole !== 'follower' || !activeQuiz || !syncQuizSessionId) return;
+    if (!syncQuizAttemptSubmitted || syncQuizAllowReentry) return;
+    const sessionKey = `${activeQuiz.id}:${syncQuizSessionId}`;
+    if (!isQuizFinished(sessionKey)) markQuizFinished(sessionKey);
+    setFinishedSessionKey((prev) => (prev === sessionKey ? prev : sessionKey));
+  }, [syncRole, activeQuiz, syncQuizSessionId, syncQuizAttemptSubmitted, syncQuizAllowReentry]);
+
+  // 作答草稿同步到伺服器（docs/quiz-robustness-fixes.md #16）：改答案後 1.5 秒送一次。沒交卷就斷線、
+  // 關分頁、被鎖卷時，伺服器仍有最後一份草稿，測驗結束時自動提交。還原完成前不送，避免空白蓋掉。
+  const lastUploadedDraftRef = useRef<{ key: string; answers: string } | null>(null);
+  const [draftRetryTick, setDraftRetryTick] = useState(0);
+  useEffect(() => {
+    if (!pdfId || syncRole !== 'follower' || !activeQuiz || !syncQuizSessionId || !studentAnswersKey) return;
+    if (restoredAnswersKeyRef.current !== studentAnswersKey) return;
+    const sessionKey = `${activeQuiz.id}:${syncQuizSessionId}`;
+    if (finishedSessionKey === sessionKey || isQuizSessionEnded(sessionKey)) return;
+    const serialized = JSON.stringify(studentAnswers);
+    const last = lastUploadedDraftRef.current;
+    if (last?.key === sessionKey && last.answers === serialized) return;
+    if (last?.key !== sessionKey && isBlankAnswerSheet(studentAnswers)) return;
+    const quizId = activeQuiz.id;
+    const sessionId = syncQuizSessionId;
+    const answers = studentAnswers;
+    const timer = window.setTimeout(() => {
+      const clientId = syncClientIdRef.current;
+      if (!clientId) return;
+      void (async () => {
+        const code = (await resolveConfiguredUserCode()) || null;
+        try {
+          await saveQuizDraft(pdfId, quizId, { client_id: clientId, session_id: sessionId, code, answers });
+          lastUploadedDraftRef.current = { key: sessionKey, answers: serialized };
+        } catch {
+          // 斷線或場次剛結束：下一次改答案、或連線恢復時（draftRetryTick）再送。已交卷（409）由狀態輪詢處理。
+        }
+      })();
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [pdfId, syncRole, activeQuiz, syncQuizSessionId, studentAnswersKey, studentAnswers, finishedSessionKey, draftRetryTick]);
+  useEffect(() => {
+    const onOnline = () => setDraftRetryTick((n) => n + 1);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
 
   // 監考記下的離開紀錄：立刻連同目前進度回報，老師端「測驗中的學員」即時看到離開次數與時間。
   // 後端以離開時間合併，所以每次送完整清單即可（重整後的新清單也不會洗掉先前的紀錄）。
@@ -770,6 +841,7 @@ export default function QuizBuilderPage() {
         setSyncQuizSessionId(joined.quiz_session_id ?? null);
         setSyncQuizShowAnswers(joined.quiz_show_answers ?? false);
         setSyncQuizAllowReentry(Boolean(joined.quiz_allow_reentry));
+        setSyncQuizAttemptSubmitted(Boolean(joined.quiz_attempt_submitted));
         setSyncQuizProgress(joined.quiz_progress ?? []);
       };
       try {
@@ -806,6 +878,7 @@ export default function QuizBuilderPage() {
           setSyncQuizSessionId(state.quiz_session_id ?? null);
           setSyncQuizShowAnswers(state.quiz_show_answers ?? false);
           setSyncQuizAllowReentry(Boolean(state.quiz_allow_reentry));
+          setSyncQuizAttemptSubmitted(Boolean(state.quiz_attempt_submitted));
           setSyncQuizProgress(state.quiz_progress ?? []);
         }
         setSyncError(null);
