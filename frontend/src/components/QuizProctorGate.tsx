@@ -166,6 +166,29 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     );
   }, [sessionKey, allowReentry, strict]);
 
+  // 同一位學生開了兩個分頁（docs/quiz-robustness-fixes.md #2）：另一個分頁交卷或被鎖卷時，localStorage
+  // 的 storage 事件會通知這個分頁，立刻切到已完成／鎖卷，不能停在規則畫面再按「開始測驗」重考一次。
+  useEffect(() => {
+    const onStorage = () => {
+      if (allowReentry) return;
+      const current = phaseRef.current;
+      if (current !== 'rules' && current !== 'testing') return;
+      if (isQuizFinished(sessionKey)) {
+        setShowWarning(false);
+        setPhase('completed');
+      } else if (isQuizLockedOut(sessionKey)) {
+        setShowWarning(false);
+        setPhase('locked');
+      } else {
+        return;
+      }
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      onEndRef.current?.();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [sessionKey, allowReentry]);
+
   // 載入可客製化的規則 markdown（相對 document.baseURI，兼容子路徑與 Electron file://）。
   // 主規則永遠載入；本測驗有開錄影時，額外載入並附加 quiz-rules-recording.md 的相機規則。
   // 英文介面改讀同名的 .en.md，語言切換時重新載入。
@@ -455,6 +478,9 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
               type="button"
               onClick={async () => {
                 setStartError(null);
+                // 按下前再查一次：另一個分頁可能剛交卷或被鎖卷（storage 事件在部分瀏覽器會延遲）。
+                if (!allowReentry && isQuizFinished(sessionKey)) { setPhase('completed'); return; }
+                if (!allowReentry && isQuizLockedOut(sessionKey)) { setPhase('locked'); return; }
                 setStarting(true);
                 try {
                   if (needsCode) await onSaveTakerCode(codeInput.trim());

@@ -827,6 +827,8 @@ export interface QuizAttempt {
   submitted_at: string;
   created_at: string;
   updated_at: string;
+  /** 測驗結束時由伺服器把作答草稿自動提交（學生沒有自己交卷）。 */
+  auto_submitted?: boolean;
   /**
    * 「合併課後輔導」當下的快照。三者皆 null＝沒合併過（或未登入、無從比對）；
    * `tutor_answered` 為 0＝合併時查過但沒做過課後輔導。
@@ -870,6 +872,8 @@ export interface SyncJoinResponse {
   quiz_session_id?: string | null;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
+  /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */
+  quiz_attempt_submitted?: boolean;
   follower_questions: SyncFollowerQuestion[];
   questions: SyncFollowerQuestion[];
   displayed_question_id: string | null;
@@ -899,6 +903,8 @@ export interface SyncStateResponse {
   quiz_session_id?: string | null;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
+  /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */
+  quiz_attempt_submitted?: boolean;
   follower_questions: SyncFollowerQuestion[];
   displayed_question_id: string | null;
   quiz_progress?: SyncQuizProgress[];

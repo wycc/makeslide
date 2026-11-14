@@ -9,6 +9,7 @@ import { getAccountDisplayNames } from '../../services/accountProfiles';
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema, nowIso } from './shared';
 import { callChatJSON } from '../../services/openai';
+import { hasSubmittedAttempt, reopenStudentAttempts } from '../../services/quizAttemptIdentity';
 
 type SyncRole = 'master' | 'follower';
 
@@ -254,6 +255,8 @@ function quizInProgress(session: SyncSessionState): boolean {
 }
 
 function resetSyncMode(session: SyncSessionState): void {
+  const endedQuizId = session.activeQuizId;
+  const endedSessionId = session.quizSessionId;
   session.masterClientId = null;
   session.masterExpiresAt = 0;
   session.lastUpdateSeq = 0;
@@ -274,6 +277,7 @@ function resetSyncMode(session: SyncSessionState): void {
   session.quizSessionId = null;
   session.followerAccess.clear();
   session.updatedAt = nowIso();
+  emitQuizSessionEnded(session.pdfId, endedQuizId, endedSessionId);
 }
 
 function revokePdfShares(pdfId: string): void {
@@ -381,7 +385,21 @@ function toAiAnswerResponse(answer: SyncAiAnswer | null): (SyncAiAnswer & { ques
   };
 }
 
-function buildStateResponse(session: SyncSessionState, pdfId: string, role: SyncRole, clientId?: string) {
+/**
+ * 這個 follower 在進行中的場次是否已經交卷（伺服器上有未被重開的正式作答）。清掉 localStorage、
+ * 換瀏覽器或開第二個分頁的學生，本機沒有完成旗標，靠這個欄位顯示已交卷而不是再考一次。
+ */
+function attemptSubmittedFor(session: SyncSessionState, role: SyncRole, clientId: string | undefined, sub: string | null): boolean {
+  if (role !== 'follower' || !clientId || !session.quizMode || !session.quizSessionId) return false;
+  if (isReentryAllowedFor(session, clientId)) return false;
+  return hasSubmittedAttempt(session.quizSessionId, {
+    clientId,
+    sub,
+    code: session.userCodes.get(clientId) ?? null,
+  });
+}
+
+function buildStateResponse(session: SyncSessionState, pdfId: string, role: SyncRole, clientId?: string, sub: string | null = null) {
   // Resolve askers' Google `sub` to account display names in one batch (name → email fallback);
   // anonymous askers stay null and the client falls back to their manual code / 「匿名」.
   const questionNames = getAccountDisplayNames(session.followerQuestions.map((q) => q.sub));
@@ -403,6 +421,7 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
     quiz_session_id: session.quizSessionId,
     quiz_show_answers: session.quizShowAnswers,
     quiz_allow_reentry: clientId ? isReentryAllowedFor(session, clientId) : false,
+    quiz_attempt_submitted: attemptSubmittedFor(session, role, clientId, sub),
     follower_questions: followerQuestions,
     questions: followerQuestions,
     displayed_question_id: session.displayedQuestionId,
@@ -433,6 +452,46 @@ export function getLiveActiveQuizId(pdfId: string): number | null {
   const session = getSession(pdfId);
   if (!session.masterClientId || session.masterExpiresAt <= nowMs()) return null;
   return session.activeQuizId ?? null;
+}
+
+/** 目前進行中的測驗場次（測驗 id＋場次 id）；沒有就回 null。草稿 API 只接受進行中場次的草稿。 */
+export function getLiveQuizSession(pdfId: string): { quizId: number; sessionId: string } | null {
+  const session = getSession(pdfId);
+  if (!session.quizMode || session.activeQuizId === null || !session.quizSessionId) return null;
+  return { quizId: session.activeQuizId, sessionId: session.quizSessionId };
+}
+
+export interface QuizSessionEnded {
+  pdfId: string;
+  quizId: number;
+  sessionId: string;
+}
+
+type QuizSessionEndedListener = (ended: QuizSessionEnded) => void;
+const quizSessionEndedListeners: QuizSessionEndedListener[] = [];
+
+/**
+ * 測驗場次結束（老師結束測驗、換一份測驗、重新開始同一份、或整個同步被重設）時通知。測驗路由用它
+ * 把該場次沒有正式作答的草稿自動提交（docs/quiz-robustness-fixes.md #16）。以註冊的方式而不是直接
+ * import，是因為測驗路由本來就 import 這支檔案，反過來 import 會形成循環。
+ */
+export function onQuizSessionEnded(listener: QuizSessionEndedListener): () => void {
+  quizSessionEndedListeners.push(listener);
+  return () => {
+    const idx = quizSessionEndedListeners.indexOf(listener);
+    if (idx >= 0) quizSessionEndedListeners.splice(idx, 1);
+  };
+}
+
+function emitQuizSessionEnded(pdfId: string, quizId: number | null, sessionId: string | null): void {
+  if (quizId === null || !sessionId) return;
+  for (const listener of quizSessionEndedListeners) {
+    try {
+      listener({ pdfId, quizId, sessionId });
+    } catch {
+      // 自動提交失敗不能擋住老師結束測驗；學生端仍會在結束時自己送出作答。
+    }
+  }
 }
 
 function getSession(pdfId: string): SyncSessionState {
@@ -691,7 +750,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(409).send(errorResponse('SYNC_NOT_ACTIVE', '原使用者尚未開啟定步模式'));
     }
     if (session.masterClientId === clientId) {
-      return reply.send(buildStateResponse(session, id, roleFor(session, clientId), clientId));
+      return reply.send(buildStateResponse(session, id, roleFor(session, clientId), clientId, sessionSub(request)));
     }
     session.followerAccess.set(clientId, 'share');
     session.updatedAt = nowIso();
@@ -699,7 +758,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       db.prepare(`INSERT INTO sync_attendees (pdf_id, client_id, user_code, joined_at) VALUES (?, ?, ?, ?)`)
         .run(id, clientId, null, nowIso());
     }
-    return reply.send(buildStateResponse(session, id, 'follower', clientId));
+    return reply.send(buildStateResponse(session, id, 'follower', clientId, sessionSub(request)));
   });
 
   app.post('/api/pdfs/:id/sync/state', async (request, reply) => {
@@ -762,6 +821,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     if (typeof followerAudioUnlocked === 'boolean') session.followerAudioUnlocked = followerAudioUnlocked;
     if (typeof realtimePollStarted === 'boolean') session.realtimePollStarted = realtimePollStarted;
     const previousActiveQuizId = session.activeQuizId;
+    const previousQuizSessionId = session.quizSessionId;
     // 即時投票（PlayPage）借用同一組欄位：active_quiz_id 載「正在顯示的投票 id」、
     // quiz_show_answers 載「是否公布投票結果」，而它從不送 quiz_mode。老師同時開著投影頁與測驗頁
     // 時兩個分頁會互相搶 master（擁有者可直接 claimMaster），投影頁的心跳就把 active_quiz_id 推成
@@ -794,6 +854,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       session.quizSessionId = session.activeQuizId
         ? `qs-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
         : null;
+      emitQuizSessionEnded(id, previousActiveQuizId, previousQuizSessionId);
     }
     if (typeof cursorX !== 'undefined') session.cursorX = cursorX;
     if (typeof cursorY !== 'undefined') session.cursorY = cursorY;
@@ -830,7 +891,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     const role = clientId ? roleFor(session, clientId, ownerAccess) : 'follower';
-    return reply.send(buildStateResponse(session, id, role, clientId));
+    return reply.send(buildStateResponse(session, id, role, clientId, sessionSub(request)));
   });
 
   app.post('/api/pdfs/:id/sync/leave', async (request, reply) => {
@@ -861,7 +922,8 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid sync quiz progress request'));
     }
     const { id } = parsedParams.data;
-    if (!ensurePdfExists(id)) {
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) {
       return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
     }
     const { client_id: clientId, user_code: userCode, quiz_id: quizId, answered_count: answeredCount, total_questions: totalQuestions, submitted, reentry_allowed: reentryAllowed, leaves, camera_error: cameraError } = parsedBody.data;
@@ -871,6 +933,39 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     }
     if (!session.quizMode || session.activeQuizId !== quizId) {
       return reply.code(409).send(errorResponse('SYNC_QUIZ_NOT_ACTIVE', 'No matching active quiz to report progress for'));
+    }
+    // 「允許重新進入」只有老師（簡報擁有者）能給。原本只檢查 client_id 是 follower，學生用自己的登入
+    // 送 reentry_allowed:true 就能替自己解鎖（docs/quiz-robustness-fixes.md #1）。學生自己送 false
+    //（用掉許可）仍然允許。
+    const grantedByOwner = hasOwnerAccess(request, id, pdfRow);
+    if (reentryAllowed === true && !grantedByOwner) {
+      return reply.code(403).send(errorResponse('SYNC_REENTRY_OWNER_ONLY', 'Only the presentation owner can allow quiz re-entry'));
+    }
+    if (reentryAllowed === true) {
+      // 老師的瀏覽器代學生送的這一筆只動許可：不更新學生的線上狀態、不把老師的帳號與代碼寫進學生那一列。
+      const now = nowIso();
+      const existing = session.quizProgress.get(clientId);
+      const code = existing?.code ?? session.userCodes.get(clientId) ?? null;
+      session.quizReentryAllowedClients.add(clientId);
+      if (code) session.quizReentryAllowedCodes.add(code);
+      if (session.quizSessionId) {
+        reopenStudentAttempts(session.quizSessionId, { clientId, sub: existing?.sub ?? null, code }, now);
+      }
+      session.quizProgress.set(clientId, {
+        clientId,
+        code,
+        sub: existing?.sub ?? null,
+        quizId,
+        answeredCount: existing?.quizId === quizId ? existing.answeredCount : answeredCount,
+        totalQuestions: existing?.quizId === quizId ? existing.totalQuestions : totalQuestions,
+        submitted: false,
+        reentryAllowed: true,
+        leaves: existing?.quizId === quizId ? existing.leaves : [],
+        cameraError: existing?.quizId === quizId ? existing.cameraError : null,
+        updatedAt: now,
+      });
+      session.updatedAt = now;
+      return reply.send({ ok: true });
     }
     touchClient(session, clientId);
     if (userCode) {
@@ -884,10 +979,6 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     // 老師按的是列表上那一筆的 client_id，學生若已離線，userCodes 早被清掉，代碼只剩進度列上有。
     const code = session.userCodes.get(clientId) ?? existing?.code ?? null;
     const adopted = code ? adoptProgressFromSameCode(session, clientId, code, quizId) : { leaves: [], reentryAllowed: false };
-    if (reentryAllowed === true) {
-      session.quizReentryAllowedClients.add(clientId);
-      if (code) session.quizReentryAllowedCodes.add(code);
-    }
     if (reentryAllowed === false) {
       session.quizReentryAllowedClients.delete(clientId);
       if (code) session.quizReentryAllowedCodes.delete(code);

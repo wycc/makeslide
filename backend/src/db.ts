@@ -330,6 +330,26 @@ function migrate(): void {
 
     CREATE INDEX IF NOT EXISTS idx_quiz_attempts_quiz_session ON quiz_attempts(quiz_id, session_id, submitted_at DESC);
 
+    -- 學生作答中的草稿（每改一次答案就存一份）：沒交卷就斷線、關分頁、被鎖卷時仍保有部份答案，
+    -- 測驗結束時由伺服器把「沒有正式作答」的草稿自動轉成正式作答（docs/quiz-robustness-fixes.md #16）。
+    CREATE TABLE IF NOT EXISTS quiz_attempt_drafts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      code TEXT,
+      sub TEXT,
+      answers_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (pdf_id) REFERENCES pdfs(id) ON DELETE CASCADE,
+      FOREIGN KEY (quiz_id) REFERENCES quiz_sets(id) ON DELETE CASCADE,
+      UNIQUE (session_id, client_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_quiz_attempt_drafts_session ON quiz_attempt_drafts(quiz_id, session_id, updated_at DESC);
+
     CREATE TABLE IF NOT EXISTS quiz_recordings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       pdf_id TEXT NOT NULL,
@@ -683,6 +703,16 @@ function migrate(): void {
     db.exec(`ALTER TABLE quiz_attempts ADD COLUMN tutor_level_estimate REAL`);
     db.exec(`ALTER TABLE quiz_attempts ADD COLUMN tutor_merged_at TEXT`);
     logger.info('Added columns quiz_attempts.tutor_answered / tutor_level_estimate / tutor_merged_at');
+  }
+  // 一位學生一場只算一份作答（docs/quiz-robustness-fixes.md #2、#3）：老師「允許重新進入」時把該學生
+  // 的既有作答標成可重交（reopened_at），重交時覆寫同一列；auto_submitted＝測驗結束時由草稿自動提交。
+  if (!columnExists('quiz_attempts', 'reopened_at')) {
+    db.exec(`ALTER TABLE quiz_attempts ADD COLUMN reopened_at TEXT`);
+    logger.info('Added column quiz_attempts.reopened_at');
+  }
+  if (!columnExists('quiz_attempts', 'auto_submitted')) {
+    db.exec(`ALTER TABLE quiz_attempts ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0`);
+    logger.info('Added column quiz_attempts.auto_submitted');
   }
   if (!columnExists('quiz_sets', 'is_public')) {
     // 測驗預設不公開：唯讀學生只看得到 public 或「正在進行」的測驗，讓老師能預先備題。

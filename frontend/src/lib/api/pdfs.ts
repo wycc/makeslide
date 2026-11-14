@@ -2559,6 +2559,37 @@ export async function submitQuizAttempt(
   return (await resp.json()) as QuizAttempt;
 }
 
+/** 作答草稿存到伺服器（docs/quiz-robustness-fixes.md #16）：斷線、關分頁、被鎖卷時仍保有部份答案，
+ *  測驗結束時伺服器會把沒交卷學生的草稿自動提交。 */
+export async function saveQuizDraft(
+  id: string,
+  quizId: number,
+  payload: { client_id: string; session_id: string; code?: string | null; answers: Record<string, number[]> },
+): Promise<{ ok: boolean; updated_at: string }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/draft`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { ok: boolean; updated_at: string };
+}
+
+/** 取回自己在伺服器上的作答草稿；沒有回 null。 */
+export async function fetchQuizDraft(
+  id: string,
+  quizId: number,
+  clientId: string,
+  sessionId: string,
+): Promise<Record<string, number[]> | null> {
+  const params = new URLSearchParams({ client_id: clientId, session_id: sessionId });
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/draft?${params.toString()}`);
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw await parseErrorBody(resp);
+  const body = (await resp.json()) as { answers?: Record<string, number[]> };
+  return body.answers ?? null;
+}
+
 export async function fetchQuizAttempts(id: string, quizId: number): Promise<QuizAttemptsResponse> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/attempts`);
   if (!resp.ok) throw await parseErrorBody(resp);

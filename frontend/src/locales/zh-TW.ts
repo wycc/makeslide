@@ -2830,6 +2830,7 @@ export const zhTW = {
   'quiz.copyTo': '複製到…',
   'quiz.copyDone': '已複製測驗',
   'quiz.copyFailed': '複製失敗',
+  'quiz.alreadySubmitted': '本場測驗你已經交過卷（可能是在另一個分頁或裝置），不能再作答一次。如需重考請找老師允許重新進入。',
   'quiz.attemptSubmitFailed': '作答紀錄上傳失敗，請保持在此頁面，系統會在下一次交卷或公布答案時再試一次。{detail}',
   'quiz.finishQuizUnansweredTitle': '還有題目沒作答',
   'quiz.finishQuizUnansweredBody': '第 {list} 題尚未作答（共 {count} 題）。請確認後再交卷，交卷後將無法再次進入本測驗。',

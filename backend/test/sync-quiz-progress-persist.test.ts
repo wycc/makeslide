@@ -182,10 +182,11 @@ test('a progress report carrying user_code makes the master list show the code, 
       payload: { client_id: 'student-c', user_code: 'B1428036', quiz_id: 9, answered_count: 1, total_questions: 5, submitted: false },
     });
     assert.equal(withCode.statusCode, 200, withCode.body);
-    // The master's "allow re-entry" report is sent on the student's behalf and carries no code.
+    // The master's "allow re-entry" report is sent on the student's behalf (owner login) and carries no code.
     const withoutCode = await app.inject({
       method: 'POST',
       url: '/api/pdfs/sync-quizprog-code-01/sync/quiz/progress',
+      headers: OWNER_HEADERS,
       payload: { client_id: 'student-c', quiz_id: 9, answered_count: 1, total_questions: 5, submitted: false, reentry_allowed: true },
     });
     assert.equal(withoutCode.statusCode, 200);
@@ -220,6 +221,7 @@ test('reentry granted on the old client reaches a new client with the same code,
     const grant = await app.inject({
       method: 'POST',
       url: `/api/pdfs/${pdf}/sync/quiz/progress`,
+      headers: OWNER_HEADERS,
       payload: { client_id: 'student-old', quiz_id: 9, answered_count: 2, total_questions: 5, submitted: false, reentry_allowed: true },
     });
     assert.equal(grant.statusCode, 200);
