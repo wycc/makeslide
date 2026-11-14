@@ -38,10 +38,13 @@ async function startAnswering(ctx: Ctx, title: string, prefix: string, n: number
   await ctx.teacher.startQuiz(deckId, quizId);
   await ctx.student.loginAndOpenQuiz(studentAccount(ctx.tag), ctx.target.sessionSecret, deckId, `DF${ctx.tag.slice(-4)}`);
   await ctx.student.step('開啟測驗頁');
+  if (ctx.student.backCalibration) ctx.note(ctx.student.backCalibration);
+  if (ctx.student.navigationMethod) ctx.note(`WebDriver 的 url() 在這支手機上無效，改用「${ctx.student.navigationMethod}」打開網站`);
   if (ctx.student.apiKeyPromptShown) ctx.note('學生第一次登入時，測驗頁上先跳出「要現在設定 API key 嗎？」提示');
   await ctx.student.clickButton('我已閱讀並同意，開始測驗');
   await sleep(1500);
   await ctx.student.step('同意規則、開始作答');
+  ctx.note(`開始作答後${(await ctx.student.isFullscreen()) ? '已進入' : '沒有進入'}全螢幕`);
   return { deckId, quizId };
 }
 

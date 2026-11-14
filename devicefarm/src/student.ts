@@ -14,7 +14,14 @@ import { mintSessionCookie, SESSION_COOKIE, type Account } from './teacher';
 export type Browser = WebdriverIO.Browser;
 export type Mode = { kind: 'device'; platform: Platform; endpoint: string } | { kind: 'local' };
 
-export async function openBrowser(mode: Mode): Promise<Browser> {
+export async function openBrowser(mode: Mode, startUrl: string): Promise<Browser> {
+  const browser = await createBrowser(mode, startUrl);
+  // iOS Safari 工作階段的 script 逾時預設幾乎是 0（executeAsync 會「after 1 ms」逾時），明確設定。
+  await browser.setTimeout({ script: 30_000 }).catch(() => undefined);
+  return browser;
+}
+
+async function createBrowser(mode: Mode, startUrl: string): Promise<Browser> {
   if (mode.kind === 'local') {
     return remote({
       logLevel: 'warn',
@@ -36,7 +43,8 @@ export async function openBrowser(mode: Mode): Promise<Browser> {
     path: u.pathname + u.search,
     connectionRetryTimeout: 180_000,
     capabilities: mode.platform === 'ios'
-      ? { platformName: 'iOS', 'appium:automationName': 'XCUITest', browserName: 'Safari', 'appium:newCommandTimeout': 240 }
+      // Safari 不一定會照 url() 導覽（實機上停在 Safari 自己的「History」頁），所以一開始就指定起始網址。
+      ? { platformName: 'iOS', 'appium:automationName': 'XCUITest', browserName: 'Safari', 'appium:newCommandTimeout': 240, 'appium:safariInitialUrl': startUrl }
       : { platformName: 'Android', 'appium:automationName': 'UiAutomator2', browserName: 'Chrome', 'appium:newCommandTimeout': 240 },
   });
 }
@@ -71,16 +79,79 @@ export class Student {
   }
 
   /** 先開首頁，用 document.cookie 登入（iOS Safari 無法由 WebDriver 寫 httpOnly cookie），再換頁進測驗。 */
+  /**
+   * 導覽到目標網站並確認真的到了。iOS Safari 的 url() 有時沒有作用，停在 Safari 自己的頁面——
+   * 在那裡寫 cookie／localStorage 會得到「The operation is insecure」。讀 location.href 不會丟錯。
+   */
+  async gotoSite(url: string): Promise<void> {
+    const origin = new URL(url).origin;
+    const arrived = async (tries: number) => {
+      for (let i = 0; i < tries; i++) {
+        const href = await this.browser.execute(() => window.location.href).catch(() => '');
+        const ready = await this.browser.execute(() => document.readyState).catch(() => '');
+        if (href.startsWith(origin) && ready !== 'loading') return true;
+        await sleep(500);
+      }
+      return false;
+    };
+    const ios = this.mode.kind === 'device' && this.mode.platform === 'ios';
+    // Device Farm 的 Appium（xcuitest 9.x）在 iOS 27 上 url() 會送 Page.navigate，Safari 回「not found」，
+    // 頁面停在 about:blank。所以 iOS 依序試：url() → 頁面內改 location → 像真人一樣在網址列輸入。
+    const attempts: Array<[string, () => Promise<unknown>]> = [
+      ['url()', () => this.browser.url(url)],
+      ...(ios ? [
+        ['location.href', () => this.browser.execute((u: string) => { window.location.href = u; }, url)],
+        ['網址列輸入', () => this.typeUrlInSafari(url)],
+      ] as Array<[string, () => Promise<unknown>]> : []),
+    ];
+    const failures: string[] = [];
+    for (const [name, go] of attempts) {
+      try { await go(); } catch (err) { failures.push(`${name}: ${err instanceof Error ? err.message.slice(0, 120) : String(err)}`); }
+      if (await arrived(ios ? 16 : 30)) {
+        if (name !== 'url()') this.navigationMethod = name;
+        return;
+      }
+    }
+    const href = await this.browser.execute(() => window.location.href).catch(() => '?');
+    throw new Error(`瀏覽器沒有打開目標網站（目前在 ${href}；${failures.join('；') || '各方法都沒有導覽'}）`);
+  }
+
+  /** 實際用哪個方法打開網站（url() 以外的方法才記，寫進報告）。 */
+  navigationMethod: string | null = null;
+
+  /** iOS Safari：切到原生畫面，點網址列、輸入網址、送出。 */
+  private async typeUrlInSafari(url: string): Promise<void> {
+    await this.native(async () => {
+      const field = await this.browser.$('-ios predicate string:type == "XCUIElementTypeTextField"');
+      if (!(await field.isExisting())) {
+        const bar = await this.browser.$('-ios predicate string:(type == "XCUIElementTypeButton" OR type == "XCUIElementTypeOther") AND (name == "Address" OR name == "URL" OR label CONTAINS[c] "Address" OR label CONTAINS[c] "Search or enter website" OR value CONTAINS[c] "Search or enter website")');
+        await bar.click();
+      }
+      await field.waitForExist({ timeout: 8000 });
+      await field.click().catch(() => undefined);
+      await field.clearValue().catch(() => undefined);
+      await field.addValue(`${url}\n`);
+      await sleep(2500);
+    });
+  }
+
   async loginAndOpenQuiz(account: Account, secret: string, deckId: string, userCode: string): Promise<void> {
-    await this.browser.url(`${this.baseUrl}/#/`);
+    // 先開同站、不需登入也不會跳轉的 JSON 端點寫 cookie：未登入時首頁會自動導向 Google 登入，
+    // 在首頁上寫會和跳轉搶時間（Pixel Tablet 上 cookie 寫到了 Google 的頁面，學生始終沒登入）。
+    await this.gotoSite(`${this.baseUrl}/api/health`);
     await this.browser.execute((name: string, value: string, code: string) => {
       document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=86400; secure; samesite=lax`;
       window.localStorage.setItem('makeslide.ui_language', 'zh-TW');
       window.localStorage.setItem('makeslide.content_language', 'zh-TW');
       window.localStorage.setItem('makeslide.user_code', code);
     }, SESSION_COOKIE, mintSessionCookie(account, secret), userCode);
-    await this.browser.refresh();
-    await sleep(1500);
+    await this.gotoSite(`${this.baseUrl}/#/`);
+    await sleep(2500);
+    const href = await this.browser.execute(() => window.location.href).catch(() => '');
+    if (!href.startsWith(new URL(this.baseUrl).origin)) throw new Error(`登入 cookie 沒有生效，被導到 ${href.split('?')[0]}`);
+    if (this.mode.kind === 'device' && this.mode.platform === 'ios' && this.iosBackMethod === null) {
+      this.backCalibration = await this.calibrateIosBack();
+    }
     // 站內換頁（與學生點連結相同），上一頁才有地方可回。
     await this.browser.execute((hash: string) => { window.location.hash = hash; }, `#/play/${deckId}/quizzes`);
     // 新帳號第一次登入會跳「要現在設定 API key 嗎？」，蓋在測驗規則上（學生也一樣，見報告）。
@@ -98,6 +169,7 @@ export class Student {
   }
 
   apiKeyPromptShown = false;
+  backCalibration: string | null = null;
 
   async clickButton(text: string, timeout = 60_000): Promise<void> {
     const el = await this.browser.$(buttonXPath(text));
@@ -128,6 +200,11 @@ export class Student {
     }, option);
   }
 
+  /** 監考是否真的進入全螢幕（iPhone Safari 不支援元素全螢幕，iPad 與 Android 支援）。 */
+  async isFullscreen(): Promise<boolean> {
+    return this.browser.execute(() => Boolean(document.fullscreenElement ?? (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement));
+  }
+
   async hash(): Promise<string> {
     return this.browser.execute(() => window.location.hash);
   }
@@ -146,19 +223,63 @@ export class Student {
     try {
       return await fn(await this.browser.getWindowSize());
     } finally {
-      await this.browser.switchContext(typeof web === 'string' ? web : web.id);
+      // 換頁後原本的 webview context 可能換了 id，切不回去就改切到任一個 WEBVIEW。
+      try {
+        await this.browser.switchContext(typeof web === 'string' ? web : web.id);
+      } catch {
+        for (let i = 0; i < 10; i++) {
+          const contexts = (await this.browser.getContexts()) as Array<string | { id: string }>;
+          const webview = contexts.map((c) => (typeof c === 'string' ? c : c.id)).find((id) => id.startsWith('WEBVIEW'));
+          if (webview) { await this.browser.switchContext(webview); break; }
+          await sleep(1000);
+        }
+      }
     }
   }
 
-  /** 作業系統層的「上一頁」：Android 系統返回鍵／手勢，iOS Safari 從左邊緣往右滑。 */
+  /**
+   * iOS 上用哪種方式做「上一頁」：先校正左緣右滑是否真的會讓 Safari 回上一頁，
+   * 不會就改按 Safari 工具列的返回鍵（兩者都是學生實際會做的操作）。
+   */
+  iosBackMethod: 'swipe' | 'button' | null = null;
+
+  private async iosSwipeBack(): Promise<void> {
+    await this.native(({ width, height }) => this.browser.execute('mobile: dragFromToForDuration', {
+      duration: 0.3, fromX: 1, fromY: Math.round(height / 2), toX: Math.round(width * 0.8), toY: Math.round(height / 2),
+    }));
+  }
+
+  private async iosBackButton(): Promise<void> {
+    await this.native(async () => {
+      const button = await this.browser.$('-ios predicate string:type == "XCUIElementTypeButton" AND (name == "BackButton" OR name == "Back" OR label == "Back" OR label == "返回" OR label == "上一頁")');
+      await button.waitForExist({ timeout: 5000 });
+      await button.click();
+    });
+  }
+
+  /** 在非測驗頁推一筆歷史紀錄，試哪種返回方式真的會回上一頁。回傳說明（寫進報告）。 */
+  async calibrateIosBack(): Promise<string> {
+    const probe = async (back: () => Promise<void>) => {
+      await this.browser.execute(() => { window.history.pushState({ dfProbe: 1 }, '', '#/?dfprobe=1'); });
+      await sleep(500);
+      try { await back(); } catch { return false; }
+      await sleep(1500);
+      return !(await this.browser.execute(() => window.location.hash.includes('dfprobe')));
+    };
+    if (await probe(() => this.iosSwipeBack())) { this.iosBackMethod = 'swipe'; return 'iOS 左緣右滑會觸發上一頁，用滑動測試'; }
+    if (await probe(() => this.iosBackButton())) { this.iosBackMethod = 'button'; return 'iOS 左緣右滑在這台裝置上沒有觸發上一頁，改按 Safari 返回鍵測試'; }
+    throw new Error('iOS 上無法觸發上一頁（左緣右滑與 Safari 返回鍵都沒有作用），上一頁相關檢查無法進行');
+  }
+
+  /** 作業系統層的「上一頁」：Android 系統返回鍵；iOS 依校正結果用左緣右滑或 Safari 返回鍵。 */
   async backGesture(): Promise<void> {
     if (this.mode.kind === 'local') { await this.browser.back(); return; }
     if (this.mode.platform === 'android') {
       await this.native(() => this.browser.execute('mobile: pressKey', { keycode: 4 }));
+    } else if (this.iosBackMethod === 'button') {
+      await this.iosBackButton();
     } else {
-      await this.native(({ width, height }) => this.browser.execute('mobile: dragFromToForDuration', {
-        duration: 0.3, fromX: 1, fromY: Math.round(height / 2), toX: Math.round(width * 0.8), toY: Math.round(height / 2),
-      }));
+      await this.iosSwipeBack();
     }
     await sleep(1500);
   }
