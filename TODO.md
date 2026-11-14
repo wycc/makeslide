@@ -3335,6 +3335,14 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [ ] **實機發現：iPhone 與 iPad 都沒有進入全螢幕**：iPhone Safari 本來就不支援元素全螢幕；iPad 應支援，可能是只呼叫了標準 `requestFullscreen` 而沒用 `webkitRequestFullscreen`，待查。iOS 上因此沒有「離開全螢幕」的監考訊號。
 - [ ] **新發現**：新帳號第一次登入時，測驗頁上先跳出「要現在設定 API key 嗎？」提示，蓋住測驗規則與「開始測驗」按鈕——第一次登入就來考試的學生也會遇到（測試腳本目前先按「暫時不設定」）。未修。
 
+## 老師開始測驗後離開頁面（使用者詢問，2026-11-15）★ 使用者回報 bug，不計入計數
+
+使用者詢問「老師打開測驗後離開頁面會有問題嗎？」，並要求修正及以瀏覽器測試：打開測驗、數位學生進入後老師離開畫面，超過十分鐘後讓學生離開再進入或重新整理。
+
+- [x] **修正**（`fix/quiz-teacher-away-visibility`）：老師離開不會結束測驗，但測驗清單判斷「正在進行」要求老師主控權未過期（10 分鐘）。老師關分頁／切別份簡報／休眠超過 10 分鐘，非公開測驗就從學生清單消失，學生切回分頁、重整、重開或晚到時畫面變成「尚未儲存測驗」，題目不見也無法交卷。改為測驗進行中一律視為進行中（`getLiveActiveQuizId`），與學生重新加入的判斷一致。主控權租約可用 `SYNC_MASTER_TTL_MS` 縮短（只給測試）。docs/quiz-robustness-fixes.md #19。
+- 驗證：後端 `quizzes.test.ts` GET /quizzes 相關 10/10（新增老師離開過租約的測試）；新 e2e `quiz-teacher-away.spec.ts`（老師用瀏覽器開始測驗後關分頁；5 位學生：留在原頁、切走 3 秒、重整、關分頁重開、晚到）——修正前切走回來的學生題目消失（重現），修正後 30 秒租約版 1.5 分鐘通過、**真實 10 分鐘租約版（離開 645 秒）11 分鐘通過**；重整／重開的學生依嚴格規則鎖卷，老師回來按「允許重進」後接續原答案，5 人各 1 筆正確作答，0 個 JS 例外。
+- [ ] **待決定**：老師一直沒回來時測驗不會自動結束、草稿也不會自動提交（只有學生端有設時間限制時會自己交卷）。是否要設自動結束時限由使用者決定。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3916,3 +3924,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-14 | （使用者要求）同步測驗可靠性與防弊逐一修正（文件 docs/quiz-robustness-fixes.md）：重進許可限老師、一人一份作答、作答草稿存伺服器並於結束時自動提交、交卷佇列與離線提示、錄影上傳重試、作答鎖（上一頁手勢留在測驗頁且答案不失）、關掉下拉重整、鎖卷訊息分原因、全螢幕寬限內離開照計、分享連結學生播放頁輪詢、私人簡報分享連結學生可作答（新發現）、合併重複暫存；壓力模擬抓到的鎖卷畫面被覆蓋也已修。後端新測試 5/5＋相關 11 檔、前端相關測試與 tsc、e2e 4/4、45 人壓力模擬 0 個發現。各分支以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/quiz-server-authority、fix/quiz-offline-submit、feat/quiz-navigation-lock、fix/quiz-grace-and-play-polling、fix/quiz-share-token-requests、refactor/quiz-answer-storage、fix/quiz-lock-not-overridden → master／worktree/demo16 |
 | 2026-11-14 | （使用者要求）設定 AWS Device Farm 實機測試：新增 `devicefarm/`（client-side Appium 經遠端操作工作階段控制 Android Chrome／iOS Safari，老師端在本機打 demo16 API；情境 nav-lock／pull-refresh／teacher-end，真實返回鍵、iOS 邊緣滑動、下拉手勢；專用測試帳號、簡報必刪、cleanup 停工作階段；最小權限 IAM policy 與 README）。本機行動版模擬對 demo16 17/17 通過、無遺留簡報。實機待使用者設定 AWS 憑證後執行。新發現：學生第一次登入時 API key 提示蓋住測驗頁（未修） | feat/devicefarm-real-device-tests → master |
 | 2026-11-15 | （使用者要求）AWS Device Farm 實機測試實跑與修正：iOS 27 Safari 導覽（Appium `Page.navigate` 不支援）、iOS 上一頁校正（左緣右滑無效改按 Safari 返回鍵，避免假通過）、登入 cookie 改在 `/api/health` 寫（避免與 Google 登入跳轉搶時間）、新增平板、記錄全螢幕、中斷時停掉排隊中的工作階段。實機 Pixel 10、iPhone 18 Pro Max、iPad 2022、Pixel Tablet 全部情境通過；共 108.98 裝置分鐘。發現：Android 返回鍵會先退出全螢幕觸發離開倒數；iPhone／iPad 沒有進入全螢幕（未修） | fix/devicefarm-ios-safari-navigation → master |
+| 2026-11-15 | （使用者回報 bug）老師開始測驗後離開超過 10 分鐘，非公開測驗從學生清單消失（切回、重整、重開、晚到的學生題目不見）：測驗進行中不看主控權租約；新增後端測試與瀏覽器 e2e `quiz-teacher-away.spec.ts`（真實 10 分鐘版通過） | fix/quiz-teacher-away-visibility → master |
