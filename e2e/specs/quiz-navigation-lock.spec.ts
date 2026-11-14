@@ -229,4 +229,56 @@ test.describe('作答鎖', () => {
       await ctx.close();
     }
   });
+
+  // docs/quiz-robustness-fixes.md #18：私人簡報經分享連結進來的學生，測驗頁的請求沒帶分享 token，讀不到題目。
+  test('私人簡報經分享連結進來的學生可以作答並交卷', async ({ browser, api, stack, evidence }) => {
+    const teacher = { headers: authHeaderFor('teacher') };
+    const req = api.request;
+    const deckId = await api.createBlankDeck('私人簡報分享測驗');
+    const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      title: '私人分享',
+      questions: [{ id: 'q1', type: 'single', question: 'x?', options: [{ text: 'P-A' }, { text: 'P-B' }], answer_indices: [0] }],
+      record_camera: false,
+      is_public: false,
+    });
+    const share = await api.post<{ share_url: string }>(`/api/pdfs/${deckId}/share`, { access: 'read_only' });
+    const shareUrl = share.share_url.replace(/^.*?\/#/, '/#');
+    let seq = 1;
+    await api.post(`/api/pdfs/${deckId}/sync/join`, { client_id: TEACHER_CLIENT });
+    const pushState = (extra: Record<string, unknown>) =>
+      req.post(`/api/pdfs/${deckId}/sync/state`, {
+        ...teacher,
+        data: { client_id: TEACHER_CLIENT, page_number: 1, is_playing: false, current_time: 0, seq: seq++, ...extra },
+      });
+    expect((await pushState({})).ok()).toBe(true);
+
+    const ctx = await (browser as Browser).newContext({ baseURL: stack.baseUrl, viewport: { width: 1280, height: 800 } });
+    try {
+      await loginAs(ctx, 'student', stack.baseUrl);
+      await ctx.addInitScript(() => {
+        window.localStorage.setItem('makeslide.ui_language', 'zh-TW');
+        window.localStorage.setItem('makeslide.user_code', 'S321');
+      });
+      const page = await ctx.newPage();
+      await page.goto(shareUrl);
+      await sleep(3000);
+      expect((await pushState({ quiz_mode: true, active_quiz_id: quiz.id, quiz_show_answers: false, quiz_session_reset: true })).ok()).toBe(true);
+      await expect(page).toHaveURL(new RegExp(`/play/${deckId}/quizzes`), { timeout: 20_000 });
+      const agree = page.getByRole('button', { name: '我已閱讀並同意，開始測驗' });
+      await expect(agree).toBeEnabled({ timeout: 30_000 });
+      await agree.click();
+      await page.getByRole('radio', { name: 'P-A', exact: true }).check();
+      await page.getByRole('button', { name: '完成作答並離開' }).click();
+      await page.getByRole('button', { name: /^(確定離開|確認，仍要交卷)$/ }).click();
+      await expect(page.getByText('你已完成作答')).toBeVisible({ timeout: 30_000 });
+      const history = await api.get<{ sessions: Array<{ attempts: Array<{ code: string | null; answers: Record<string, number[]> }> }> }>(
+        `/api/pdfs/${deckId}/quizzes/${quiz.id}/attempts`,
+      );
+      const attempts = history.sessions.flatMap((s) => s.attempts);
+      evidence.note('作答紀錄', attempts);
+      expect(attempts.map((a) => [a.code, a.answers])).toEqual([['S321', { q1: [0] }]]);
+    } finally {
+      await ctx.close();
+    }
+  });
 });
