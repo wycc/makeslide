@@ -179,4 +179,54 @@ test.describe('作答鎖', () => {
       await ctx.close();
     }
   });
+
+  // docs/quiz-robustness-fixes.md #13：分享連結進來的學生，播放頁原本從不輪詢同步狀態，測驗開始時不會被導向測驗頁。
+  test('分享連結進來的學生：老師開始測驗後自動進到測驗頁', async ({ browser, api, stack, evidence }) => {
+    const teacher = { headers: authHeaderFor('teacher') };
+    const req = api.request;
+    const deckId = await api.createBlankDeck('分享連結自動進測驗');
+    for (let k = 0; k < 2; k++) await api.post(`/api/pdfs/${deckId}/pages`, { after_page_number: k + 1 });
+    // 公開簡報（與課堂壓力模擬相同）。私人簡報經分享連結進來的學生，測驗頁讀不到題目是另一個問題（#18）。
+    expect((await req.patch(`/api/pdfs/${deckId}/visibility`, { ...teacher, data: { visibility: 'public' } })).ok()).toBe(true);
+    const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      title: '自動導向',
+      questions: [{ id: 'q1', type: 'single', question: 'x?', options: [{ text: 'R-A' }, { text: 'R-B' }], answer_indices: [0] }],
+      record_camera: false,
+      is_public: false,
+    });
+    const share = await api.post<{ share_url: string }>(`/api/pdfs/${deckId}/share`, { access: 'read_only' });
+    const shareUrl = share.share_url.replace(/^.*?\/#/, '/#');
+    let seq = 1;
+    await api.post(`/api/pdfs/${deckId}/sync/join`, { client_id: TEACHER_CLIENT });
+    const pushState = (extra: Record<string, unknown>) =>
+      req.post(`/api/pdfs/${deckId}/sync/state`, {
+        ...teacher,
+        data: { client_id: TEACHER_CLIENT, page_number: 1, is_playing: false, current_time: 0, seq: seq++, ...extra },
+      });
+    expect((await pushState({})).ok()).toBe(true);
+
+    const ctx = await (browser as Browser).newContext({ baseURL: stack.baseUrl, viewport: { width: 1280, height: 800 } });
+    try {
+      await loginAs(ctx, 'student', stack.baseUrl);
+      await ctx.addInitScript(() => {
+        window.localStorage.setItem('makeslide.ui_language', 'zh-TW');
+        window.localStorage.setItem('makeslide.user_code', 'S789');
+      });
+      const page = await ctx.newPage();
+      let polls = 0;
+      page.on('request', (r) => { if (r.method() === 'GET' && r.url().includes('/sync/state')) polls += 1; });
+      evidence.step('學生開啟分享連結（播放頁）');
+      await page.goto(shareUrl);
+      await sleep(4000);
+      evidence.note('播放頁 4 秒內的同步輪詢次數', polls);
+      expect(polls, '播放頁要輪詢同步狀態').toBeGreaterThan(3);
+
+      evidence.step('老師開始測驗');
+      expect((await pushState({ quiz_mode: true, active_quiz_id: quiz.id, quiz_show_answers: false, quiz_session_reset: true })).ok()).toBe(true);
+      await expect(page).toHaveURL(new RegExp(`/play/${deckId}/quizzes`), { timeout: 20_000 });
+      await expect(page.getByRole('button', { name: '我已閱讀並同意，開始測驗' })).toBeVisible({ timeout: 30_000 });
+    } finally {
+      await ctx.close();
+    }
+  });
 });

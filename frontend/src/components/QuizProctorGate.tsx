@@ -237,12 +237,16 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
 
   // 本次作答是否用了全螢幕（瀏覽器支援才會進入）；相機等預期中斷結束後據此決定要不要回到全螢幕。
   const fullscreenWantedRef = useRef(false);
+  // 最近一次進入全螢幕是否成功；行動瀏覽器常拒絕，那時「沒有全螢幕」不代表學生離開了。
+  const fullscreenOkRef = useRef(false);
   const enterFullscreen = useCallback(() => {
     graceUntilRef.current = Date.now() + GRACE_MS;
     const el = containerRef.current;
     if (el && el.requestFullscreen) {
       fullscreenWantedRef.current = true;
-      el.requestFullscreen().catch(() => { /* 行動瀏覽器可能拒絕：退回僅可見性監控 */ });
+      el.requestFullscreen()
+        .then(() => { fullscreenOkRef.current = true; })
+        .catch(() => { fullscreenOkRef.current = false; /* 行動瀏覽器可能拒絕：退回僅可見性監控 */ });
     }
   }, []);
 
@@ -283,24 +287,44 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   // 學生離開作答（切換視窗/分頁、失焦或離開全螢幕）：先不計違規，開始計時。桌機分頁被背景時
   // setTimeout 仍會（受限地）觸發，故一直沒回來也能在寬限後計入；手機被完全凍結時計時器不會跑，
   // 改由 handleReturn 於返回時用時間差補判。同一動作連帶觸發的多個事件由 awaySinceRef 併為一次。
-  const handleLeave = useCallback(() => {
+  // 寬限期內收到離開事件時排定的重新檢查（見 handleLeave）。
+  const graceRecheckRef = useRef<number | null>(null);
+  const handleLeaveRef = useRef<(leftAt?: number) => void>(() => {});
+  const handleLeave = useCallback((leftAt?: number) => {
     if (phaseRef.current !== 'testing') return;
     const now = Date.now();
-    if (now < graceUntilRef.current) return; // 全螢幕轉場等短暫寬限，不算離開
-    if (isProctorExempt(now)) return; // 作答頁自己發起的中斷（開相機的權限提示），學生沒有離開
+    if (leftAt === undefined && now < graceUntilRef.current) {
+      // 全螢幕轉場的短暫寬限：轉場本身會觸發 blur／fullscreenchange，不能算離開。但原本這裡直接
+      // return，寬限內真的離開（例如按「返回全螢幕」後 0.9 秒內切走）之後離開多久都不會被記錄
+      //（docs/quiz-robustness-fixes.md #4）。改為寬限結束時再看一次：仍在外面，就從這一刻起算離開。
+      if (graceRecheckRef.current === null) {
+        const firstAt = now;
+        graceRecheckRef.current = window.setTimeout(() => {
+          graceRecheckRef.current = null;
+          if (phaseRef.current !== 'testing') return;
+          const stillAway = document.hidden
+            || !document.hasFocus()
+            || (fullscreenWantedRef.current && fullscreenOkRef.current && !document.fullscreenElement);
+          if (stillAway) handleLeaveRef.current(firstAt);
+        }, graceUntilRef.current - now + 50);
+      }
+      return;
+    }
+    const at = leftAt ?? now;
+    if (isProctorExempt(at)) return; // 作答頁自己發起的中斷（開相機的權限提示），學生沒有離開
     if (awaySinceRef.current !== null) return; // 已在離開狀態，忽略後續事件
-    awaySinceRef.current = now;
+    awaySinceRef.current = at;
     episodeCountedRef.current = false;
-    publishLeaves([...leavesRef.current, { left_at: new Date(now).toISOString(), away_ms: null }]);
+    publishLeaves([...leavesRef.current, { left_at: new Date(at).toISOString(), away_ms: null }]);
     // 非防弊模式：只警告、不倒數也不計違規，按返回即可繼續作答。
     if (!strict) { setShowWarning(true); return; }
     if (graceTimerRef.current) clearTimeout(graceTimerRef.current);
     graceTimerRef.current = window.setTimeout(() => {
       graceTimerRef.current = null;
       if (awaySinceRef.current !== null) countViolationNow();
-    }, RETURN_GRACE_MS);
+    }, Math.max(0, RETURN_GRACE_MS - (now - at)));
     // 倒數畫面：每 250ms 依離開時間重算剩餘秒數（用時間差而非遞減，分頁被節流也不會跑偏）。
-    setAwaySeconds(remainingGraceSeconds(now, now));
+    setAwaySeconds(remainingGraceSeconds(at, now));
     if (awayTickRef.current) clearInterval(awayTickRef.current);
     awayTickRef.current = window.setInterval(() => {
       const since = awaySinceRef.current;
@@ -308,6 +332,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       setAwaySeconds(remainingGraceSeconds(since, Date.now()));
     }, 250);
   }, [countViolationNow, publishLeaves, strict]);
+  handleLeaveRef.current = handleLeave;
 
   // 學生返回作答：若離開未達寬限（10 秒內回來）就不計違規；達到寬限才計入。
   const handleReturn = useCallback(() => {
@@ -340,6 +365,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       document.removeEventListener('fullscreenchange', onFsChange);
       if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
       if (awayTickRef.current) { clearInterval(awayTickRef.current); awayTickRef.current = null; }
+      if (graceRecheckRef.current) { clearTimeout(graceRecheckRef.current); graceRecheckRef.current = null; }
       awaySinceRef.current = null;
       episodeCountedRef.current = false;
     };

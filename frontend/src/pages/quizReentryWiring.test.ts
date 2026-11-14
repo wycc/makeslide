@@ -43,3 +43,9 @@ test('the play page remembers follower fullscreen and the share token for this t
   assert.match(PLAY, /markFollowerFullscreen\(pdfId\);\s*navigate\(`\/play\/\$\{encodeURIComponent\(pdfId\)\}\/quizzes`, \{ replace: true \}\);/, 'set right before sending the student into the quiz');
   assert.equal((PLAY.match(/clearFollowerFullscreen\(pdfId\)/g) ?? []).length, 2, 'cleared on both explicit exits from fullscreen');
 });
+
+// docs/quiz-robustness-fixes.md #13：join 設好 client id 後，播放頁的同步輪詢 effect 必須重跑。
+test('the play page polling effect re-runs once the sync client id is set by join', () => {
+  assert.match(PLAY, /syncClientIdRef\.current = next;\s*setSyncJoinedClientId\(next\);/);
+  assert.match(PLAY, /currentShareToken, isSyncMasterEligible, syncJoinedClientId\]\);/);
+});

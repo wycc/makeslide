@@ -285,6 +285,10 @@ export default function PlayPage() {
   const [remoteCursor, setRemoteCursor] = useState<{ x: number; y: number } | null>(null);
   const [syncDrawingState, setSyncDrawingState] = useState<{ pageNumber: number; strokes: DrawingStroke[] } | null>(null);
   const syncClientIdRef = useRef<string>('');
+  // syncClientIdRef 的 state 版本：ref 改了不會讓 effect 重跑。分享連結進來的學生，同步啟用時 detail
+  // 還沒載入、輪詢 effect 看到空的 client id 就 return；之後 join 設好 ref，但輪詢的相依都沒變，
+  // 整個播放頁從此不輪詢——看不到換頁、測驗開始也不會被導向測驗頁（docs/quiz-robustness-fixes.md #13）。
+  const [syncJoinedClientId, setSyncJoinedClientId] = useState('');
   const applyingRemoteSyncRef = useRef(false);
   const [imageOnlyFullscreen, setImageOnlyFullscreen] = useState(false);
   // 全螢幕版面：'image' = 純圖片（字幕單行疊在下方）；'split' = 左圖右整頁字幕；'edit' = 左圖右逐字稿編輯；'animation' = 左圖右動畫效果編輯。
@@ -1551,6 +1555,7 @@ export default function PlayPage() {
     const next = existing || `sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     window.sessionStorage.setItem(storageKey, next);
     syncClientIdRef.current = next;
+    setSyncJoinedClientId(next);
     let cancelled = false;
     void (async () => {
       try {
@@ -1627,6 +1632,7 @@ export default function PlayPage() {
       setSyncRole('follower');
       const clientId = syncClientIdRef.current;
       syncClientIdRef.current = '';
+      setSyncJoinedClientId('');
       if (clientId) {
         void leavePlaybackSync(pdfId, clientId).catch(() => undefined);
       }
@@ -1806,6 +1812,7 @@ export default function PlayPage() {
             setSyncEnabled(false);
             setSyncRole('follower');
             syncClientIdRef.current = '';
+            setSyncJoinedClientId('');
             setSyncError(null);
             return;
           }
@@ -1936,7 +1943,7 @@ export default function PlayPage() {
       });
       window.clearInterval(timer);
     };
-  }, [syncEnabled, pdfId, imageOnlyFullscreen, navigate, syncRole, currentIdx, currentShareToken, isSyncMasterEligible]);
+  }, [syncEnabled, pdfId, imageOnlyFullscreen, navigate, syncRole, currentIdx, currentShareToken, isSyncMasterEligible, syncJoinedClientId]);
 
   const handleSubmitFollowerQuestion = useCallback(async () => {
     if (!pdfId || !syncClientIdRef.current) return;
