@@ -98,3 +98,10 @@ test('a leave during the fullscreen grace window is re-checked when the window e
   assert.match(leave, /Math\.max\(0, RETURN_GRACE_MS - \(now - at\)\)/, 'the 10-second return grace is measured from the original leave');
   assert.match(leave, /fullscreenWantedRef\.current && fullscreenOkRef\.current && !document\.fullscreenElement/, 'a rejected fullscreen request (mobile) is not treated as leaving');
 });
+
+// 壓力模擬（2026-11-14）：違規鎖卷→自動交卷→伺服器回報已交卷→finished，原本把鎖卷畫面蓋成「已完成」。
+test('a violation lockout is never turned into the completed screen by a later finished flag', () => {
+  assert.match(SRC, /if \(finished && phaseRef\.current !== 'completed' && phaseRef\.current !== 'locked'\) \{/);
+  assert.match(SRC, /if \(isQuizLockedOut\(sessionKey\)\) \{\s*setLockReason\('violation'\);\s*setPhase\('locked'\);\s*\} else if \(isQuizFinished\(sessionKey\)\) \{/, 'on mount the lockout wins over finished');
+});
+
