@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { MarkdownMath } from '../components/MarkdownMath';
 import { hasMarkdownOrMath } from '../lib/quizMarkdown';
 import { QuizProctorGate } from '../components/QuizProctorGate';
+import type { QuizProctorPhase } from '../components/QuizProctorGate';
+import { setQuizNavigationLock } from '../lib/quizNavigationLock';
 import { clearQuizProctorState, isQuizFinished, isQuizSessionEnded, markQuizFinished } from '../lib/quizProctor';
 import { clearStoredQuizAnswers, quizAnswersKey, readStoredQuizAnswers, writeStoredQuizAnswers } from '../lib/quizAnswersStorage';
 import { useQuizRecorder } from '../hooks/useQuizRecorder';
@@ -103,6 +105,7 @@ function formatLeaveClock(iso: string): string {
 export default function QuizBuilderPage() {
   const { id: pdfId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const { t, language } = useI18n();
   const relativeTimeLabels = buildRelativeTimeLabels(t);
   const formatMessage = useCallback(
@@ -328,6 +331,48 @@ export default function QuizBuilderPage() {
   }, [pdfId, syncActiveQuizId, savedQuizzes]);
 
   const isFollowerTesting = syncRole === 'follower' && activeQuiz != null;
+
+  // 作答鎖（docs/quiz-robustness-fixes.md #9）：學生進入作答（監考階段 testing）後，「上一頁」手勢或任何
+  // 導覽都不能把測驗頁換掉。三層：(1) App 的路由固定渲染這一頁並把網址改回來，測驗頁不卸載，監考、
+  // 錄影、作答都不中斷；(2) 放一筆守門歷史紀錄，按上一頁時補回去，盡量讓返回根本不發生；(3) 支援
+  // Navigation API 的瀏覽器直接取消返回。交卷、鎖卷、公布答案、老師結束測驗時自動解除，老師端不套用。
+  // 以場次鍵記下監考階段：換一場測驗時上一場殘留的 testing 不會讓鎖短暫誤啟動。
+  const gateSessionKey = activeQuiz ? `${activeQuiz.id}:${syncQuizSessionId ?? ''}` : '';
+  const [gatePhase, setGatePhase] = useState<{ key: string; phase: QuizProctorPhase } | null>(null);
+  const handleGatePhaseChange = useCallback((phase: QuizProctorPhase) => {
+    setGatePhase({ key: gateSessionKey, phase });
+  }, [gateSessionKey]);
+  const navLockActive = isFollowerTesting && !syncQuizShowAnswers
+    && gatePhase?.key === gateSessionKey && gatePhase.phase === 'testing';
+  const lockedPathRef = useRef('');
+  lockedPathRef.current = `${location.pathname}${location.search}`;
+  useEffect(() => {
+    if (!navLockActive) return;
+    setQuizNavigationLock({ path: lockedPathRef.current });
+    const pushGuard = () => {
+      try {
+        // 沿用目前的 history.state（含 react-router 的 idx），路由不會把它當成一次換頁。
+        window.history.pushState(window.history.state, '', window.location.href);
+      } catch {
+        /* 某些內嵌瀏覽器不允許：仍有路由層的保護 */
+      }
+    };
+    pushGuard();
+    const onPopState = () => pushGuard();
+    window.addEventListener('popstate', onPopState);
+    type NavigateEventLike = Event & { navigationType?: string; cancelable: boolean };
+    const navigation = (window as Window & { navigation?: EventTarget }).navigation;
+    const onNavigate = (event: Event) => {
+      const e = event as NavigateEventLike;
+      if (e.navigationType === 'traverse' && e.cancelable) e.preventDefault();
+    };
+    navigation?.addEventListener('navigate', onNavigate);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      navigation?.removeEventListener('navigate', onNavigate);
+      setQuizNavigationLock(null);
+    };
+  }, [navLockActive]);
 
   // 作答內容暫存到 localStorage（鍵 quizId:quizSessionId），分頁被回收或重開連結後還原，不必整份重做。
   // 先還原再開始寫入，避免剛載入時的空白作答把暫存蓋掉。
@@ -1936,6 +1981,7 @@ export default function QuizBuilderPage() {
               onBeforeStart={activeQuiz.record_camera === false ? undefined : quizRecorder.start}
               onEnd={activeQuiz.record_camera === false ? undefined : quizRecorder.stopAndUpload}
               endedExtra={renderAnswerReceiptStatus()}
+              onPhaseChange={handleGatePhaseChange}
               statusBanner={networkDown || attemptUploadState === 'pending' ? (
                 <div role="status" className="sticky top-0 z-40 mb-2 space-y-1 rounded-md border border-amber-400/60 bg-amber-600/90 px-3 py-2 text-sm font-medium text-amber-50 shadow">
                   {networkDown ? <p>{t('quiz.offlineBanner')}</p> : null}

@@ -48,7 +48,7 @@ test('with strict off, leaving only warns — no countdown, no violation, no loc
   const leave = /const handleLeave = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
   assert.match(leave, /if \(!strict\) \{ setShowWarning\(true\); return; \}/, 'lenient mode shows the warning and stops before the grace timer');
   assert.ok(leave.indexOf('if (!strict)') < leave.indexOf('RETURN_GRACE_MS'), 'the lock timer is never armed in lenient mode');
-  assert.match(SRC, /isQuizLockedOut\(sessionKey\) \|\| \(strict && isQuizStarted\(sessionKey\)\)/, 'a reload only locks in strict mode');
+  assert.match(SRC, /\} else if \(strict && isQuizStarted\(sessionKey\)\) \{\s*setLockReason\('reentry'\);/, 'a reload only locks in strict mode');
   assert.match(SRC, /fetchMd\(strict \? 'quiz-rules' : 'quiz-rules-lenient'\)/, 'lenient mode loads rules that do not threaten auto-submit');
   const lenientRules = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '../../public/quiz-rules-lenient.md'), 'utf8');
   assert.doesNotMatch(lenientRules, /自動交卷並/, 'the lenient rules do not claim a lockout');

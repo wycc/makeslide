@@ -24,7 +24,10 @@ import { EXEMPTION_TAIL_MS, isProctorExempt, onProctorExemptionEnd } from '../li
  *  避免把「切換全螢幕」這個轉場本身誤判成離開測驗。 */
 const GRACE_MS = 900;
 
-type Phase = 'rules' | 'testing' | 'locked' | 'completed';
+export type QuizProctorPhase = 'rules' | 'testing' | 'locked' | 'completed';
+type Phase = QuizProctorPhase;
+/** 鎖卷原因：violation＝離開太多次而自動交卷；reentry＝嚴格模式下重新整理／重新開啟測驗頁（沒有交卷）。 */
+type LockReason = 'violation' | 'reentry';
 
 function renderInline(inline: MdInline[]): ReactNode {
   return inline.map((seg, i) =>
@@ -92,6 +95,8 @@ export interface QuizProctorGateProps {
   endedExtra?: ReactNode;
   /** 固定顯示在監考區塊最上方的狀態列（例如離線、交卷等待上傳）；放在這裡全螢幕作答時才看得到。 */
   statusBanner?: ReactNode;
+  /** 監考階段改變時回呼（規則、作答中、已完成、已鎖定）：測驗頁據此決定要不要鎖住導覽。 */
+  onPhaseChange?: (phase: QuizProctorPhase) => void;
 }
 
 /**
@@ -103,10 +108,14 @@ export interface QuizProctorGateProps {
  * 全螢幕採 best-effort：在不支援 Element.requestFullscreen 的行動瀏覽器上，仍以
  * visibilitychange/blur 監控切換 App 的行為。
  */
-export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, statusBanner, takerCode, onSaveTakerCode }: QuizProctorGateProps) {
+export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, statusBanner, onPhaseChange, takerCode, onSaveTakerCode }: QuizProctorGateProps) {
   const { t, language } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>('rules');
+  const [lockReason, setLockReason] = useState<LockReason>('violation');
+  const onPhaseChangeRef = useRef(onPhaseChange);
+  onPhaseChangeRef.current = onPhaseChange;
+  useEffect(() => { onPhaseChangeRef.current?.(phase); }, [phase]);
   const [rulesBlocks, setRulesBlocks] = useState<MdBlock[] | null>(null);
   const [rulesFailed, setRulesFailed] = useState(false);
   const [showWarning, setShowWarning] = useState(false);
@@ -159,13 +168,18 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       return;
     }
     // 非防弊模式不因「重整後重新進入」而鎖定；只有先前真的被鎖卷（例如老師中途改了設定）才擋。
-    setPhase(
-      isQuizFinished(sessionKey)
-        ? 'completed'
-        : isQuizLockedOut(sessionKey) || (strict && isQuizStarted(sessionKey))
-          ? 'locked'
-          : 'rules',
-    );
+    // 兩種鎖卷分開顯示（#11）：違規鎖卷是真的自動交卷了；重新進入而鎖定則沒有交卷，答案仍保留。
+    if (isQuizFinished(sessionKey)) {
+      setPhase('completed');
+    } else if (isQuizLockedOut(sessionKey)) {
+      setLockReason('violation');
+      setPhase('locked');
+    } else if (strict && isQuizStarted(sessionKey)) {
+      setLockReason('reentry');
+      setPhase('locked');
+    } else {
+      setPhase('rules');
+    }
   }, [sessionKey, allowReentry, strict]);
 
   // 同一位學生開了兩個分頁（docs/quiz-robustness-fixes.md #2）：另一個分頁交卷或被鎖卷時，localStorage
@@ -180,6 +194,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
         setPhase('completed');
       } else if (isQuizLockedOut(sessionKey)) {
         setShowWarning(false);
+        setLockReason('violation');
         setPhase('locked');
       } else {
         return;
@@ -249,6 +264,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (action === 'lock') {
       markQuizLockedOut(sessionKey);
       setShowWarning(false);
+      setLockReason('violation');
       setPhase('locked');
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       onForceSubmit();
@@ -368,6 +384,29 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     };
   }, [phase, handleLeave, enterFullscreen]);
 
+  // 作答期間的誤觸保護（docs/quiz-robustness-fixes.md #10）：
+  // - 關掉手機的「下拉重新整理」：重新載入在嚴格模式下會鎖卷，而這個手勢太容易在捲動到頂端時誤觸。
+  // - 重新整理／關閉分頁前讓瀏覽器跳出確認（桌機有效；手機瀏覽器多半不顯示，但不影響其他保護）。
+  useEffect(() => {
+    if (phase !== 'testing') return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtml = html.style.overscrollBehaviorY;
+    const prevBody = body.style.overscrollBehaviorY;
+    html.style.overscrollBehaviorY = 'contain';
+    body.style.overscrollBehaviorY = 'contain';
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      html.style.overscrollBehaviorY = prevHtml;
+      body.style.overscrollBehaviorY = prevBody;
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [phase]);
+
   // 作答期間保持螢幕常亮（Screen Wake Lock），避免螢幕逾時自動休眠→鎖屏，導致頁面被判 hidden
   // 而誤觸違規。這只降低「意外」離開，擋不了使用者主動切 App（純網頁無法阻止背景）。系統會在
   // 頁面隱藏時自動釋放鎖，故返回可見時重新取得；不支援的瀏覽器（如 iOS 舊版）靜默略過。
@@ -445,7 +484,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
         <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-8 text-center">
           <div className="text-4xl">🔒</div>
           <h2 className="text-lg font-bold text-rose-100">{t('quiz.proctor.lockedTitle')}</h2>
-          <p className="max-w-md text-sm text-rose-100/80">{t('quiz.proctor.lockedBody')}</p>
+          <p className="max-w-md text-sm text-rose-100/80">{t(lockReason === 'reentry' ? 'quiz.proctor.lockedReentryBody' : 'quiz.proctor.lockedBody')}</p>
           {endedExtra}
         </div>
       ) : phase === 'rules' ? (
@@ -483,7 +522,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
                 setStartError(null);
                 // 按下前再查一次：另一個分頁可能剛交卷或被鎖卷（storage 事件在部分瀏覽器會延遲）。
                 if (!allowReentry && isQuizFinished(sessionKey)) { setPhase('completed'); return; }
-                if (!allowReentry && isQuizLockedOut(sessionKey)) { setPhase('locked'); return; }
+                if (!allowReentry && isQuizLockedOut(sessionKey)) { setLockReason('violation'); setPhase('locked'); return; }
                 setStarting(true);
                 try {
                   if (needsCode) await onSaveTakerCode(codeInput.trim());
