@@ -3322,6 +3322,15 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：後端新測試 5/5＋相關既有 11 檔全過；前端測驗相關 166＋守門測試全過、`tsc` 通過；新 e2e `quiz-navigation-lock.spec.ts` 4/4（作答鎖與 #13 的測試在拿掉修正時會失敗，確認測得到）；45 人課堂壓力模擬 0 個發現。
 - 未做：iOS／Android 實機驗證（上一頁手勢、`overscroll-behavior`、`beforeunload`）；匿名（沒登入也沒代碼）學生仍無法跨分頁辨識；一題未答就被鎖卷的學生清掉瀏覽器資料可重新開始。
 
+## AWS Device Farm 實機測試（使用者要求，2026-11-14）★ 使用者要求，不計入計數
+
+使用者要求：設定 AWS Device Farm 來做測試（補上一節「未做：iOS／Android 實機驗證」）。使用者選擇：目標 demo16＋專用測試帳號、本機以 client-side Appium 驅動遠端手機、AWS 憑證由使用者自己 `aws configure`。
+
+- [x] **測試套件 `devicefarm/`**（`feat/devicefarm-real-device-tests`）：建立遠端操作工作階段 → 取 `endpoints.remoteDriverEndpoint` → WebdriverIO 控制 Android Chrome／iOS Safari 當學生；老師端（建測驗、開始／結束、讀作答）在本機直接打 demo16 API。情境 `nav-lock`（系統返回鍵／iOS 左緣右滑、連按、改網址、伺服器草稿、交卷後解除）、`pull-refresh`（實機下拉）、`teacher-end`。真實手勢走 NATIVE_APP context。專用帳號 `devicefarm-teacher`／`devicefarm-student-*` 以 demo16 的 session 金鑰在本機簽 cookie（不進 repo、不上傳 AWS）；建立的簡報每個情境結束必刪，`npm run cleanup` 另停掉遺留工作階段並刪遺留簡報；Ctrl-C 先停工作階段。最小權限 [iam-policy.json](devicefarm/iam-policy.json)、[README](devicefarm/README.md)。AWS CLI v2 裝在 `~/.local/bin/aws`。
+- 驗證：`tsc` 通過；`npm run test:local`（本機 Chrome 行動版模擬）對 demo16 17/17 通過，結束後測試帳號名下 0 份簡報；沒有憑證時 `devices`／`run` 給出設定提示並結束。
+- [ ] **待使用者**：建立 IAM 使用者（附 iam-policy.json）→ `aws configure --profile makeslide-devicefarm`（us-west-2）→ `cd devicefarm && npm run setup && npm run test:device`。實機尚未跑過。
+- [ ] **新發現**：新帳號第一次登入時，測驗頁上先跳出「要現在設定 API key 嗎？」提示，蓋住測驗規則與「開始測驗」按鈕——第一次登入就來考試的學生也會遇到（測試腳本目前先按「暫時不設定」）。未修。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3901,3 +3910,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-13 | （使用者要求）PDF 頁數上限（`OPENAI_MAX_PAGES`=50）改為只限用系統額度的帳號；`POST /start` 開工前檢查頁數：系統額度超過回 400 `PAGE_LIMIT_EXCEEDED`（含頁數），用自己 key 超過回 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，對話框顯示「將產生 N 頁」確認框、確認後重送；pipeline 保留系統額度的後備檢查並改寫訊息；MCP `define_prompt` 加 `confirm_page_count`。後端新測試 4/4、前端相關 14/14、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入 | feat/page-cap-system-quota-only → master／worktree/demo16 |
 | 2026-11-13 | （使用者要求）新增同步測驗課堂壓力模擬 `e2e/specs/quiz-classroom-stress.spec.ts`：45 位學生各自登入的瀏覽器同時作答，混合 idle、斷線、交卷時斷線、重整、關分頁重開、離開、沒代碼、晚到、雙分頁、老師結束時未交卷，結束後逐人核對伺服器紀錄。45 人實跑大多正確，找到 6 個問題（交卷後可在第二分頁重考、學生可自行取得重進許可、返回全螢幕後 0.9 秒內離開不計違規、交卷時斷線顯示已完成但未存、分享連結學生播放頁不輪詢故不會自動進測驗、重整鎖卷訊息誤導），皆已重現、未修。順帶還原本機 playwright 版本漂移，並修正前一工作測試檔造成前端 build 失敗（fix/page-confirm-test-types） | test/quiz-classroom-stress、fix/page-confirm-test-types → master／worktree/demo16 |
 | 2026-11-14 | （使用者要求）同步測驗可靠性與防弊逐一修正（文件 docs/quiz-robustness-fixes.md）：重進許可限老師、一人一份作答、作答草稿存伺服器並於結束時自動提交、交卷佇列與離線提示、錄影上傳重試、作答鎖（上一頁手勢留在測驗頁且答案不失）、關掉下拉重整、鎖卷訊息分原因、全螢幕寬限內離開照計、分享連結學生播放頁輪詢、私人簡報分享連結學生可作答（新發現）、合併重複暫存；壓力模擬抓到的鎖卷畫面被覆蓋也已修。後端新測試 5/5＋相關 11 檔、前端相關測試與 tsc、e2e 4/4、45 人壓力模擬 0 個發現。各分支以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/quiz-server-authority、fix/quiz-offline-submit、feat/quiz-navigation-lock、fix/quiz-grace-and-play-polling、fix/quiz-share-token-requests、refactor/quiz-answer-storage、fix/quiz-lock-not-overridden → master／worktree/demo16 |
+| 2026-11-14 | （使用者要求）設定 AWS Device Farm 實機測試：新增 `devicefarm/`（client-side Appium 經遠端操作工作階段控制 Android Chrome／iOS Safari，老師端在本機打 demo16 API；情境 nav-lock／pull-refresh／teacher-end，真實返回鍵、iOS 邊緣滑動、下拉手勢；專用測試帳號、簡報必刪、cleanup 停工作階段；最小權限 IAM policy 與 README）。本機行動版模擬對 demo16 17/17 通過、無遺留簡報。實機待使用者設定 AWS 憑證後執行。新發現：學生第一次登入時 API key 提示蓋住測驗頁（未修） | feat/devicefarm-real-device-tests → master |
