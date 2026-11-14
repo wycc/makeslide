@@ -13,8 +13,8 @@ import { en } from '../locales/en';
 const SRC = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'QuizProctorGate.tsx'), 'utf8');
 
 test('leaving starts a visible countdown that a return within the grace window clears without counting', () => {
-  const leave = /const handleLeave = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
-  assert.match(leave, /setAwaySeconds\(remainingGraceSeconds\(now, now\)\)/, 'the countdown shows the moment the student leaves');
+  const leave = /const handleLeave = useCallback\(\(leftAt\?: number\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
+  assert.match(leave, /setAwaySeconds\(remainingGraceSeconds\(at, now\)\)/, 'the countdown shows the moment the student leaves');
   assert.match(leave, /setInterval\(/, 'and keeps ticking');
   assert.match(leave, /remainingGraceSeconds\(since, Date\.now\(\)\)/, 'from the elapsed time, not a decrementing counter');
   const ret = /const handleReturn = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
@@ -45,7 +45,7 @@ test('the countdown screen and the warning both show the seconds / the count, an
  * 可隨時返回，不自動交卷、重整也不鎖；但每次離開都記下時間與長度，交給老師端列出。
  */
 test('with strict off, leaving only warns — no countdown, no violation, no lock on reload', () => {
-  const leave = /const handleLeave = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
+  const leave = /const handleLeave = useCallback\(\(leftAt\?: number\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
   assert.match(leave, /if \(!strict\) \{ setShowWarning\(true\); return; \}/, 'lenient mode shows the warning and stops before the grace timer');
   assert.ok(leave.indexOf('if (!strict)') < leave.indexOf('RETURN_GRACE_MS'), 'the lock timer is never armed in lenient mode');
   assert.match(SRC, /\} else if \(strict && isQuizStarted\(sessionKey\)\) \{\s*setLockReason\('reentry'\);/, 'a reload only locks in strict mode');
@@ -62,8 +62,8 @@ test('with strict off, leaving only warns — no countdown, no violation, no loc
 });
 
 test('every leave is recorded in both modes: added on leave, closed with its duration on return', () => {
-  const leave = /const handleLeave = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
-  assert.match(leave, /publishLeaves\(\[\.\.\.leavesRef\.current, \{ left_at: new Date\(now\)\.toISOString\(\), away_ms: null \}\]\)/);
+  const leave = /const handleLeave = useCallback\(\(leftAt\?: number\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
+  assert.match(leave, /publishLeaves\(\[\.\.\.leavesRef\.current, \{ left_at: new Date\(at\)\.toISOString\(\), away_ms: null \}\]\)/);
   assert.ok(leave.indexOf('publishLeaves(') < leave.indexOf('if (!strict)'), 'recorded before the mode split');
   const ret = /const handleReturn = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
   assert.match(ret, /last\.away_ms === null\) publishLeaves\(\[\.\.\.leaves\.slice\(0, -1\), \{ \.\.\.last, away_ms: awayMs \}\]\)/);
@@ -87,4 +87,14 @@ test('the rules follow the interface language, and each English file matches its
     assert.ok(read(`${name}.en.md`).includes(en['quiz.proctor.agreeButton']));
     assert.ok(read(`${name}.md`).includes(zhTW['quiz.proctor.agreeButton']));
   }
+});
+
+// docs/quiz-robustness-fixes.md #4：按「返回全螢幕」後 0.9 秒寬限內離開，原本整次離開都不計。
+test('a leave during the fullscreen grace window is re-checked when the window ends, not dropped', () => {
+  const leave = /const handleLeave = useCallback\(\(leftAt\?: number\) => \{([\s\S]*?)\n  \}, \[/.exec(SRC)?.[1] ?? '';
+  assert.doesNotMatch(leave, /if \(now < graceUntilRef\.current\) return;/, 'the grace window no longer swallows the leave');
+  assert.match(leave, /graceRecheckRef\.current = window\.setTimeout\(/, 'a recheck is scheduled for the end of the window');
+  assert.match(leave, /if \(stillAway\) handleLeaveRef\.current\(firstAt\);/, 'still away → the leave counts from when it happened');
+  assert.match(leave, /Math\.max\(0, RETURN_GRACE_MS - \(now - at\)\)/, 'the 10-second return grace is measured from the original leave');
+  assert.match(leave, /fullscreenWantedRef\.current && fullscreenOkRef\.current && !document\.fullscreenElement/, 'a rejected fullscreen request (mobile) is not treated as leaving');
 });
