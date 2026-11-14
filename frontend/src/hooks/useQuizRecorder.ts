@@ -22,6 +22,10 @@ export interface QuizRecorder {
   stopAndUpload: () => Promise<void>;
 }
 
+/** 錄影上傳的重試：第 n 次失敗後等待的毫秒數（超過陣列長度沿用最後一個），最多嘗試的次數。 */
+const RECORDING_UPLOAD_RETRY_MS = [5_000, 15_000, 30_000, 60_000];
+const RECORDING_UPLOAD_MAX_ATTEMPTS = 12;
+
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   const candidates = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
@@ -116,14 +120,34 @@ export function useQuizRecorder({ pdfId, quizId, sessionId, clientId, resolveCod
       return;
     }
     setStatus('uploading');
-    try {
-      const code = await latestRef.current.resolveCode();
-      await uploadQuizRecording(ctx.pdfId, ctx.quizId, { client_id: ctx.clientId, session_id: ctx.sessionId, code, blob: finalBlob });
-      setStatus('done');
-    } catch {
-      setError('upload_failed');
-      setStatus('error');
-    }
+    // 上傳失敗不再直接丟掉影片（docs/quiz-robustness-fixes.md #7）：依退避間隔重試，連線恢復時立刻再試，
+    // 直到成功或用完次數。影片留在記憶體裡，分頁關掉才會遺失。
+    let attemptNo = 0;
+    let timer: number | null = null;
+    const tryUpload = async (): Promise<void> => {
+      if (timer !== null) { window.clearTimeout(timer); timer = null; }
+      attemptNo += 1;
+      try {
+        const code = await latestRef.current.resolveCode();
+        await uploadQuizRecording(ctx.pdfId, ctx.quizId, { client_id: ctx.clientId, session_id: ctx.sessionId, code, blob: finalBlob });
+        window.removeEventListener('online', onOnline);
+        setError(null);
+        setStatus('done');
+      } catch {
+        if (attemptNo >= RECORDING_UPLOAD_MAX_ATTEMPTS) {
+          window.removeEventListener('online', onOnline);
+          setError('upload_failed');
+          setStatus('error');
+          return;
+        }
+        setError('upload_retrying');
+        const delay = RECORDING_UPLOAD_RETRY_MS[Math.min(attemptNo - 1, RECORDING_UPLOAD_RETRY_MS.length - 1)] ?? 60_000;
+        timer = window.setTimeout(() => { void tryUpload(); }, delay);
+      }
+    };
+    const onOnline = () => { void tryUpload(); };
+    window.addEventListener('online', onOnline);
+    await tryUpload();
   }, []);
 
   return { videoRef, status, error, start, stopAndUpload };

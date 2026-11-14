@@ -90,6 +90,8 @@ export interface QuizProctorGateProps {
   onLeavesChange?: (leaves: SyncQuizLeave[]) => void;
   /** 「已完成」與「已鎖定」畫面下方額外顯示的內容（例如重新下載作答證明 PDF 的按鈕）。 */
   endedExtra?: ReactNode;
+  /** 固定顯示在監考區塊最上方的狀態列（例如離線、交卷等待上傳）；放在這裡全螢幕作答時才看得到。 */
+  statusBanner?: ReactNode;
 }
 
 /**
@@ -101,7 +103,7 @@ export interface QuizProctorGateProps {
  * 全螢幕採 best-effort：在不支援 Element.requestFullscreen 的行動瀏覽器上，仍以
  * visibilitychange/blur 監控切換 App 的行為。
  */
-export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, takerCode, onSaveTakerCode }: QuizProctorGateProps) {
+export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, statusBanner, takerCode, onSaveTakerCode }: QuizProctorGateProps) {
   const { t, language } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>('rules');
@@ -431,6 +433,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
 
   return (
     <div ref={containerRef} className="bg-slate-950 [&:fullscreen]:h-screen [&:fullscreen]:overflow-y-auto">
+      {statusBanner}
       {phase === 'completed' ? (
         <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-8 text-center">
           <div className="text-4xl">✅</div>

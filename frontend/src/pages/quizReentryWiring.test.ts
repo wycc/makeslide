@@ -23,7 +23,7 @@ test('reentry is granted by student code as well as client id, and the student p
 });
 
 test('an ended attempt still reports once, as submitted, so a new client shows up for the teacher', () => {
-  const effect = /const ended = isQuizSessionEnded\(`\$\{activeQuiz\.id\}:\$\{syncQuizSessionId \?\? ''\}`\);([\s\S]*?)\}, \[pdfId, isFollowerTesting, activeQuiz, studentAnswers, syncQuizSessionId\]\);/.exec(PAGE)?.[1] ?? '';
+  const effect = /const ended = isQuizSessionEnded\(`\$\{activeQuiz\.id\}:\$\{syncQuizSessionId \?\? ''\}`\);([\s\S]*?)\}, \[pdfId, isFollowerTesting, activeQuiz, studentAnswers, syncQuizSessionId, reconnectTick\]\);/.exec(PAGE)?.[1] ?? '';
   assert.ok(effect.length > 0, 'the progress effect computes ended instead of returning early');
   assert.match(effect, /const submitted = ended \|\| \(totalQuestions > 0 && answeredCount >= totalQuestions\);/);
   assert.doesNotMatch(effect, /if \(ended\) return;/);
