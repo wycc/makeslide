@@ -3308,6 +3308,20 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] 順帶修正：上一個工作新增的 `frontend/src/lib/api/startPageConfirm.test.ts` 不過 strict tsc（`noUncheckedIndexedAccess`），而前端 build 會先跑 `tsc --noEmit`，等於 demo16 下次重啟重建前端就會失敗。已修正（分支 `fix/page-confirm-test-types`），merge 回 master 並同步 demo16。
 - 分支 `test/quiz-classroom-stress`（只有測試檔，預設跳過），以 `--no-ff` merge 回 master。**上述 6 個問題尚未修正**。
 
+## 同步測驗可靠性與防弊：逐一修正壓力模擬與討論找到的問題（使用者要求，2026-11-14）★ 使用者要求，不計入計數
+
+使用者要求：作答中因手勢回到上一頁時自動導回測驗頁並載回答案；檢討做法與漏洞後，把所有發現的問題寫成單獨文件並逐一修正；另加「作答中的答案存到伺服器，沒交卷也有部份答案，結束測驗時自動提交」。問題清單、做法、各組驗證與仍存在的限制見 [docs/quiz-robustness-fixes.md](docs/quiz-robustness-fixes.md)。
+
+- [x] **A 伺服器為準**（`fix/quiz-server-authority`）：重進許可限老師（#1）；一人一份作答、`quiz_attempt_submitted`、第二分頁即時切換（#2、#3）；作答草稿表與 API，場次結束自動提交（#16）。
+- [x] **B 斷網**（`fix/quiz-offline-submit`）：交卷佇列與補送（#5、#6）、監考區塊內離線／待上傳橫幅（#14）、連線恢復補報（#15）、錄影上傳重試（#7）；#8 查證後端接受結束後送到的作答。
+- [x] **C 作答鎖**（`feat/quiz-navigation-lock`）：作答中 App 路由固定渲染測驗頁、守門歷史紀錄、Navigation API 取消返回（#9）；關掉下拉重整、離開前確認（#10）；鎖卷訊息分原因（#11）。#12 為平台限制，不修，見文件。
+- [x] **D**（`fix/quiz-grace-and-play-polling`）：全螢幕寬限內的離開改為寬限結束時重新檢查（#4）；分享連結學生的播放頁輪詢（#13）。
+- [x] **F 新發現 #18**（`fix/quiz-share-token-requests`）：私人簡報經分享連結進來的學生，測驗頁請求沒帶分享 token 而無法作答；fetch 層自動補上。
+- [x] **E**（`refactor/quiz-answer-storage`）：合併兩套作答暫存（#17）。
+- [x] **收尾**（`fix/quiz-lock-not-overridden`）：壓力模擬抓到 A 組造成鎖卷畫面被蓋成「已完成」，已修。
+- 驗證：後端新測試 5/5＋相關既有 11 檔全過；前端測驗相關 166＋守門測試全過、`tsc` 通過；新 e2e `quiz-navigation-lock.spec.ts` 4/4（作答鎖與 #13 的測試在拿掉修正時會失敗，確認測得到）；45 人課堂壓力模擬 0 個發現。
+- 未做：iOS／Android 實機驗證（上一頁手勢、`overscroll-behavior`、`beforeunload`）；匿名（沒登入也沒代碼）學生仍無法跨分頁辨識；一題未答就被鎖卷的學生清掉瀏覽器資料可重新開始。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3886,3 +3900,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-13 | （使用者回報）學生沒切到 CGU Air（OpenAI 欄位填 CGU key／MCP 網址 → 401，或 OpenAI 429 no credits）時圖片生成失敗、整份簡報失敗，不會自動切換。修正：新增 `failOverImageTarget`，任何非取消的失敗都依序試次要 LLM 對應的圖片 provider、openrouter → openai → gemini 中有 key 的（自有 key 優先），並設為 sticky；批次、重新生成、互動編輯都改為一路試到成功；釘選圖片供應商也會替補。LLM 的 `shouldFailOverLlm` 改為任何 provider 錯誤都切換。相關測試與 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/image-auto-fallback → master／worktree/demo16 |
 | 2026-11-13 | （使用者要求）PDF 頁數上限（`OPENAI_MAX_PAGES`=50）改為只限用系統額度的帳號；`POST /start` 開工前檢查頁數：系統額度超過回 400 `PAGE_LIMIT_EXCEEDED`（含頁數），用自己 key 超過回 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，對話框顯示「將產生 N 頁」確認框、確認後重送；pipeline 保留系統額度的後備檢查並改寫訊息；MCP `define_prompt` 加 `confirm_page_count`。後端新測試 4/4、前端相關 14/14、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入 | feat/page-cap-system-quota-only → master／worktree/demo16 |
 | 2026-11-13 | （使用者要求）新增同步測驗課堂壓力模擬 `e2e/specs/quiz-classroom-stress.spec.ts`：45 位學生各自登入的瀏覽器同時作答，混合 idle、斷線、交卷時斷線、重整、關分頁重開、離開、沒代碼、晚到、雙分頁、老師結束時未交卷，結束後逐人核對伺服器紀錄。45 人實跑大多正確，找到 6 個問題（交卷後可在第二分頁重考、學生可自行取得重進許可、返回全螢幕後 0.9 秒內離開不計違規、交卷時斷線顯示已完成但未存、分享連結學生播放頁不輪詢故不會自動進測驗、重整鎖卷訊息誤導），皆已重現、未修。順帶還原本機 playwright 版本漂移，並修正前一工作測試檔造成前端 build 失敗（fix/page-confirm-test-types） | test/quiz-classroom-stress、fix/page-confirm-test-types → master／worktree/demo16 |
+| 2026-11-14 | （使用者要求）同步測驗可靠性與防弊逐一修正（文件 docs/quiz-robustness-fixes.md）：重進許可限老師、一人一份作答、作答草稿存伺服器並於結束時自動提交、交卷佇列與離線提示、錄影上傳重試、作答鎖（上一頁手勢留在測驗頁且答案不失）、關掉下拉重整、鎖卷訊息分原因、全螢幕寬限內離開照計、分享連結學生播放頁輪詢、私人簡報分享連結學生可作答（新發現）、合併重複暫存；壓力模擬抓到的鎖卷畫面被覆蓋也已修。後端新測試 5/5＋相關 11 檔、前端相關測試與 tsc、e2e 4/4、45 人壓力模擬 0 個發現。各分支以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/quiz-server-authority、fix/quiz-offline-submit、feat/quiz-navigation-lock、fix/quiz-grace-and-play-polling、fix/quiz-share-token-requests、refactor/quiz-answer-storage、fix/quiz-lock-not-overridden → master／worktree/demo16 |
