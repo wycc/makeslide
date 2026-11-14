@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildApp } from '../src/server';
 import { db } from '../src/db';
+import { __getSyncSessionForTest } from '../src/routes/pdfs/sync';
 import { config } from '../src/config';
 import { setSystemAuthSettings } from '../src/services/aiSettings';
 import { setOpenAIClientForTest } from '../src/services/openai';
@@ -1170,6 +1171,41 @@ test('GET /quizzes hides non-public quizzes from read-only users but shows them 
   } finally {
     db.prepare('DELETE FROM quiz_sets WHERE pdf_id = ?').run('quiz-public-vis-01');
     db.prepare('DELETE FROM pdfs WHERE id = ?').run('quiz-public-vis-01');
+    await app.close();
+  }
+});
+
+test('GET /quizzes keeps showing the running non-public quiz after the teacher left past the master lease', async () => {
+  // 老師開始測驗後關掉分頁（不會送 /sync/leave），超過 10 分鐘沒有輪詢：記憶體中的租約也過期了，但測驗
+  // 仍在進行。學生切回分頁、重整、重開或晚到時重抓清單，題目不能消失（e2e/specs/quiz-teacher-away.spec.ts）。
+  const pdfId = 'quiz-teacher-away-01';
+  seedQuizPdf(pdfId, 'public');
+  db.prepare('DELETE FROM pdf_sync_sessions WHERE pdf_id = ?').run(pdfId);
+  const app = await buildApp();
+  try {
+    const created = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes`, headers: OWNER_HEADERS, payload: { ...validQuizPayload(), title: '備課測驗' } });
+    const quizId = (created.json() as { id: number }).id;
+    await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/sync/join`, headers: OWNER_HEADERS, payload: { client_id: 'master-away' } });
+    const push = (extra: Record<string, unknown>) => app.inject({
+      method: 'POST', url: `/api/pdfs/${pdfId}/sync/state`, headers: OWNER_HEADERS,
+      payload: { client_id: 'master-away', page_number: 1, is_playing: false, current_time: 0, ...extra },
+    });
+    assert.equal((await push({ quiz_mode: true, active_quiz_id: quizId, quiz_session_reset: true })).statusCode, 200);
+    const studentIds = async () => ((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes`, headers: OTHER_HEADERS })).json() as { quizzes: Array<{ id: number }> }).quizzes.map((q) => q.id);
+
+    const session = __getSyncSessionForTest(pdfId);
+    assert.ok(session);
+    session.masterExpiresAt = Date.now() - 60_000;
+    db.prepare(`UPDATE pdf_sync_sessions SET master_expires_at = ? WHERE pdf_id = ?`).run(new Date(Date.now() - 60_000).toISOString(), pdfId);
+    assert.deepEqual(await studentIds(), [quizId], 'the running quiz stays visible after the master lease expired');
+
+    // 老師回來、結束測驗後，不公開的測驗才對學生隱藏。
+    assert.equal((await push({ quiz_mode: false, active_quiz_id: null })).statusCode, 200);
+    assert.deepEqual(await studentIds(), [], 'hidden once the teacher ends the quiz');
+  } finally {
+    db.prepare('DELETE FROM pdf_sync_sessions WHERE pdf_id = ?').run(pdfId);
+    db.prepare('DELETE FROM quiz_sets WHERE pdf_id = ?').run(pdfId);
+    db.prepare('DELETE FROM pdfs WHERE id = ?').run(pdfId);
     await app.close();
   }
 });

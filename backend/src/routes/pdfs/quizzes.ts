@@ -709,7 +709,7 @@ export async function registerQuizRoutes(app: FastifyInstance): Promise<void> {
       .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE pdf_id = ? ORDER BY updated_at DESC`)
       .all(parsed.data.id) as QuizSetRow[];
     // 有編輯權限（老師/協作者）看得到全部測驗；唯讀學生只看得到 public 的，加上「正在進行」
-    // 的那一份（master 在線且設了 active_quiz_id）——讓老師能預先備題、開始後學生才看得到。
+    // 的那一份（測驗模式中的 active_quiz_id，老師離開也算）——讓老師能預先備題、開始後學生才看得到。
     const canEdit = canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id));
     let visible = rows;
     if (!canEdit) {

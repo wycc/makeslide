@@ -151,6 +151,8 @@ export async function startStack(options: { runDir: string }): Promise<Stack> {
         // 出圖與 TTS 在假伺服器上很快，縮短逾時讓卡住的測試快點失敗而不是慢慢等。
         OPENAI_IMAGE_TIMEOUT_MS: '20000',
         OPENAI_REQUEST_TIMEOUT_MS: '20000',
+        // 老師主控權租約（預設 10 分鐘）。測「老師離開超過租約」時可縮短，見 quiz-teacher-away.spec.ts。
+        ...(process.env.E2E_SYNC_MASTER_TTL_MS ? { SYNC_MASTER_TTL_MS: process.env.E2E_SYNC_MASTER_TTL_MS } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
