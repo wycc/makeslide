@@ -139,7 +139,14 @@ interface SyncAiAnswer {
 }
 
 const sessions = new Map<string, SyncSessionState>();
-const MASTER_TTL_MS = 10 * 60 * 1000;
+/**
+ * 老師（master）主控權的租約長度。`SYNC_MASTER_TTL_MS` 只給測試用：e2e 要驗證「老師離開超過租約」
+ * 的情境，不必真的等 10 分鐘（e2e/specs/quiz-teacher-away.spec.ts）。
+ */
+const MASTER_TTL_MS = (() => {
+  const fromEnv = Number(process.env.SYNC_MASTER_TTL_MS);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 10 * 60 * 1000;
+})();
 const CLIENT_TTL_MS = 30_000;
 
 /** Call when a PDF is deleted so its in-memory sync session state doesn't leak forever. */
@@ -442,7 +449,7 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
 }
 
 /**
- * 目前「正在進行」的測驗 id（master 在線且設了 active_quiz_id），給測驗清單判斷唯讀學生能否看到
+ * 目前「正在進行」的測驗 id（測驗模式中的 active_quiz_id；非測驗時則要 master 在線），給測驗清單判斷唯讀學生能否看到
  * 不公開的測驗。必須看記憶體中的 session：master 靠輪詢 GET /sync/state 續租只更新記憶體，資料庫
  * 的 master_expires_at 停在最後一次寫入（join／換頁）後 10 分鐘。老師開測驗後不換頁，十分鐘後
  * 資料庫就顯示「已過期」，學生一重新抓清單，作答中的測驗就從清單消失、被踢出作答畫面
@@ -450,6 +457,10 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
  */
 export function getLiveActiveQuizId(pdfId: string): number | null {
   const session = getSession(pdfId);
+  // 測驗進行中不看主控權：老師關掉分頁、切去別份簡報或裝置休眠超過租約，測驗並沒有結束（getSession
+  // 也刻意保留場次）。原本這裡要求 master 未逾期，老師離開 10 分鐘後非公開的測驗就從學生清單消失，
+  // 學生切回分頁、重整、重開或晚到時題目全不見、也無法交卷（e2e/specs/quiz-teacher-away.spec.ts）。
+  if (quizInProgress(session)) return session.activeQuizId;
   if (!session.masterClientId || session.masterExpiresAt <= nowMs()) return null;
   return session.activeQuizId ?? null;
 }
