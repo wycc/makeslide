@@ -1,0 +1,21 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MakeslideDeviceFarmRemoteAccess",
+      "Effect": "Allow",
+      "Action": [
+        "devicefarm:ListProjects",
+        "devicefarm:CreateProject",
+        "devicefarm:ListDevices",
+        "devicefarm:GetDevice",
+        "devicefarm:CreateRemoteAccessSession",
+        "devicefarm:GetRemoteAccessSession",
+        "devicefarm:ListRemoteAccessSessions",
+        "devicefarm:StopRemoteAccessSession",
+        "devicefarm:ListArtifacts"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
