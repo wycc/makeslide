@@ -48,6 +48,7 @@
 npm run test:local                                    # 本機 Chrome 行動版模擬，不花錢，先確認腳本與目標站台正常
 npm run test:device                                   # Android + iOS 各取最新系統的一支
 npm run test:device -- --devices android              # 只跑 Android
+npm run test:device -- --devices android-tablet,ios-tablet   # 平板（Pixel Tablet、iPad）
 npm run test:device -- --devices arn:aws:devicefarm:… # 指定某支手機（ARN 從 npm run devices 取得）
 npm run test:device -- --scenarios nav-lock,pull-refresh
 npm run cleanup                                       # 停掉所有還在跑的工作階段＋刪掉遺留的測試簡報
@@ -71,8 +72,8 @@ Android 上在全螢幕作答時，返回鍵通常會先退出全螢幕，觸發
 
 `artifacts/<run-id>/`：
 - `report.md`：每支手機、每個情境的檢查結果與步驟時間軸（先看這個）
-- `<platform>/<scenario>/NN.png`：每一步的截圖
-- `<platform>/devicefarm/`：Device Farm 錄的手機畫面影片與 Appium log
+- `<裝置類別>/<scenario>/NN.png`（裝置類別：android、ios、android-tablet、ios-tablet）：每一步的截圖
+- `<裝置類別>/devicefarm/`：Device Farm 錄的手機畫面影片與 Appium log
 - `results.json`：機器可讀的完整結果
 
 ## 費用與安全網
@@ -80,4 +81,15 @@ Android 上在全螢幕作答時，返回鍵通常會先退出全螢幕，觸發
 - 計費方式為 `METERED`（按裝置分鐘數計費），從工作階段開始算到停止。每個工作階段都在 `finally` 裡停掉；
   按 Ctrl-C 也會先停掉再離開。若程式被強制結束，執行 `npm run cleanup`。
 - 工作階段閒置 5 分鐘會被 Device Farm 自動結束，最長 150 分鐘。
-- 一次完整的 `test:device`（2 支手機 × 3 個情境）實際操作約 6–10 分鐘，加上手機準備時間。
+- 實測計費：Android 一輪約 4–5 分鐘；iOS 一輪約 15–19 分鐘（大部份是 iOS 工作階段停止的時間）。
+
+## iOS 注意事項
+
+- Device Farm 目前的 Appium（v2.11.5／xcuitest 9.10.5）在 iOS 27 上 `url()` 無效（Safari 回 `'Page.navigate' was not found`，停在 about:blank）。
+  腳本會改用頁面內 `location.href`，再不行就在 Safari 網址列輸入；用了替代方法時報告裡會註明。重新整理也用頁面內 `location.reload()`。
+- Safari 工作階段的 script 逾時預設接近 0，連線後設定為 30 秒（`executeAsync` 才不會「after 1 ms」逾時）。
+- iOS 工作階段停止要很久（實測超過 10 分鐘），下載錄影最多等 12 分鐘；還沒好就略過，可稍後到主控台或用 `aws devicefarm list-artifacts` 取。
+- iOS 的「上一頁」：Device Farm 上用 Appium 做左緣右滑**不會**觸發 Safari 的上一頁（實測 iPhone 18 Pro Max、iPad 2022）。
+  每個情境進測驗前先在首頁推一筆歷史紀錄校正：滑動無效就改按 Safari 工具列的返回鍵，並寫進報告。沒有校正，上一頁相關的檢查會「假通過」。
+- 登入 cookie 寫在 `/api/health`（同站、不需登入、不跳轉）：未登入時首頁會自動導向 Google 登入，在首頁寫會和跳轉搶時間。
+- 每個情境都記錄開始作答後是否真的進入全螢幕（實測 Android 手機與平板會進入，iPhone 與 iPad 不會）。

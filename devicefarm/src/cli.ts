@@ -3,7 +3,7 @@
  *   npm run devices                       列出可遠端操作的手機
  *   npm run setup                         建立（或找到）Device Farm 專案，ARN 記在 .state.json
  *   npm run test:local                    用本機 Chrome 行動版模擬跑一遍（不花錢，用來檢查腳本）
- *   npm run test:device -- --devices android,ios [--scenarios nav-lock,pull-refresh,teacher-end]
+ *   npm run test:device -- --devices android,ios,android-tablet,ios-tablet [--scenarios nav-lock,pull-refresh,teacher-end]
  *   npm run cleanup                       停掉專案裡所有還在跑的工作階段
  */
 import fs from 'node:fs';
@@ -71,7 +71,7 @@ async function run(): Promise<number> {
   console.log(`目標 ${new URL(target.baseUrl).host}，產出 ${outDir}`);
 
   const runOn = async (mode: Mode, label: string, platformDir: string, report: DeviceReport) => {
-    const browser = await openBrowser(mode);
+    const browser = await openBrowser(mode, `${target.baseUrl}/#/`);
     try {
       for (const s of scenarios) {
         console.log(`  ▶ ${s}`);
@@ -90,16 +90,16 @@ async function run(): Promise<number> {
   } else {
     for (const spec of (arg('devices') ?? 'android,ios').split(',').filter(Boolean)) {
       const device = await resolveDevice(spec);
-      const report: DeviceReport = { device: device.label, platform: device.platform, results: [], artifacts: [] };
+      const report: DeviceReport = { device: device.label, platform: device.slot, results: [], artifacts: [] };
       reports.push(report);
       console.log(`■ ${device.label}`);
       let sessionArn: string | undefined;
       try {
-        const session = await startSession(project, device.arn, `makeslide ${runId} ${device.platform}`, (m) => console.log(`  ${m}`));
+        const session = await startSession(project, device.arn, `makeslide ${runId} ${device.slot}`, (m) => console.log(`  ${m}`), (arn) => { sessionArn = arn; liveSessions.add(arn); });
         sessionArn = session.arn;
         liveSessions.add(sessionArn);
         report.sessionArn = sessionArn;
-        await runOn({ kind: 'device', platform: device.platform, endpoint: session.endpoint }, device.label, device.platform, report);
+        await runOn({ kind: 'device', platform: device.platform, endpoint: session.endpoint }, device.label, device.slot, report);
       } catch (err) {
         report.error = err instanceof Error ? err.message : String(err);
         sessionArn ??= (err as { sessionArn?: string }).sessionArn;
@@ -109,7 +109,7 @@ async function run(): Promise<number> {
           await stopSession(sessionArn);
           liveSessions.delete(sessionArn);
           console.log('  已停止工作階段，下載錄影與 log…');
-          const dfDir = path.join(outDir, device.platform, 'devicefarm');
+          const dfDir = path.join(outDir, device.slot, 'devicefarm');
           fs.mkdirSync(dfDir, { recursive: true });
           report.artifacts = await downloadArtifacts(sessionArn, dfDir).catch(() => []);
         }
@@ -125,10 +125,10 @@ async function run(): Promise<number> {
 async function main(): Promise<number> {
   const cmd = process.argv[2];
   if (cmd === 'devices') {
-    for (const p of ['android', 'ios'] as const) {
-      const phones = await listPhones(p);
-      console.log(`${p}：${phones.length} 支`);
-      for (const d of phones.slice(0, 8)) console.log(`  ${d.name} (${d.os})  ${d.arn}`);
+    for (const [slot, p, f] of [['android', 'android', 'PHONE'], ['ios', 'ios', 'PHONE'], ['android-tablet', 'android', 'TABLET'], ['ios-tablet', 'ios', 'TABLET']] as const) {
+      const devices = await listPhones(p, f);
+      console.log(`${slot}：${devices.length} 台`);
+      for (const d of devices.slice(0, 8)) console.log(`  ${d.name} (${d.os})  ${d.arn}`);
     }
     return 0;
   }

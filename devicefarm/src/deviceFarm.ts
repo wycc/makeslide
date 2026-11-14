@@ -47,8 +47,10 @@ function compareVersions(a = '', b = ''): number {
   return 0;
 }
 
-/** 可遠端操作、可用度高的公用手機，新版系統排前面。 */
-export async function listPhones(platform: Platform): Promise<Device[]> {
+export type FormFactor = 'PHONE' | 'TABLET';
+
+/** 可遠端操作、可用度高的公用手機（或平板），新版系統排前面。 */
+export async function listPhones(platform: Platform, formFactor: FormFactor = 'PHONE'): Promise<Device[]> {
   const devices: Device[] = [];
   let nextToken: string | undefined;
   do {
@@ -56,7 +58,7 @@ export async function listPhones(platform: Platform): Promise<Device[]> {
       nextToken,
       filters: [
         { attribute: 'PLATFORM', operator: 'EQUALS', values: [platform === 'ios' ? 'IOS' : 'ANDROID'] },
-        { attribute: 'FORM_FACTOR', operator: 'EQUALS', values: ['PHONE'] },
+        { attribute: 'FORM_FACTOR', operator: 'EQUALS', values: [formFactor] },
         { attribute: 'REMOTE_ACCESS_ENABLED', operator: 'EQUALS', values: ['TRUE'] },
         { attribute: 'AVAILABILITY', operator: 'EQUALS', values: ['HIGHLY_AVAILABLE'] },
         { attribute: 'FLEET_TYPE', operator: 'EQUALS', values: ['PUBLIC'] },
@@ -68,18 +70,36 @@ export async function listPhones(platform: Platform): Promise<Device[]> {
   return devices.sort((a, b) => compareVersions(b.os, a.os));
 }
 
-/** `android` / `ios` 取該平台最新系統的一支；也可直接給 device ARN。 */
-export async function resolveDevice(spec: string): Promise<{ arn: string; platform: Platform; label: string }> {
+export interface ResolvedDevice {
+  arn: string;
+  platform: Platform;
+  label: string;
+  /** 報告與產出目錄用的名稱（android、ios、android-tablet、ios-tablet）。 */
+  slot: string;
+}
+
+const SPECS: Record<string, [Platform, FormFactor]> = {
+  android: ['android', 'PHONE'],
+  ios: ['ios', 'PHONE'],
+  'android-tablet': ['android', 'TABLET'],
+  'ios-tablet': ['ios', 'TABLET'],
+};
+
+const slotOf = (d: Device) => `${d.platform === 'IOS' ? 'ios' : 'android'}${d.formFactor === 'TABLET' ? '-tablet' : ''}`;
+
+/** `android`／`ios`／`android-tablet`／`ios-tablet` 取該類最新系統的一台；也可直接給 device ARN。 */
+export async function resolveDevice(spec: string): Promise<ResolvedDevice> {
   if (spec.startsWith('arn:')) {
-    const all = [...(await listPhones('android')), ...(await listPhones('ios'))];
+    const all = (await Promise.all(Object.values(SPECS).map(([p, f]) => listPhones(p, f)))).flat();
     const d = all.find((x) => x.arn === spec);
     if (!d?.arn) throw new Error(`找不到可遠端操作的裝置：${spec}`);
-    return { arn: d.arn, platform: d.platform === 'IOS' ? 'ios' : 'android', label: `${d.name} (${d.os})` };
+    return { arn: d.arn, platform: d.platform === 'IOS' ? 'ios' : 'android', label: `${d.name} (${d.os})`, slot: slotOf(d) };
   }
-  if (spec !== 'android' && spec !== 'ios') throw new Error(`裝置規格只能是 android、ios 或 device ARN：${spec}`);
-  const [d] = await listPhones(spec);
-  if (!d?.arn) throw new Error(`Device Farm 目前沒有可遠端操作的 ${spec} 手機`);
-  return { arn: d.arn, platform: spec, label: `${d.name} (${d.os})` };
+  const kind = SPECS[spec];
+  if (!kind) throw new Error(`裝置規格只能是 ${Object.keys(SPECS).join('、')} 或 device ARN：${spec}`);
+  const [d] = await listPhones(kind[0], kind[1]);
+  if (!d?.arn) throw new Error(`Device Farm 目前沒有可遠端操作的 ${spec}`);
+  return { arn: d.arn, platform: kind[0], label: `${d.name} (${d.os})`, slot: spec };
 }
 
 export interface RunningSession {
@@ -89,7 +109,14 @@ export interface RunningSession {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function startSession(projectArn: string, deviceArn: string, name: string, log: (m: string) => void): Promise<RunningSession> {
+export async function startSession(
+  projectArn: string,
+  deviceArn: string,
+  name: string,
+  log: (m: string) => void,
+  /** 建立當下就回報 ARN：還在排隊／準備中的工作階段被中斷時也要能停掉。 */
+  onCreated: (arn: string) => void = () => undefined,
+): Promise<RunningSession> {
   const created = await client.send(new CreateRemoteAccessSessionCommand({
     projectArn,
     deviceArn,
@@ -98,6 +125,7 @@ export async function startSession(projectArn: string, deviceArn: string, name: 
   }));
   const arn = created.remoteAccessSession?.arn;
   if (!arn) throw new Error('CreateRemoteAccessSession 沒有回傳 arn');
+  onCreated(arn);
   const deadline = Date.now() + 15 * 60_000;
   let last = '';
   while (Date.now() < deadline) {
@@ -117,9 +145,9 @@ export async function stopSession(arn: string): Promise<void> {
   await client.send(new StopRemoteAccessSessionCommand({ arn })).catch(() => undefined);
 }
 
-/** 停止後下載錄影與 Appium log（工作階段收尾需要一點時間，最多等 3 分鐘）。 */
+/** 停止後下載錄影與 Appium log（iOS 工作階段收尾常超過 3 分鐘，最多等 12 分鐘）。 */
 export async function downloadArtifacts(arn: string, dir: string): Promise<string[]> {
-  const deadline = Date.now() + 3 * 60_000;
+  const deadline = Date.now() + 12 * 60_000;
   while (Date.now() < deadline) {
     const { remoteAccessSession: s } = await client.send(new GetRemoteAccessSessionCommand({ arn }));
     if (s?.status === 'COMPLETED') break;
