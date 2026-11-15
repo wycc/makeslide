@@ -2970,6 +2970,7 @@ export const en = {
   'quiz.cameraErrorUnsupported': 'browser unsupported',
   'quiz.cameraErrorDenied': 'denied or in use',
   'quiz.leaveAwaySeconds': '{seconds}s',
+  'quiz.studentAwayBadge': 'Away',
   'quiz.leaveStillAway': 'still away',
   'quiz.countdownPrefix': '',
   'quiz.countdownSuffix': 's remaining',
