@@ -157,8 +157,25 @@ export async function startStack(options: { runDir: string }): Promise<Stack> {
         ...(process.env.E2E_QUIZ_ACCESS_CODE_WINDOW_MS ? { QUIZ_ACCESS_CODE_WINDOW_MS: process.env.E2E_QUIZ_ACCESS_CODE_WINDOW_MS } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
+      // 自成一個程序群組：npx → tsx → node 三層，只對 npx 送訊號時 tsx 與 node 會變成孤兒繼續跑
+      //（曾累積 40 個、約 10 GB）。收尾時對整個群組送訊號。
+      detached: true,
     },
   );
+
+  /** 對後端整個程序群組送訊號；群組已不存在時回傳 false。 */
+  const signalGroup = (signal: NodeJS.Signals | 0): boolean => {
+    if (!child.pid) return false;
+    try {
+      process.kill(-child.pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Playwright worker 正常結束（含測試失敗）時，萬一 stop() 沒跑到，也把後端帶走。
+  const killOnExit = () => { signalGroup('SIGKILL'); };
+  process.once('exit', killOnExit);
 
   // 後端在收到 SIGTERM 後仍可能吐出最後幾行；此時 log 檔已經關了，再寫會 EBADF。
   let logFileOpen = true;
@@ -181,7 +198,7 @@ export async function startStack(options: { runDir: string }): Promise<Stack> {
   try {
     await waitForHealth(baseUrl, 90_000, child);
   } catch (err) {
-    child.kill('SIGKILL');
+    signalGroup('SIGKILL');
     await fakeOpenAI.close();
     const tail = logs.slice(-40).map((l) => l.raw).join('\n');
     throw new Error(`${(err as Error).message}\n--- backend log tail ---\n${tail}`);
@@ -195,17 +212,12 @@ export async function startStack(options: { runDir: string }): Promise<Stack> {
     logsBetween: (fromMs, toMs) => logs.filter((l) => l.ts >= fromMs && l.ts <= toMs),
     allLogs: () => [...logs],
     async stop() {
-      child.kill('SIGTERM');
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL');
-          resolve();
-        }, 5_000);
-        child.on('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      // 等整個群組都結束（npx 先退出不代表 node 也退出了），5 秒後強制結束。
+      signalGroup('SIGTERM');
+      const deadline = Date.now() + 5_000;
+      while (signalGroup(0) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      signalGroup('SIGKILL');
+      process.removeListener('exit', killOnExit);
       logFileOpen = false;
       await logHandle.close();
       await fakeOpenAI.close();
