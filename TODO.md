@@ -3357,6 +3357,7 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **學生離開畫面時老師名單換底色**（`feat/quiz-away-highlight`，使用者要求）：學生最後一筆離開紀錄尚未返回且未交卷時，老師學員名單該列改為玫瑰紅底色＋紅框並標「離開畫面中」，回來後恢復。驗證：`isStudentAway` 單元測試、前端 tsc；新 e2e `quiz-away-highlight.spec.ts`（切走時該列 `data-away` 與底色改變、另一位不變，回來後恢復）通過。
 - [x] **修正：學生明明回來了，老師端仍顯示「尚未返回」**（`fix/quiz-leave-return-lost`，使用者回報）：(1) 回來時的「已返回」回報只送一次，失敗（手機從背景切回、網路未恢復）就丟掉，之後的進度回報也不帶離開紀錄 → 改為失敗以退避重送（最多 12 次），一般進度回報也帶最新離開紀錄；(2) 監考元件的事件 effect 依賴會隨測驗頁 callback 變新的 handleLeave／handleReturn，離開期間一重繪就重掛事件並清掉離開狀態，回來被略過、寬限違規也不計 → 改用 ref 呼叫、只依 phase；離開期間被鎖卷時回來仍補上返回時間。驗證：e2e `quiz-away-highlight.spec.ts` 新增「回來時回報失敗一次」情境（修正前失敗、修正後通過）；回歸 e2e 作答鎖／老師離開／考試時間／考場驗證碼 7/7；前端相關測試通過（順帶修正 `proctorExemption.test.ts` 過時的 regex）。
 - [x] **學員全螢幕一屏顯示 50 人**（`feat/quiz-students-fullscreen-dense`，使用者要求）：全螢幕名單由兩欄改為自動排滿欄數（每卡至少 10.5rem：1280 寬 7 欄、1920 寬 10 欄）；名字獨佔一行完整顯示（可換行、不截斷）；進度條縮到最寬 3rem；「離開畫面中」與離開次數併到名字那一行（離開時間清單改為滑鼠提示）；標題區縮小。驗證：新 e2e `quiz-students-fullscreen.spec.ts`（API 模擬 50 位學生，含長名字、離開紀錄、離開中，1280×720 與 1920×1080 都在一屏內、名字未截斷、進度條 ≤ 48px）通過；離開底色 e2e 通過；前端相關測試 47/47、tsc 通過。
+- [x] **修正：離開後重新載入被鎖，老師允許重進、學生回來後仍顯示「尚未返回」**（`fix/quiz-leave-closed-on-reload`，使用者回報）：舊頁面留下的未返回離開不會有人補。進度回報改帶 `page_loaded_at`（作答頁打開時刻），伺服器把更早開始、仍未返回的離開以該時刻補上返回時間（`closeLeavesBeforePageLoad`），新頁面自己的離開不受影響。驗證：後端單元測試＋相關 3 檔 17/17、前後端 tsc；e2e `quiz-away-highlight.spec.ts` 新增此情境（修正前失敗、修正後通過），已列入 e2e 測試並記入 docs/quiz-robustness-fixes.md #21。
 
 ## 工作記錄
 
@@ -3947,3 +3948,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-15 | （使用者要求）學生作答中離開測驗畫面時，老師學員名單該列換玫瑰紅底色並標「離開畫面中」，回來後恢復；單元測試與 e2e | feat/quiz-away-highlight → master／worktree/demo16 |
 | 2026-11-15 | （使用者回報）學生明明回來了老師端仍顯示「尚未返回」：離開紀錄回報失敗重送並併入一般進度回報；監考事件改用 ref 不因重繪清掉離開狀態；e2e 重現並驗證 | fix/quiz-leave-return-lost → master／worktree/demo16 |
 | 2026-11-15 | （使用者要求）測驗學員全螢幕一屏顯示 50 人、名字完整顯示、進度條縮小；e2e 以 1280×720 與 1920×1080 驗證 | feat/quiz-students-fullscreen-dense → master／worktree/demo16 |
+| 2026-11-15 | （使用者回報）離開後重新載入被鎖、允許重進回來後老師端仍顯示「尚未返回」：進度回報帶作答頁打開時刻，伺服器補上舊頁面留下的未返回離開；新增 e2e 情境 | fix/quiz-leave-closed-on-reload → master／worktree/demo16 |
