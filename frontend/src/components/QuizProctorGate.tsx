@@ -355,13 +355,18 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (strict && shouldCountAfterReturn(awayMs)) countViolationNow();
   }, [countViolationNow, publishLeaves, stopAwayCountdown, strict]);
 
+  const handleReturnRef = useRef(handleReturn);
+  handleReturnRef.current = handleReturn;
   // 監控：僅在 testing 階段掛載事件。離開類事件 → handleLeave，返回類事件 → handleReturn。
+  // 透過 ref 呼叫、effect 只依 phase：handleLeave／handleReturn 會隨測驗頁傳入的 callback 變新，原本依它們
+  // 重掛事件時 cleanup 會把 awaySinceRef 清掉——學生離開期間頁面一重繪，回來時 handleReturn 就直接略過，
+  // 離開紀錄永遠是「尚未返回」，寬限計時器也被清掉而不計違規。
   useEffect(() => {
     if (phase !== 'testing') return;
-    const onVisibility = () => { if (document.hidden) handleLeave(); else handleReturn(); };
-    const onBlur = () => handleLeave();
-    const onFocus = () => handleReturn();
-    const onFsChange = () => { if (document.fullscreenElement) handleReturn(); else handleLeave(); };
+    const onVisibility = () => { if (document.hidden) handleLeaveRef.current(); else handleReturnRef.current(); };
+    const onBlur = () => handleLeaveRef.current();
+    const onFocus = () => handleReturnRef.current();
+    const onFsChange = () => { if (document.fullscreenElement) handleReturnRef.current(); else handleLeaveRef.current(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
@@ -374,10 +379,31 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
       if (awayTickRef.current) { clearInterval(awayTickRef.current); awayTickRef.current = null; }
       if (graceRecheckRef.current) { clearTimeout(graceRecheckRef.current); graceRecheckRef.current = null; }
-      awaySinceRef.current = null;
       episodeCountedRef.current = false;
+      // 不清 awaySinceRef：離開期間被鎖卷時，學生回來仍要補上返回時間（見下一個 effect）。
     };
-  }, [phase, handleLeave, handleReturn]);
+  }, [phase]);
+
+  // 離開作答中途就結束作答階段（例如離開期間被鎖卷）：學生回到頁面時仍把那次離開補上返回時間，
+  // 老師端才不會一直顯示「尚未返回」。只記錄，不再計違規。
+  useEffect(() => {
+    if (phase === 'testing') return;
+    const close = () => {
+      if (awaySinceRef.current === null || document.hidden || !document.hasFocus()) return;
+      const awayMs = Date.now() - awaySinceRef.current;
+      awaySinceRef.current = null;
+      const leaves = leavesRef.current;
+      const last = leaves[leaves.length - 1];
+      if (last && last.away_ms === null) publishLeaves([...leaves.slice(0, -1), { ...last, away_ms: awayMs }]);
+    };
+    close();
+    document.addEventListener('visibilitychange', close);
+    window.addEventListener('focus', close);
+    return () => {
+      document.removeEventListener('visibilitychange', close);
+      window.removeEventListener('focus', close);
+    };
+  }, [phase, publishLeaves]);
 
   // 預期中斷（開相機）結束後重新檢查：等提示關閉後的事件都到齊，頁面真的被切走就照常開始計算離開；
   // 只是被退出全螢幕（Android Chrome 顯示權限提示時會這樣）就試著回到全螢幕——此時通常已沒有使用者
