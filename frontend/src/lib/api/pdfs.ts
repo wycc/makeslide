@@ -1941,7 +1941,7 @@ export async function editQuizQuestion(id: string, prompt: string, question: Qui
 
 export async function saveQuizSet(
   id: string,
-  payload: { title: string; prompt: string; questions: QuizQuestion[]; quizId?: number | null; time_limit_seconds?: number; shuffle_questions?: boolean; is_public?: boolean; record_camera?: boolean; strict_proctor?: boolean },
+  payload: { title: string; prompt: string; questions: QuizQuestion[]; quizId?: number | null; time_limit_seconds?: number; exam_duration_minutes?: number; shuffle_questions?: boolean; is_public?: boolean; record_camera?: boolean; strict_proctor?: boolean },
 ): Promise<QuizSet> {
   const url = payload.quizId
     ? `api/pdfs/${encodeURIComponent(id)}/quizzes/${encodeURIComponent(String(payload.quizId))}`
@@ -1949,7 +1949,7 @@ export async function saveQuizSet(
   const resp = await fetch(url, {
     method: payload.quizId ? 'PUT' : 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: payload.title, prompt: payload.prompt, questions: payload.questions, time_limit_seconds: payload.time_limit_seconds ?? 0, shuffle_questions: payload.shuffle_questions ?? false, is_public: payload.is_public ?? false, record_camera: payload.record_camera ?? true, strict_proctor: payload.strict_proctor ?? true }),
+    body: JSON.stringify({ title: payload.title, prompt: payload.prompt, questions: payload.questions, time_limit_seconds: payload.time_limit_seconds ?? 0, exam_duration_minutes: payload.exam_duration_minutes ?? 120, shuffle_questions: payload.shuffle_questions ?? false, is_public: payload.is_public ?? false, record_camera: payload.record_camera ?? true, strict_proctor: payload.strict_proctor ?? true }),
   });
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as QuizSet;

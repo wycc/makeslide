@@ -30,6 +30,8 @@ interface SyncSessionState {
   quizMode: boolean;
   activeQuizId: number | null;
   quizSessionId: string | null;
+  /** 進行中測驗的自動結束時間（epoch ms，依該測驗的考試時間）；null 表示不會自動結束。 */
+  quizEndsAt: number | null;
   quizShowAnswers: boolean;
   quizAllowReentry: boolean;
   quizReentryAllowedClients: Set<string>;
@@ -139,6 +141,11 @@ interface SyncAiAnswer {
 }
 
 const sessions = new Map<string, SyncSessionState>();
+/** 考試時間（分鐘）預設值與上限：老師按「開始測驗」起算，到時伺服器自動結束測驗。 */
+export const DEFAULT_EXAM_DURATION_MINUTES = 120;
+export const MAX_EXAM_DURATION_MINUTES = 24 * 60;
+/** 多久檢查一次有沒有測驗已超過考試時間（沒有人輪詢時也要結束）。 */
+const QUIZ_EXPIRY_SWEEP_MS = 15_000;
 /**
  * 老師（master）主控權的租約長度。`SYNC_MASTER_TTL_MS` 只給測試用：e2e 要驗證「老師離開超過租約」
  * 的情境，不必真的等 10 分鐘（e2e/specs/quiz-teacher-away.spec.ts）。
@@ -193,6 +200,7 @@ interface SyncSessionRow {
   active_quiz_id: number | null;
   quiz_show_answers: 0 | 1;
   quiz_session_id: string | null;
+  quiz_ends_at: string | null;
   updated_at: string;
 }
 
@@ -282,6 +290,7 @@ function resetSyncMode(session: SyncSessionState): void {
   session.followerQuestions = [];
   session.quizProgress.clear();
   session.quizSessionId = null;
+  session.quizEndsAt = null;
   session.followerAccess.clear();
   session.updatedAt = nowIso();
   emitQuizSessionEnded(session.pdfId, endedQuizId, endedSessionId);
@@ -303,8 +312,8 @@ function upsertPersistedSession(session: SyncSessionState): void {
     `INSERT INTO pdf_sync_sessions (
        pdf_id, master_client_id, master_expires_at, page_number, is_playing, current_time,
        follower_audio_unlocked, realtime_poll_started, quiz_mode, active_quiz_id, quiz_show_answers,
-       quiz_session_id, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       quiz_session_id, quiz_ends_at, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(pdf_id) DO UPDATE SET
        master_client_id = excluded.master_client_id,
        master_expires_at = excluded.master_expires_at,
@@ -317,6 +326,7 @@ function upsertPersistedSession(session: SyncSessionState): void {
        active_quiz_id = excluded.active_quiz_id,
        quiz_show_answers = excluded.quiz_show_answers,
        quiz_session_id = excluded.quiz_session_id,
+       quiz_ends_at = excluded.quiz_ends_at,
        updated_at = excluded.updated_at`,
   ).run(
     session.pdfId,
@@ -331,6 +341,7 @@ function upsertPersistedSession(session: SyncSessionState): void {
     session.activeQuizId,
     session.quizShowAnswers ? 1 : 0,
     session.quizSessionId,
+    session.quizEndsAt === null ? null : new Date(session.quizEndsAt).toISOString(),
     now,
     session.updatedAt,
   );
@@ -426,6 +437,7 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
     quiz_mode: session.quizMode,
     active_quiz_id: session.activeQuizId,
     quiz_session_id: session.quizSessionId,
+    quiz_ends_at: session.quizEndsAt === null ? null : new Date(session.quizEndsAt).toISOString(),
     quiz_show_answers: session.quizShowAnswers,
     quiz_allow_reentry: clientId ? isReentryAllowedFor(session, clientId) : false,
     quiz_attempt_submitted: attemptSubmittedFor(session, role, clientId, sub),
@@ -509,6 +521,7 @@ function getSession(pdfId: string): SyncSessionState {
   const hit = sessions.get(pdfId);
   if (hit) {
     pruneExpiredClients(hit);
+    endQuizIfOverTime(hit);
     const now = nowMs();
     // master 逾期通常只代表老師那個分頁暫時沒在推狀態（被瀏覽器凍結、切到別份簡報、裝置休眠）。
     // 測驗進行中不能因此 resetSyncMode——那會把 quiz_mode/active_quiz_id/quiz_session_id 與
@@ -539,6 +552,7 @@ function getSession(pdfId: string): SyncSessionState {
     // 從 DB 還原場次 id：重啟後 quiz_mode／active_quiz_id 會還原，場次 id 若歸零，學生的
     // sessionKey 就從 `<quizId>:qs-…` 退化成 `<quizId>:`，與舊場次的 proctor 旗標撞鍵。
     quizSessionId: persisted?.quiz_session_id ?? null,
+    quizEndsAt: persisted?.quiz_ends_at ? Date.parse(persisted.quiz_ends_at) : null,
     quizShowAnswers: Boolean(persisted?.quiz_show_answers),
     quizAllowReentry: false,
     quizReentryAllowedClients: new Set<string>(),
@@ -555,7 +569,52 @@ function getSession(pdfId: string): SyncSessionState {
     lastUpdateSeq: 0,
   };
   sessions.set(pdfId, created);
+  // 伺服器重啟期間超過考試時間的測驗，第一次被讀到時就結束。
+  endQuizIfOverTime(created);
   return created;
+}
+
+/**
+ * 測驗超過考試時間就由伺服器結束，效果與老師按「結束」相同：清掉測驗欄位與進度、通知測驗路由把
+ * 沒交卷的草稿自動提交；學生端看到 active_quiz_id 變 null 會自己交卷並回到播放頁。老師不在（關掉
+ * 分頁、休眠）時測驗原本永遠不會結束，這是它的終點。
+ */
+function endQuizIfOverTime(session: SyncSessionState): boolean {
+  if (!quizInProgress(session) || session.quizEndsAt === null || session.quizEndsAt > nowMs()) return false;
+  const endedQuizId = session.activeQuizId;
+  const endedSessionId = session.quizSessionId;
+  session.quizMode = false;
+  session.activeQuizId = null;
+  session.quizShowAnswers = false;
+  session.quizAllowReentry = false;
+  session.quizReentryAllowedClients.clear();
+  session.quizReentryAllowedCodes.clear();
+  session.quizProgress.clear();
+  session.quizSessionId = null;
+  session.quizEndsAt = null;
+  session.updatedAt = nowIso();
+  upsertPersistedSession(session);
+  emitQuizSessionEnded(session.pdfId, endedQuizId, endedSessionId);
+  return true;
+}
+
+/** 結束所有已超過考試時間的測驗（含還沒載入記憶體的）；回傳結束的簡報 id。測試也直接呼叫。 */
+export function endOverTimeQuizzes(): string[] {
+  const rows = db
+    .prepare(`SELECT pdf_id FROM pdf_sync_sessions WHERE quiz_mode = 1 AND quiz_ends_at IS NOT NULL AND quiz_ends_at <= ?`)
+    .all(new Date(nowMs()).toISOString()) as Array<{ pdf_id: string }>;
+  const ended: string[] = [];
+  for (const { pdf_id: pdfId } of rows) {
+    // getSession 會先結束超時的測驗（不論是否已在記憶體中）。
+    if (!quizInProgress(getSession(pdfId))) ended.push(pdfId);
+  }
+  return ended;
+}
+
+function examDurationMs(quizId: number): number {
+  const row = db.prepare(`SELECT exam_duration_minutes FROM quiz_sets WHERE id = ?`).get(quizId) as { exam_duration_minutes: number | null } | undefined;
+  const minutes = row?.exam_duration_minutes && row.exam_duration_minutes > 0 ? row.exam_duration_minutes : DEFAULT_EXAM_DURATION_MINUTES;
+  return Math.min(minutes, MAX_EXAM_DURATION_MINUTES) * 60_000;
 }
 
 function roleFor(session: SyncSessionState, clientId: string, isOwner = false): SyncRole {
@@ -635,6 +694,15 @@ function onlineClientCount(session: SyncSessionState): number {
 }
 
 export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
+  const overTimeSweep = setInterval(() => {
+    try {
+      endOverTimeQuizzes();
+    } catch {
+      // 下一輪再試；學生或老師輪詢時 getSession 也會結束超時的測驗。
+    }
+  }, QUIZ_EXPIRY_SWEEP_MS);
+  overTimeSweep.unref();
+  app.addHook('onClose', async () => clearInterval(overTimeSweep));
   const ClientBodySchema = z.object({
     client_id: z.string().trim().min(1).max(128),
     user_code: z.string().trim().min(1).max(128).optional(),
@@ -865,8 +933,13 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       session.quizSessionId = session.activeQuizId
         ? `qs-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
         : null;
+      // 新的一場測驗從現在起算考試時間；即時投票（不帶 quiz_mode）不會自動結束。
+      session.quizEndsAt = quizInProgress(session) && session.activeQuizId !== null
+        ? nowMs() + examDurationMs(session.activeQuizId)
+        : null;
       emitQuizSessionEnded(id, previousActiveQuizId, previousQuizSessionId);
     }
+    if (!quizInProgress(session)) session.quizEndsAt = null;
     if (typeof cursorX !== 'undefined') session.cursorX = cursorX;
     if (typeof cursorY !== 'undefined') session.cursorY = cursorY;
     if (typeof drawingPageNumber !== 'undefined') session.drawingPageNumber = drawingPageNumber;

@@ -746,6 +746,16 @@ function migrate(): void {
     db.exec(`ALTER TABLE quiz_sets ADD COLUMN strict_proctor INTEGER NOT NULL DEFAULT 1`);
     logger.info('Added column quiz_sets.strict_proctor');
   }
+  if (!columnExists('quiz_sets', 'exam_duration_minutes')) {
+    // 考試時間：老師按「開始測驗」起算，到時伺服器自動結束測驗並提交草稿（老師離開也會結束）。
+    db.exec(`ALTER TABLE quiz_sets ADD COLUMN exam_duration_minutes INTEGER NOT NULL DEFAULT 120`);
+    logger.info('Added column quiz_sets.exam_duration_minutes');
+  }
+  if (!columnExists('pdf_sync_sessions', 'quiz_ends_at')) {
+    // 進行中測驗的自動結束時間（ISO），伺服器重啟後仍會依時結束。
+    db.exec(`ALTER TABLE pdf_sync_sessions ADD COLUMN quiz_ends_at TEXT`);
+    logger.info('Added column pdf_sync_sessions.quiz_ends_at');
+  }
   if (!columnExists('quiz_sets', 'grading_instruction')) {
     // 老師對問答題（essay）AI 閱卷的額外評分指示（收緊／放寬標準）；套用於重新閱卷與後續新上傳的作答。
     db.exec(`ALTER TABLE quiz_sets ADD COLUMN grading_instruction TEXT NOT NULL DEFAULT ''`);

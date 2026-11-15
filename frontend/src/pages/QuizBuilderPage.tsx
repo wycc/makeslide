@@ -102,6 +102,17 @@ function formatLeaveClock(iso: string): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 
+/** 考試時間（分鐘）預設值與上限，與後端 sync.ts 相同。 */
+const DEFAULT_EXAM_DURATION_MINUTES = 120;
+const MAX_EXAM_DURATION_MINUTES = 24 * 60;
+
+/** 考試自動結束時刻：只顯示時:分。 */
+function formatClockTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
 export default function QuizBuilderPage() {
   const { id: pdfId } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -123,6 +134,7 @@ export default function QuizBuilderPage() {
   const [prompt, setPrompt] = useState(() => t('quiz.defaultPrompt'));
   const [questions, setQuestions] = useState<QuizQuestion[]>([emptyQuestion(0)]);
   const [timeLimitSeconds, setTimeLimitSeconds] = useState(0);
+  const [examDurationMinutes, setExamDurationMinutes] = useState(DEFAULT_EXAM_DURATION_MINUTES);
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [isPublic, setIsPublic] = useState(false);
   const [recordCamera, setRecordCamera] = useState(true);
@@ -140,6 +152,7 @@ export default function QuizBuilderPage() {
   const [syncRole, setSyncRole] = useState<'master' | 'follower'>('follower');
   const [syncActiveQuizId, setSyncActiveQuizId] = useState<number | null>(null);
   const [syncQuizSessionId, setSyncQuizSessionId] = useState<string | null>(null);
+  const [syncQuizEndsAt, setSyncQuizEndsAt] = useState<string | null>(null);
   const [syncQuizShowAnswers, setSyncQuizShowAnswers] = useState(false);
   const [syncQuizAllowReentry, setSyncQuizAllowReentry] = useState(false);
   // 伺服器上這位學生本場已有有效的正式作答（第二個分頁、清掉資料、換瀏覽器也認得）。
@@ -270,6 +283,7 @@ export default function QuizBuilderPage() {
           setPrompt(nextQuizzes[0].prompt);
           setQuestions(nextQuizzes[0].questions);
           setTimeLimitSeconds(nextQuizzes[0].time_limit_seconds ?? 0);
+          setExamDurationMinutes(nextQuizzes[0].exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES);
           setShuffleQuestions(nextQuizzes[0].shuffle_questions ?? false);
           setIsPublic(nextQuizzes[0].is_public ?? false);
           setRecordCamera(nextQuizzes[0].record_camera ?? true);
@@ -949,6 +963,7 @@ export default function QuizBuilderPage() {
         window.localStorage.setItem(roleKey, nextRole);
         setSyncActiveQuizId(joined.active_quiz_id ?? null);
         setSyncQuizSessionId(joined.quiz_session_id ?? null);
+        setSyncQuizEndsAt(joined.quiz_ends_at ?? null);
         setSyncQuizShowAnswers(joined.quiz_show_answers ?? false);
         setSyncQuizAllowReentry(Boolean(joined.quiz_allow_reentry));
         setSyncQuizAttemptSubmitted(Boolean(joined.quiz_attempt_submitted));
@@ -986,6 +1001,7 @@ export default function QuizBuilderPage() {
           window.localStorage.setItem(roleKey, nextRole);
           setSyncActiveQuizId(state.active_quiz_id ?? null);
           setSyncQuizSessionId(state.quiz_session_id ?? null);
+          setSyncQuizEndsAt(state.quiz_ends_at ?? null);
           setSyncQuizShowAnswers(state.quiz_show_answers ?? false);
           setSyncQuizAllowReentry(Boolean(state.quiz_allow_reentry));
           setSyncQuizAttemptSubmitted(Boolean(state.quiz_attempt_submitted));
@@ -1100,6 +1116,7 @@ export default function QuizBuilderPage() {
     });
     setSyncActiveQuizId(null);
     setSyncQuizSessionId(null);
+    setSyncQuizEndsAt(null);
     setSyncQuizShowAnswers(false);
     setSyncQuizAllowReentry(false);
     setSyncError(null);
@@ -1369,7 +1386,7 @@ export default function QuizBuilderPage() {
     setBusy(true);
     setError(null);
     try {
-      const saved = await saveQuizSet(pdfId, { title, prompt, questions, quizId: selectedQuizId, time_limit_seconds: timeLimitSeconds, shuffle_questions: shuffleQuestions, is_public: isPublic, record_camera: recordCamera, strict_proctor: strictProctor });
+      const saved = await saveQuizSet(pdfId, { title, prompt, questions, quizId: selectedQuizId, time_limit_seconds: timeLimitSeconds, exam_duration_minutes: examDurationMinutes, shuffle_questions: shuffleQuestions, is_public: isPublic, record_camera: recordCamera, strict_proctor: strictProctor });
       setSelectedQuizId(saved.id);
       setSavedQuizzes((prev) => [saved, ...prev.filter((q) => q.id !== saved.id)]);
       setMessage(t('quiz.saveDone'));
@@ -1526,6 +1543,9 @@ export default function QuizBuilderPage() {
           <p className="mt-1 text-sm text-fuchsia-100/80">
             {syncQuizShowAnswers ? t('quiz.answersVisibleHint') : t('quiz.answerBeforeEndHint')}
           </p>
+          {syncQuizEndsAt && !syncQuizShowAnswers ? (
+            <p className="mt-1 text-sm text-fuchsia-100/80">{formatMessage('quiz.examEndsAt', { time: formatClockTime(syncQuizEndsAt) })}</p>
+          ) : null}
           {syncError ? <p className="mt-2 text-xs text-rose-300">{syncError}</p> : null}
         </div>
         <button
@@ -1718,7 +1738,7 @@ export default function QuizBuilderPage() {
             ) : null}
             {savedQuizzes.filter((q) => !savedQuizzesSearch.trim() || q.title.toLowerCase().includes(savedQuizzesSearch.trim().toLowerCase())).map((quiz) => (
               <div key={quiz.id} className={`rounded-md border px-3 py-2 text-sm ${selectedQuizId === quiz.id ? 'border-cyan-500 bg-cyan-500/10 text-cyan-100' : 'border-slate-700 text-slate-300'}`}>
-                <button type="button" onClick={() => { setSelectedQuizId(quiz.id); setTitle(quiz.title); setPrompt(quiz.prompt); setQuestions(quiz.questions); setTimeLimitSeconds(quiz.time_limit_seconds ?? 0); setShuffleQuestions(quiz.shuffle_questions ?? false); setIsPublic(quiz.is_public ?? false); setRecordCamera(quiz.record_camera ?? true); setStrictProctor(quiz.strict_proctor ?? true); }} className="block w-full text-left hover:text-white">
+                <button type="button" onClick={() => { setSelectedQuizId(quiz.id); setTitle(quiz.title); setPrompt(quiz.prompt); setQuestions(quiz.questions); setTimeLimitSeconds(quiz.time_limit_seconds ?? 0); setExamDurationMinutes(quiz.exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES); setShuffleQuestions(quiz.shuffle_questions ?? false); setIsPublic(quiz.is_public ?? false); setRecordCamera(quiz.record_camera ?? true); setStrictProctor(quiz.strict_proctor ?? true); }} className="block w-full text-left hover:text-white">
                   <span className="flex items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate font-medium">{quiz.title}</span>
                     {quiz.questions.length > 0 && (
@@ -1861,6 +1881,9 @@ export default function QuizBuilderPage() {
                   {t(studentsExpanded ? 'quiz.studentsCollapse' : 'quiz.studentsExpand')}
                 </button>
               </div>
+              {syncQuizEndsAt ? (
+                <p className={`mt-1 text-amber-200 ${studentsExpanded ? 'text-base' : 'text-xs'}`}>{formatMessage('quiz.examAutoEndsAt', { time: formatClockTime(syncQuizEndsAt) })}</p>
+              ) : null}
               {syncQuizProgress.length === 0 ? (
                 <p className="mt-1 text-xs text-slate-500">{t('quiz.noStudentProgress')}</p>
               ) : (
@@ -2229,6 +2252,21 @@ export default function QuizBuilderPage() {
               />
               <span className="text-xs text-slate-400">{timeLimitSeconds === 0 ? t('quiz.timeLimitNone') : t('quiz.timeLimitUnit')}</span>
             </div>
+            <label htmlFor="quiz-exam-duration" className="mt-3 block text-sm text-slate-300">{t('quiz.examDurationLabel')}</label>
+            <div className="mt-1 flex items-center gap-2">
+              <input
+                id="quiz-exam-duration"
+                type="number"
+                min={1}
+                max={MAX_EXAM_DURATION_MINUTES}
+                step={10}
+                value={examDurationMinutes}
+                onChange={(e) => setExamDurationMinutes(clamp(Math.round(Number(e.target.value)) || DEFAULT_EXAM_DURATION_MINUTES, 1, MAX_EXAM_DURATION_MINUTES))}
+                className="w-28 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+              <span className="text-xs text-slate-400">{t('quiz.examDurationUnit')}</span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">{t('quiz.examDurationHint')}</p>
             <label className="mt-3 flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
