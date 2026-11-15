@@ -3360,6 +3360,7 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **修正：離開後重新載入被鎖，老師允許重進、學生回來後仍顯示「尚未返回」**（`fix/quiz-leave-closed-on-reload`，使用者回報）：舊頁面留下的未返回離開不會有人補。進度回報改帶 `page_loaded_at`（作答頁打開時刻），伺服器把更早開始、仍未返回的離開以該時刻補上返回時間（`closeLeavesBeforePageLoad`），新頁面自己的離開不受影響。驗證：後端單元測試＋相關 3 檔 17/17、前後端 tsc；e2e `quiz-away-highlight.spec.ts` 新增此情境（修正前失敗、修正後通過），已列入 e2e 測試並記入 docs/quiz-robustness-fixes.md #21。
 - [x] **60 人同時上線考試模擬（demo16 進行中的測驗 76）**（`test/live-quiz-load`，使用者要求）：新增 `e2e/scripts/live-quiz-load.ts`，兩輪各 60 位學生（LT-11～LT-130，30 秒內陸續進場，手機尺寸、Chrome 假相機）經分享連結→自動進測驗→考場驗證碼→作答→交卷：兩輪都 60/60 完成、伺服器 60 份無重複、0 個 JS 例外、0 個超過 3 秒的 API。
 - [x] **學生看到完成畫面後關分頁會遺失監考錄影 → 上傳進度與請勿關閉提示**（`fix/quiz-upload-progress`，使用者要求）：上傳改用 XMLHttpRequest 回報進度。交卷後錄影上傳中，畫面頂端固定顯示「監考錄影上傳中 NN%，請勿關閉此頁面」（另有重試倒數、失敗提示），上傳中關頁瀏覽器會確認，傳完完成畫面顯示「已上傳，可以關閉」。問答題拍照：拍了沒上傳提醒按上傳；上傳中顯示進度條與「請勿關閉頁面」，傳完後顯示伺服器處理中。驗證：新 e2e `quiz-upload-progress.spec.ts`（限速 40 KB/s 看到百分比上升、關頁確認、傳完提示；拍照提醒與進度）；前端相關 144/144；回歸 e2e 9/9。
+- [x] **XHR 上傳沒帶分享 token：分享連結進來的學生錄影與拍照上傳全部 403**（`fix/xhr-upload-share-token`，60 人重跑時發現，上一項造成的回歸）：`installShareTokenFetch` 只包 fetch，上傳改用 XMLHttpRequest 後沒有 `x-makeslide-share-token`；私人簡報經分享連結作答的學生錄影 0/60。`postFormWithProgress` 改為自己帶 token。驗證：新單元測試 `uploadShareToken.test.ts`（修正前 2/3 失敗）；demo16 60 人重跑：前端完成 60/60、伺服器交卷 60 份且每份 5 題齊全、畫面與伺服器不一致 0 人、錄影 60/60（完成畫面後 0.5～1.0 秒傳完）、老師名單 60 人皆「已交卷 5/5」。
 - [ ] **待修：前端主程式未壓縮**：`index-*.js` 2.1 MB 以未壓縮傳送，60 人同時開頁中位 12.6 秒、最慢 23 秒。
 - [ ] **待清：測試資料**：測驗 76 該場次有 LT-01、LT-02、LT-11～LT-135、LT-141～LT-200 的交卷紀錄與錄影（共 187 人），待使用者決定是否刪除。
 - [x] **修正：60 人同時作答時交卷少題、老師名單顯示作答中**（`fix/quiz-attempt-stale-snapshot`，使用者回報）：交卷快照每次改答案都先 await 代碼查詢（兩個 API）才寫入，回應慢時亂序完成、舊快照蓋新快照，交卷送出舊答案（60 人中 33 人少 1～4 題，學生畫面全部答完）；代碼查詢還沒回來時快照是空的，交卷直接略過。進度回報同樣亂序，交卷前的舊回報晚到把名單翻回作答中。修正：答案同步寫入快照、代碼每場查一次；進度回報依序送出；伺服器有正式作答就維持已交卷，交卷本身也把名單標成已交卷。驗證：後端新測試＋e2e `quiz-submit-latest-answers.spec.ts`（代碼查詢延遲 0.3～3 秒）修正前皆失敗；回歸 e2e 13/13；demo16 上 60 人重跑：交卷與畫面不一致 0 人、名單 60 人皆 5/5 已完成。
@@ -3964,3 +3965,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-15 | （壓測工具）loadtest-teacher 建立測試測驗並開考／清除的腳本 | test/live-quiz-setup → master |
 | 2026-11-15 | （使用者要求）錄影與拍照上傳顯示進度並提示請勿關閉頁面，上傳中關頁會確認；e2e 驗證 | fix/quiz-upload-progress → master／worktree/demo16 |
 | 2026-11-15 | （使用者要求）Device Farm 拍照上傳情境：Android 實機通過（照片全黑為機房環境），iPhone 腳本問題已修待重跑 | test/devicefarm-essay-photo → master |
+| 2026-11-15 | （60 人重跑發現）XHR 上傳沒帶分享 token，分享連結學生錄影／拍照上傳 403：修正並重跑 60 人全部正常交卷、錄影 60/60 | fix/xhr-upload-share-token → master／worktree/demo16 |
