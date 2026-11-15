@@ -257,3 +257,32 @@ test('the quiz session id survives a restart, so sessionKeys do not collapse', a
     await app.close();
   }
 });
+
+test('a restart while the teacher is away (expired master lease) keeps the quiz running', async () => {
+  // demo16 實際發生：老師離開超過 10 分鐘後部署重啟，第一次從 DB 還原場次就把 quiz_mode／active_quiz_id
+  // 清掉，測驗消失、學生 share-join 吃 409。
+  const pdfId = 'quiz-restart-expired-01';
+  seedSyncPdf(pdfId);
+  const app = await buildApp();
+  try {
+    await startQuiz(app, pdfId, 17);
+    const quizSessionId = (await session(pdfId)).quizSessionId;
+    // 老師的主控權租約早已過期（DB 裡也是），然後行程重啟。
+    db.prepare(`UPDATE pdf_sync_sessions SET master_expires_at = ? WHERE pdf_id = ?`).run(new Date(Date.now() - 60 * 60_000).toISOString(), pdfId);
+    const { __dropSyncSessionsForTest } = await import('../src/routes/pdfs/sync');
+    __dropSyncSessionsForTest();
+
+    const join = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/sync/share-join`, headers: OWNER_HEADERS, payload: { client_id: 'student-restart' } });
+    // 擁有者帶的是自己的 cookie，但 client_id 不是 master：以 follower 加入；重點是不能 409。
+    assert.notEqual(join.statusCode, 409, join.body);
+    const state = await studentState(app, pdfId, 'student-restart');
+    const body = state.json() as { quiz_mode: boolean; active_quiz_id: number | null; quiz_session_id: string | null };
+    assert.equal(body.quiz_mode, true, 'quiz still running after the restart');
+    assert.equal(body.active_quiz_id, 17);
+    assert.equal(body.quiz_session_id, quizSessionId);
+    const row = db.prepare(`SELECT quiz_mode, active_quiz_id FROM pdf_sync_sessions WHERE pdf_id = ?`).get(pdfId) as { quiz_mode: number; active_quiz_id: number | null };
+    assert.deepEqual([row.quiz_mode, row.active_quiz_id], [1, 17], 'and not wiped in the DB');
+  } finally {
+    await app.close();
+  }
+});
