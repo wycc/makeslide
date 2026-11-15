@@ -3345,6 +3345,14 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：後端新增 `quiz-exam-duration.test.ts` 4 項，相關測試（quiz-exam-duration、quiz-server-authority、quizzes、sync-*）逐檔執行 82/82 ×3；前端 i18n／測驗相關 165/165；新 e2e `quiz-exam-duration.spec.ts`（UI 預設 120、改 1 分鐘存檔、開始後老師離開，時間到留在頁面的學生被帶回播放頁、關掉分頁的學生草稿自動提交）通過，回歸 e2e 老師離開／作答鎖 6/6。
 - 附註：後端測試檔平行執行時共用 `data/test.db`，任三個檔同時跑就會偶發失敗（修改前的程式也一樣，例如 quiz-server-authority＋quizzes＋quizEssayGrading），單檔或 `--test-concurrency=1` 穩定。
 
+## 考場驗證碼：防止遠端作答（使用者要求，2026-11-15）★ 使用者要求，不計入計數
+
+使用者要求：開考後老師測驗頁右方改成顯示 QR code（考試連結）和一個六位數字，學生要輸入這個數字才能按開始考試，數字每二分鐘換一次，防止有人從遠端進來考試；同時顯示現在時間，時間和數字用較大的字體。
+
+- [x] **實作**（`feat/quiz-access-code`）：測驗設定新增「開考時需要考場驗證碼」（`require_access_code`，預設開，遠距上課可關）。開考後老師右側改為考場畫面：唯讀分享連結的 QR code、六位數驗證碼（72px）、現在時間（60px，每秒更新）、換碼倒數與考試結束時刻，可切回題目編輯。驗證碼＝HMAC(伺服器金鑰, 場次 id, 2 分鐘時段)，不另存、重啟不變；接受目前與上一時段的碼。學生規則頁需輸入六位數才能按開始，伺服器驗證通過記在 `quiz_access_grants`（同帳號換分頁也算）；未驗證者送草稿／交卷一律 403（直接打 API 也擋）；輸錯每人 8 次、每 IP 40 次後要等換碼。驗證碼只有擁有者能讀，學生的同步狀態只帶「需要／已驗證」。
+- 驗證：後端新增 `quiz-access-code.test.ts` 5 項，相關測試逐檔 101/101；前端 i18n／測驗相關＋新 wiring 測試全過；新 e2e `quiz-access-code.spec.ts`（老師右側 QR／驗證碼／時鐘、字級、切換編輯；學生沒輸入或不足六位不能按、錯碼被拒、正確碼可作答交卷；遠端直接打 API 草稿／交卷／讀碼都 403；換碼後新舊碼都可用）——20 秒換碼版與真實 2 分鐘換碼版都通過；回歸 e2e 考試時間／作答鎖／老師離開 7/7。既有 e2e 與 Device Farm 測驗改為建立時關閉驗證碼。
+- [ ] **待辦**：Device Farm 實機尚未跑驗證碼情境（手機輸入六位數、QR 掃描）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -3928,3 +3936,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-15 | （使用者要求）AWS Device Farm 實機測試實跑與修正：iOS 27 Safari 導覽（Appium `Page.navigate` 不支援）、iOS 上一頁校正（左緣右滑無效改按 Safari 返回鍵，避免假通過）、登入 cookie 改在 `/api/health` 寫（避免與 Google 登入跳轉搶時間）、新增平板、記錄全螢幕、中斷時停掉排隊中的工作階段。實機 Pixel 10、iPhone 18 Pro Max、iPad 2022、Pixel Tablet 全部情境通過；共 108.98 裝置分鐘。發現：Android 返回鍵會先退出全螢幕觸發離開倒數；iPhone／iPad 沒有進入全螢幕（未修） | fix/devicefarm-ios-safari-navigation → master |
 | 2026-11-15 | （使用者回報 bug）老師開始測驗後離開超過 10 分鐘，非公開測驗從學生清單消失（切回、重整、重開、晚到的學生題目不見）：測驗進行中不看主控權租約；新增後端測試與瀏覽器 e2e `quiz-teacher-away.spec.ts`（真實 10 分鐘版通過） | fix/quiz-teacher-away-visibility → master |
 | 2026-11-15 | （使用者要求）測驗新增「考試時間」設定（預設 120 分鐘）：開始測驗起算，時間到伺服器自動結束並提交草稿（老師不在也會結束），老師與學生畫面顯示結束時刻；後端與 e2e 測試 | feat/quiz-exam-duration → master |
+| 2026-11-15 | （使用者要求）考場驗證碼：開考後老師右側顯示考試連結 QR code、每 2 分鐘更換的六位數驗證碼與現在時間（大字），學生輸入正確才能開始，伺服器端擋未驗證的草稿／交卷；測驗設定可關閉；後端、前端與 e2e 測試 | feat/quiz-access-code → master |
