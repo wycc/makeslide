@@ -55,6 +55,7 @@ import {
   submitSyncQuizProgress,
   updatePlaybackSyncState,
   verifyQuizAccessCode,
+  extendQuizExam,
 } from '../lib/api';
 import type { QuizRecording } from '../lib/api';
 import { shuffleArray } from './play/utils';
@@ -450,6 +451,32 @@ export default function QuizBuilderPage() {
     })();
     return () => { alive = false; };
   }, [isFollowerTesting]);
+  const [extendBusy, setExtendBusy] = useState(false);
+  const handleExtendExam = useCallback(async () => {
+    if (!pdfId) return;
+    setExtendBusy(true);
+    try {
+      const res = await extendQuizExam(pdfId, 30);
+      setSyncQuizEndsAt(res.quiz_ends_at);
+      setMessage(formatMessage('quiz.extendExamDone', { time: formatClockTime(res.quiz_ends_at) }));
+    } catch (err) {
+      setSyncError(err instanceof ApiError ? err.message : t('quiz.extendExamFailed'));
+    } finally {
+      setExtendBusy(false);
+    }
+  }, [pdfId, t, formatMessage]);
+  const extendExamButton = (
+    <button
+      type="button"
+      onClick={() => void handleExtendExam()}
+      disabled={extendBusy}
+      className="shrink-0 rounded border border-amber-400/60 bg-amber-500/15 px-2 py-1 text-xs text-amber-100 hover:bg-amber-500/25 disabled:opacity-50"
+      title={t('quiz.extendExamTitle')}
+    >
+      {t('quiz.extendExam')}
+    </button>
+  );
+
   const handleVerifyAccessCode = useCallback(async (code: string) => {
     if (!pdfId) return;
     try {
@@ -1908,7 +1935,10 @@ export default function QuizBuilderPage() {
                 </button>
               </div>
               {syncQuizEndsAt ? (
-                <p className={`mt-1 text-amber-200 ${studentsExpanded ? 'text-base' : 'text-xs'}`}>{formatMessage('quiz.examAutoEndsAt', { time: formatClockTime(syncQuizEndsAt) })}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <p className={`text-amber-200 ${studentsExpanded ? 'text-base' : 'text-xs'}`}>{formatMessage('quiz.examAutoEndsAt', { time: formatClockTime(syncQuizEndsAt) })}</p>
+                  {syncRole === 'master' ? extendExamButton : null}
+                </div>
               ) : null}
               {syncQuizProgress.length === 0 ? (
                 <p className="mt-1 text-xs text-slate-500">{t('quiz.noStudentProgress')}</p>
@@ -2261,7 +2291,7 @@ export default function QuizBuilderPage() {
             </div>
           ) : null}
           {examPanelActive && !showEditorDuringExam && pdfId && activeQuiz ? (
-            <QuizExamAccessPanel pdfId={pdfId} quizTitle={activeQuiz.title} endsAt={syncQuizEndsAt} onShowEditor={() => setShowEditorDuringExam(true)} />
+            <QuizExamAccessPanel pdfId={pdfId} quizTitle={activeQuiz.title} endsAt={syncQuizEndsAt} onShowEditor={() => setShowEditorDuringExam(true)} extendButton={extendExamButton} />
           ) : isFollowerTesting || !canEditQuiz ? null : (
           <>
           {examPanelActive ? (

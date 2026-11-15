@@ -178,3 +178,37 @@ test('a quiz that ran past its exam duration while the server was down ends on t
     await app.close();
   }
 });
+
+test('the owner can extend the exam by 30 minutes; students cannot; it needs a running quiz', async () => {
+  const pdfId = 'exam-dur-extend-01';
+  seedPdf(pdfId);
+  const app = await buildApp();
+  try {
+    const quizId = ((await saveQuiz(app, pdfId, { exam_duration_minutes: 10 })).json() as { id: number }).id;
+    const extend = (headers: Record<string, string>, payload: Record<string, unknown> = {}) =>
+      app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/sync/quiz/extend`, headers, payload });
+    assert.equal((await extend(OWNER)).statusCode, 409, 'no running quiz yet');
+
+    await startQuiz(app, pdfId, quizId);
+    const before = Date.parse(String((await studentState(app, pdfId)).quiz_ends_at));
+    assert.equal((await extend(STUDENT)).statusCode, 403);
+
+    const resp = await extend(OWNER);
+    assert.equal(resp.statusCode, 200, resp.body);
+    const after = Date.parse((resp.json() as { quiz_ends_at: string }).quiz_ends_at);
+    assert.equal(after - before, 30 * 60_000);
+    assert.equal(Date.parse(String((await studentState(app, pdfId)).quiz_ends_at)), after, 'students see the new end time');
+    const persisted = db.prepare(`SELECT quiz_ends_at FROM pdf_sync_sessions WHERE pdf_id = ?`).get(pdfId) as { quiz_ends_at: string };
+    assert.equal(Date.parse(persisted.quiz_ends_at), after);
+
+    // 時間已到：伺服器先結束測驗，延長就太晚了。
+    const session = __getSyncSessionForTest(pdfId);
+    assert.ok(session);
+    session.quizEndsAt = Date.now() - 1_000;
+    assert.equal((await extend(OWNER)).statusCode, 409);
+    assert.equal((await studentState(app, pdfId)).quiz_mode, false);
+  } finally {
+    cleanup(pdfId);
+    await app.close();
+  }
+});

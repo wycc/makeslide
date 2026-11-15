@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { fetchQuizAccessCode, type QuizAccessCodeResponse } from '../lib/api';
 import { useI18n } from '../i18n';
 import { usePollJoinQrCode } from '../pages/play/usePollJoinQrCode';
@@ -26,11 +26,14 @@ export function QuizExamAccessPanel({
   quizTitle,
   endsAt,
   onShowEditor,
+  extendButton,
 }: {
   pdfId: string;
   quizTitle: string;
   endsAt: string | null;
   onShowEditor: () => void;
+  /** 「延長 30 分鐘」按鈕；沒給就不顯示。 */
+  extendButton?: React.ReactNode;
 }): JSX.Element {
   const { t } = useI18n();
   const [now, setNow] = useState(() => new Date());
@@ -43,24 +46,34 @@ export function QuizExamAccessPanel({
     return () => window.clearInterval(timer);
   }, []);
 
-  const expiresAtMs = access ? Date.parse(access.expires_at) : 0;
+  // 每次抓完都排下一次：換碼時刻（多等 0.5 秒避開邊界），最長 15 秒保險抓一次（電腦休眠、時鐘誤差）。
+  // 不能把下一次排程綁在 expires_at 的變化上：同一時段內重抓拿到的 expires_at 一樣，排程就會停掉，
+  // 畫面一直停在舊碼（e2e 換碼檢查抓到過）。
   useEffect(() => {
     let cancelled = false;
-    const load = () => {
-      void fetchQuizAccessCode(pdfId)
-        .then((res) => { if (!cancelled) { setAccess(res); setLoadFailed(false); } })
-        .catch(() => { if (!cancelled) setLoadFailed(true); });
+    let timer: number | undefined;
+    const load = async () => {
+      let nextMs = 5_000;
+      try {
+        const res = await fetchQuizAccessCode(pdfId);
+        if (cancelled) return;
+        setAccess(res);
+        setLoadFailed(false);
+        nextMs = Date.parse(res.expires_at) - Date.now() + 500;
+      } catch {
+        if (cancelled) return;
+        setLoadFailed(true);
+      }
+      timer = window.setTimeout(() => void load(), Math.min(Math.max(nextMs, 500), 15_000));
     };
-    load();
-    // 到換碼時刻（多等 0.5 秒避開邊界）重新抓；另每 15 秒保險抓一次（電腦休眠、時鐘誤差）。
-    const untilChange = expiresAtMs ? Math.max(500, expiresAtMs - Date.now() + 500) : 15_000;
-    const changeTimer = window.setTimeout(load, Math.min(untilChange, 15_000));
+    void load();
     return () => {
       cancelled = true;
-      window.clearTimeout(changeTimer);
+      window.clearTimeout(timer);
     };
-  }, [pdfId, expiresAtMs]);
+  }, [pdfId]);
 
+  const expiresAtMs = access ? Date.parse(access.expires_at) : 0;
   const secondsLeft = expiresAtMs ? Math.max(0, Math.ceil((expiresAtMs - now.getTime()) / 1000)) : null;
 
   return (
@@ -105,7 +118,12 @@ export function QuizExamAccessPanel({
             <p className="text-sm text-fuchsia-100/80">{t('quiz.examPanel.nowLabel')}</p>
             <p className="font-mono text-5xl font-bold tabular-nums text-slate-50 sm:text-6xl" data-testid="exam-clock">{clockText(now)}</p>
           </div>
-          {endsAt ? <p className="text-sm text-amber-200">{t('quiz.examPanel.endsAt').replace('{time}', hmText(endsAt))}</p> : null}
+          {endsAt ? (
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <p className="text-base text-amber-200" data-testid="exam-ends-at">{t('quiz.examPanel.endsAt').replace('{time}', hmText(endsAt))}</p>
+              {extendButton}
+            </div>
+          ) : null}
         </div>
       </div>
     </section>
