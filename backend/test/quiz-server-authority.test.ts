@@ -272,3 +272,48 @@ test('#16 restarting the same quiz also auto-submits the previous session drafts
     await app.close();
   }
 });
+
+test('a late "not submitted" progress report cannot flip a submitted student back to answering; the attempt itself marks them submitted', async () => {
+  // 60 人同時作答模擬：學生端進度回報亂序到達，交卷前的「答 3 題、未交卷」晚到，老師名單顯示作答中。
+  seedPdf('qsa-progress-order-01');
+  const app = await buildApp();
+  try {
+    const quizId = await createQuiz(app, 'qsa-progress-order-01');
+    const sessionId = await startQuiz(app, 'qsa-progress-order-01', quizId);
+    const report = (answered: number, submitted: boolean) => app.inject({
+      method: 'POST',
+      url: '/api/pdfs/qsa-progress-order-01/sync/quiz/progress',
+      headers: STUDENT,
+      payload: { client_id: 'stu-order', user_code: 'S777', quiz_id: quizId, answered_count: answered, total_questions: 2, submitted },
+    });
+    const teacherRow = async () => {
+      const state = await studentState(app, 'qsa-progress-order-01', 'master-1', OWNER);
+      return (state.quiz_progress as Array<{ client_id: string; answered_count: number; submitted: boolean }>).find((p) => p.client_id === 'stu-order');
+    };
+    assert.equal((await report(1, false)).statusCode, 200);
+    assert.deepEqual(await teacherRow().then((p) => p && [p.answered_count, p.submitted]), [1, false]);
+
+    // 交卷本身就把名單標成已交卷、題數更新（學生端最後一筆回報可能根本沒送到：分頁已關）。
+    const sent = await submit(app, 'qsa-progress-order-01', quizId, sessionId, 'stu-order', STUDENT, { q1: [1], q2: [0] }, 'S777');
+    assert.equal(sent.statusCode, 201, sent.body);
+    assert.deepEqual(await teacherRow().then((p) => p && [p.answered_count, p.submitted]), [2, true], 'attempt marks the row submitted');
+
+    // 交卷前送出、晚到的舊回報：不能翻回作答中，也不能把題數改小。
+    assert.equal((await report(1, false)).statusCode, 200);
+    assert.deepEqual(await teacherRow().then((p) => p && [p.answered_count, p.submitted]), [2, true], 'stale report does not revert');
+
+    // 老師允許重進後，學生真的回到作答中（不受上面的保護影響）。
+    assert.equal((await grantReentry(app, 'qsa-progress-order-01', quizId, 'stu-order', OWNER)).statusCode, 200);
+    const consumed = await app.inject({
+      method: 'POST',
+      url: '/api/pdfs/qsa-progress-order-01/sync/quiz/progress',
+      headers: STUDENT,
+      payload: { client_id: 'stu-order', user_code: 'S777', quiz_id: quizId, answered_count: 2, total_questions: 2, submitted: false, reentry_allowed: false },
+    });
+    assert.equal(consumed.statusCode, 200, consumed.body);
+    assert.equal(await teacherRow().then((p) => p?.submitted), false, 'after re-entry the student is answering again');
+    await endQuiz(app, 'qsa-progress-order-01');
+  } finally {
+    await app.close();
+  }
+});

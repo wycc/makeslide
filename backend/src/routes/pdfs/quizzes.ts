@@ -19,7 +19,7 @@ import { essayPhotoFilename, clampEssayScore, gradeEssayAnswer, processEssayPhot
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema } from './shared';
 import { QUIZ_MARKDOWN_PROMPT } from '../../services/quizPromptFormat';
-import { DEFAULT_EXAM_DURATION_MINUTES, MAX_EXAM_DURATION_MINUTES, getLiveActiveQuizId, getLiveQuizSession, onQuizSessionEnded, quizAccessDenied } from './sync';
+import { DEFAULT_EXAM_DURATION_MINUTES, MAX_EXAM_DURATION_MINUTES, getLiveActiveQuizId, getLiveQuizSession, markQuizProgressSubmitted, onQuizSessionEnded, quizAccessDenied } from './sync';
 import { listStudentAttempts } from '../../services/quizAttemptIdentity';
 
 // Stricter variant for this file's one destructive/irreversible route (deleting a quiz set
@@ -998,6 +998,12 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       )
       .get(body.data.session_id, body.data.client_id) as QuizAttemptRow;
     const displayName = row.sub ? getAccountDisplayNames([row.sub]).get(row.sub) ?? null : null;
+    markQuizProgressSubmitted(
+      parsed.data.id,
+      parsed.data.quizId,
+      body.data.client_id,
+      Object.values(body.data.answers).filter((picked) => Array.isArray(picked) && picked.length > 0).length,
+    );
     return reply.code(201).send(rowToQuizAttempt(row, displayName));
   });
 
