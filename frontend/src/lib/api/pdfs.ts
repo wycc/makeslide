@@ -33,6 +33,7 @@ import type { SentenceTimelineItem } from '../subtitles';
 import type { PageElement } from '../pageElements';
 import { ApiError, isApiErrorBody, parseErrorBody } from './common';
 import { filenameFromContentDisposition } from '../contentDisposition';
+import { SHARE_TOKEN_HEADER, shareTokenForApiUrl } from '../shareTokenFetch';
 
 export async function fetchPdfs(): Promise<PdfListItem[]> {
   const resp = await fetch('api/pdfs');
@@ -2641,6 +2642,9 @@ export function postFormWithProgress(url: string, form: FormData, onProgress?: (
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
+    // installShareTokenFetch 只包了 fetch；XHR 要自己帶分享 token，否則經分享連結進來的學生上傳會 403。
+    const shareToken = shareTokenForApiUrl(url);
+    if (shareToken) xhr.setRequestHeader(SHARE_TOKEN_HEADER, shareToken);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(Math.min(1, e.loaded / e.total)); };
     xhr.upload.onload = () => onProgress(1);
     xhr.onload = () => {

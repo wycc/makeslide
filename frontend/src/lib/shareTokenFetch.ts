@@ -8,7 +8,8 @@ import { readShareToken } from './followerSession';
  * 一直停在「載入簡報中…」，根本不能作答。播放頁已把 token 記在這個分頁的 sessionStorage
  *（rememberShareToken），這裡在 fetch 層統一補上，不必逐一修改每個 API 函式。
  */
-const HEADER = 'x-makeslide-share-token';
+export const SHARE_TOKEN_HEADER = 'x-makeslide-share-token';
+const HEADER = SHARE_TOKEN_HEADER;
 const PDF_API = /(?:^|\/)api\/pdfs\/([^/?#]+)/;
 
 /** 這個請求網址是哪份簡報的 API，以及這個分頁記住的分享 token；不適用時回 null。 */
