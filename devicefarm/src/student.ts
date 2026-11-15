@@ -29,7 +29,8 @@ async function createBrowser(mode: Mode, startUrl: string): Promise<Browser> {
         browserName: 'chrome',
         'goog:chromeOptions': {
           mobileEmulation: { deviceName: 'Pixel 7' },
-          args: process.env.DF_HEADED ? [] : ['--headless=new'],
+          // 本機沒有真的相機：用 Chrome 的假相機（彩色測試畫面）並自動允許權限，只為了檢查腳本流程。
+          args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...(process.env.DF_HEADED ? [] : ['--headless=new'])],
         },
       },
     });
@@ -63,7 +64,7 @@ export class Student {
     readonly browser: Browser,
     readonly mode: Mode,
     private readonly baseUrl: string,
-    private readonly outDir: string,
+    readonly outDir: string,
   ) {}
 
   get platform(): Platform | 'local' { return this.mode.kind === 'device' ? this.mode.platform : 'local'; }
@@ -151,6 +152,9 @@ export class Student {
     if (!href.startsWith(new URL(this.baseUrl).origin)) throw new Error(`登入 cookie 沒有生效，被導到 ${href.split('?')[0]}`);
     if (this.mode.kind === 'device' && this.mode.platform === 'ios' && this.iosBackMethod === null) {
       this.backCalibration = await this.calibrateIosBack();
+      // 校正按的返回鍵可能多退一步，退回寫 cookie 用的 /api/health；確認還在首頁，不是就重開。
+      const where = await this.browser.execute(() => window.location.pathname + window.location.hash).catch(() => '');
+      if (!where.startsWith('/#/')) await this.gotoSite(`${this.baseUrl}/#/`);
     }
     // 站內換頁（與學生點連結相同），上一頁才有地方可回。
     await this.browser.execute((hash: string) => { window.location.hash = hash; }, `#/play/${deckId}/quizzes`);
@@ -175,6 +179,62 @@ export class Student {
     const el = await this.browser.$(buttonXPath(text));
     await el.waitForEnabled({ timeout });
     await el.click();
+  }
+
+  /** 按鈕文字含圖示（例如「📷 開啟相機」）時用包含比對。 */
+  async clickButtonContaining(text: string, timeout = 30_000): Promise<void> {
+    const el = await this.browser.$(`//button[contains(normalize-space(.), "${text}")]`);
+    await el.waitForEnabled({ timeout });
+    await el.click();
+  }
+
+  /**
+   * 相機權限：getUserMedia 會跳出系統層的對話框（Android Chrome 的網站權限、可能再加上 Android 系統
+   * 給 Chrome 的相機權限；iOS Safari 的「要求取用相機」），網頁 context 看不到，要切到 NATIVE_APP 去按。
+   * 回傳按了哪些按鈕（寫進報告）；本機模式由 Chrome 參數自動允許。
+   */
+  async grantCameraPermission(waitMs = 15_000): Promise<string[]> {
+    if (this.mode.kind === 'local') return [];
+    const ios = this.mode.platform === 'ios';
+    const labels = ['While using the app', 'Only this time', 'Allow this time', 'Allow', 'ALLOW', '使用應用程式時', '僅允許這一次', '這次允許', '允許'];
+    const pressed: string[] = [];
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      const ready = await this.browser.execute(() => {
+        const v = document.querySelector('video');
+        return Boolean(v && v.videoWidth > 0);
+      }).catch(() => false);
+      if (ready) break;
+      const hit = await this.native(async () => {
+        for (const label of labels) {
+          const sel = ios
+            ? `-ios predicate string:type == "XCUIElementTypeButton" AND (label == "${label}" OR name == "${label}")`
+            : `android=new UiSelector().clickable(true).textMatches("(?i)^${label}$")`;
+          const el = await this.browser.$(sel);
+          if (await el.isExisting().catch(() => false)) {
+            await el.click().catch(() => undefined);
+            return label;
+          }
+        }
+        return null;
+      }).catch(() => null);
+      if (hit) { pressed.push(hit); await sleep(1500); continue; }
+      await sleep(1000);
+    }
+    return pressed;
+  }
+
+  /** 相機預覽的實際解析度（還沒有畫面時為 null）。 */
+  async videoSize(): Promise<{ width: number; height: number } | null> {
+    return this.browser.execute(() => {
+      const v = document.querySelector('video');
+      return v && v.videoWidth > 0 ? { width: v.videoWidth, height: v.videoHeight } : null;
+    });
+  }
+
+  /** 已拍下、等待上傳的作答照片張數。 */
+  async photoCount(): Promise<number> {
+    return this.browser.execute(() => document.querySelectorAll('img[alt^="answer-"]').length);
   }
 
   async buttonVisible(text: string): Promise<boolean> {

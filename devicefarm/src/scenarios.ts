@@ -4,6 +4,8 @@
  *   伺服器有作答草稿；交卷後解除。
  * - pull-refresh：作答中下拉頁面不會重新整理（重新整理在嚴格模式會鎖卷）。
  * - teacher-end：作答中老師結束測驗，學生回到播放頁，答案自動交到伺服器。
+ * - essay-photo：問答題拍照上傳——開啟 App 內相機（允許權限）、拍兩張、上傳；權限對話框不算離開、
+ *   沒被鎖卷；老師端拿得到照片（存進報告資料夾，可以看手機實際拍到什麼）。
  *
  * 每項檢查都記錄下來而不是遇錯就停，一次跑完就能看到這支手機的完整狀況。
  */
@@ -33,8 +35,8 @@ type Scenario = (ctx: Ctx) => Promise<void>;
 const QUESTIONS = (prefix: string, n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: `q${i + 1}`, text: `第 ${i + 1} 題`, options: ['A', 'B', 'C'].map((l) => `${prefix}${i + 1}-${l}`) }));
 
-async function startAnswering(ctx: Ctx, title: string, prefix: string, n: number) {
-  const { deckId, quizId } = await ctx.teacher.createQuizDeck(title, QUESTIONS(prefix, n));
+async function startAnswering(ctx: Ctx, title: string, prefix: string, n: number, essays: Array<{ id: string; text: string }> = []) {
+  const { deckId, quizId } = await ctx.teacher.createQuizDeck(title, QUESTIONS(prefix, n), essays);
   await ctx.teacher.startQuiz(deckId, quizId);
   await ctx.student.loginAndOpenQuiz(studentAccount(ctx.tag), ctx.target.sessionSecret, deckId, `DF${ctx.tag.slice(-4)}`);
   await ctx.student.step('開啟測驗頁');
@@ -128,7 +130,82 @@ const teacherEnd: Scenario = async (ctx) => {
   check('伺服器有 1 份作答且答案正確', attempts.length === 1 && JSON.stringify(attempts[0]?.answers) === JSON.stringify({ q1: [0] }), attempts);
 };
 
-export const SCENARIOS: Record<string, Scenario> = { 'nav-lock': navLock, 'pull-refresh': pullRefresh, 'teacher-end': teacherEnd };
+const essayPhoto: Scenario = async (ctx) => {
+  const { student, check, teacher } = ctx;
+  const { deckId, quizId } = await startAnswering(ctx, 'Device Farm 拍照上傳', 'F', 1, [{ id: 'e1', text: '請在紙上寫下你的名字後拍照上傳' }]);
+  const fullscreenAtStart = await student.isFullscreen();
+  await student.choose('F1-A');
+
+  // 1. 開啟相機＋系統權限對話框
+  await student.clickButtonContaining('開啟相機');
+  const pressed = await student.grantCameraPermission();
+  ctx.note(pressed.length ? `相機權限對話框：依序按了「${pressed.join('」→「')}」` : '沒有出現需要按的相機權限對話框（已授權或自動允許）');
+  let size = null as { width: number; height: number } | null;
+  for (let i = 0; i < 20 && !size; i++) { size = await student.videoSize(); if (!size) await sleep(500); }
+  await student.step('開啟相機之後');
+  const cameraError = (await student.textVisible('無法存取相機')) || (await student.textVisible('不支援 App 內相機'));
+  check('App 內相機有畫面', Boolean(size), size ?? (cameraError ? '頁面顯示相機錯誤' : '沒有畫面'));
+  if (size) ctx.note(`相機預覽解析度 ${size.width}×${size.height}`);
+  if (!size) return;
+
+  // 2. 權限對話框不能被當成離開（監考豁免）
+  const returned = await student.returnIfAway();
+  if (returned) ctx.note('權限對話框後出現離開倒數畫面，已按返回');
+  check('開相機後沒有出現離開倒數', !returned);
+  check('開相機後沒有被鎖卷', !(await student.textVisible('本次測驗已結束')));
+  if (fullscreenAtStart) ctx.note(`開相機後${(await student.isFullscreen()) ? '仍在' : '已離開'}全螢幕`);
+
+  // 3. 拍兩張
+  await student.clickButtonContaining('拍照');
+  await sleep(1200);
+  await student.clickButtonContaining('拍照');
+  let photos = 0;
+  for (let i = 0; i < 10 && photos < 2; i++) { photos = await student.photoCount(); if (photos < 2) await sleep(500); }
+  await student.step('拍兩張照片');
+  check('拍了 2 張照片（預覽縮圖）', photos === 2, photos);
+
+  // 4. 上傳（伺服器收到後才回應，含 AI 閱卷，可能要數十秒）
+  await student.clickButtonContaining('上傳作答照片');
+  let uploaded = false;
+  for (let i = 0; i < 120 && !uploaded; i++) {
+    uploaded = await student.textVisible('已上傳並送交評分');
+    if (!uploaded && (await student.textVisible('上傳失敗'))) break;
+    if (!uploaded) await sleep(1000);
+  }
+  await student.step('上傳之後');
+  check('學生畫面顯示已上傳', uploaded, uploaded ? undefined : (await student.textVisible('上傳失敗')) ? '顯示上傳失敗' : '等候 120 秒仍未完成');
+
+  // 5. 老師端：照片真的到了伺服器
+  const answers = await teacher.essayAnswers(deckId, quizId);
+  const mine = answers.find((a) => a.question_id === 'e1');
+  check('老師端看得到 1 份問答題作答、2 張照片', answers.length === 1 && mine?.photo_count === 2, answers);
+  if (mine) {
+    for (let i = 0; i < mine.photo_count; i++) {
+      const jpeg = await teacher.essayPhoto(deckId, quizId, mine.id, i);
+      const file = path.join(student.outDir, `uploaded-photo-${i + 1}.jpg`);
+      fs.writeFileSync(file, jpeg);
+      // 機房裡的手機鏡頭常被遮住，拍出全黑的照片只有 2 KB 左右，所以只檢查是有效的 JPEG。
+      check(`第 ${i + 1} 張照片可下載（JPEG）`, jpeg.length > 500 && jpeg[0] === 0xff && jpeg[1] === 0xd8, `${jpeg.length} bytes`);
+      if (jpeg.length < 4000) ctx.note(`第 ${i + 1} 張照片只有 ${jpeg.length} bytes，畫面幾乎全黑（機房手機鏡頭被遮住，非程式問題）`);
+    }
+    ctx.note(`AI 評分：${mine.ai_score ?? '沒有分數（閱卷未設定或失敗，與上傳無關）'}`);
+  }
+  const progress = await teacher.progress(deckId);
+  const leaves = progress.flatMap((p) => p.leaves ?? []);
+  check('老師端沒有離開紀錄（開相機不算離開）', leaves.length === 0, leaves);
+  check('老師端沒有「相機無法使用」標記', progress.every((p) => !p.camera_error), progress.map((p) => p.camera_error));
+
+  // 6. 交卷
+  await student.clickButton('完成作答並離開');
+  for (const label of ['確定離開', '確認，仍要交卷']) {
+    if (await student.buttonVisible(label)) { await student.clickButton(label, 5000); break; }
+  }
+  await sleep(3000);
+  check('交卷後看到完成畫面', await student.textVisible('你已完成作答'));
+  await student.step('交卷');
+};
+
+export const SCENARIOS: Record<string, Scenario> = { 'nav-lock': navLock, 'pull-refresh': pullRefresh, 'teacher-end': teacherEnd, 'essay-photo': essayPhoto };
 
 export async function runScenario(name: string, browser: Browser, mode: Mode, target: TargetConfig, outDir: string, tag: string): Promise<ScenarioResult> {
   const dir = path.join(outDir, name);
