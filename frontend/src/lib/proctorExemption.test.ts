@@ -52,8 +52,8 @@ test('the essay camera is wrapped, and the proctor gate honours the exemption an
   const essay = fs.readFileSync(path.join(dir, '..', 'components', 'EssayAnswerUploader.tsx'), 'utf8');
   const gate = fs.readFileSync(path.join(dir, '..', 'components', 'QuizProctorGate.tsx'), 'utf8');
   assert.match(essay, /withProctorExemption\(\(\) =>\s*navigator\.mediaDevices\.getUserMedia/);
-  const leave = /const handleLeave = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[/.exec(gate)?.[1] ?? '';
-  assert.match(leave, /if \(isProctorExempt\(now\)\) return;/);
+  const leave = /const handleLeave = useCallback\(\((?:leftAt\?: number)?\) => \{([\s\S]*?)\n  \}, \[/.exec(gate)?.[1] ?? '';
+  assert.match(leave, /if \(isProctorExempt\((?:now|at)\)\) return;/);
   assert.match(gate, /onProctorExemptionEnd\(/);
   assert.match(gate, /if \(document\.hidden \|\| !document\.hasFocus\(\)\) \{ handleLeave\(\); return; \}/, 'really switched away → counted as usual');
   assert.match(gate, /addEventListener\('pointerdown', restoreOnTap, true\)/, 'fullscreen comes back on the next tap');

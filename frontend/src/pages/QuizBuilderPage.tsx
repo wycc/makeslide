@@ -541,6 +541,9 @@ export default function QuizBuilderPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuiz?.id, activeQuiz?.shuffle_questions]);
 
+  // 監考記下的最新離開紀錄（見 handleQuizLeavesChange）；一般進度回報也一起帶上。
+  const latestLeavesRef = useRef<{ sessionKey: string; leaves: SyncQuizLeave[]; seq: number } | null>(null);
+
   useEffect(() => {
     if (!pdfId || !isFollowerTesting || !activeQuiz) return;
     // 本次測驗對這位學生已結束（違規被鎖定或已完成離開）：仍回報，但一律以 submitted:true 回報。
@@ -559,11 +562,15 @@ export default function QuizBuilderPage() {
     }
     const timer = window.setTimeout(() => {
       lastReportedProgressRef.current = { quizId: activeQuiz.id, answeredCount, submitted };
+      const latestLeaves = latestLeavesRef.current;
       void reportOwnProgress(pdfId, clientId, {
         quiz_id: activeQuiz.id,
         answered_count: answeredCount,
         total_questions: totalQuestions,
         submitted,
+        ...(latestLeaves && latestLeaves.sessionKey === `${activeQuiz.id}:${syncQuizSessionId ?? ''}` && latestLeaves.leaves.length > 0
+          ? { leaves: latestLeaves.leaves }
+          : {}),
       }).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
@@ -864,20 +871,40 @@ export default function QuizBuilderPage() {
 
   // 監考記下的離開紀錄：立刻連同目前進度回報，老師端「測驗中的學員」即時看到離開次數與時間。
   // 後端以離開時間合併，所以每次送完整清單即可（重整後的新清單也不會洗掉先前的紀錄）。
+  // 送失敗要重送：手機從背景切回來時網路常常還沒恢復，「已返回」那一次回報最容易失敗；原本失敗就丟掉，
+  // 之後的進度回報又不帶離開紀錄，老師端就永遠顯示「尚未返回」（使用者回報，2026-11-15）。
+  // 最新清單另記在 ref，一般的進度回報也一起帶上，當作第二道保險。
+  const leavesRetryTimerRef = useRef<number | null>(null);
+  useEffect(() => () => { if (leavesRetryTimerRef.current) window.clearTimeout(leavesRetryTimerRef.current); }, []);
   const handleQuizLeavesChange = useCallback((leaves: SyncQuizLeave[]) => {
     if (!pdfId || !activeQuiz) return;
-    if (isQuizSessionEnded(`${activeQuiz.id}:${syncQuizSessionId ?? ''}`)) return;
+    const sessionKey = `${activeQuiz.id}:${syncQuizSessionId ?? ''}`;
+    if (isQuizSessionEnded(sessionKey)) return;
     const clientId = syncClientIdRef.current;
     if (!clientId) return;
+    const seq = (latestLeavesRef.current?.seq ?? 0) + 1;
+    latestLeavesRef.current = { sessionKey, leaves, seq };
+    if (leavesRetryTimerRef.current) { window.clearTimeout(leavesRetryTimerRef.current); leavesRetryTimerRef.current = null; }
     const totalQuestions = activeQuiz.questions.length;
     const answeredCount = countAnsweredQuestions(activeQuiz.questions, studentAnswers);
-    void reportOwnProgress(pdfId, clientId, {
-      quiz_id: activeQuiz.id,
-      answered_count: answeredCount,
-      total_questions: totalQuestions,
-      submitted: totalQuestions > 0 && answeredCount >= totalQuestions,
-      leaves,
-    }).catch(() => {});
+    const quizId = activeQuiz.id;
+    const send = (attempt: number) => {
+      void reportOwnProgress(pdfId, clientId, {
+        quiz_id: quizId,
+        answered_count: answeredCount,
+        total_questions: totalQuestions,
+        submitted: totalQuestions > 0 && answeredCount >= totalQuestions,
+        leaves,
+      }).catch(() => {
+        // 已有更新的清單（它會自己送）、場次已結束或重試太多次就停。
+        if (latestLeavesRef.current?.seq !== seq || isQuizSessionEnded(sessionKey) || attempt >= 12) return;
+        leavesRetryTimerRef.current = window.setTimeout(() => {
+          leavesRetryTimerRef.current = null;
+          send(attempt + 1);
+        }, Math.min(2_000 * 2 ** attempt, 30_000));
+      });
+    };
+    send(0);
   }, [activeQuiz, pdfId, studentAnswers, syncQuizSessionId, reportOwnProgress]);
 
   const handleForceSubmitQuiz = useCallback(() => {

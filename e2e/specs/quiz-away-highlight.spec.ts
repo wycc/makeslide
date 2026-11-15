@@ -8,6 +8,7 @@ import { test, expect } from '../harness/fixtures';
 import { loginAs, authHeaderFor, type E2EAccount } from '../harness/session';
 
 const LETTERS = ['A', 'B', 'C'];
+const AWAY_HOLD_MS = 3_000;
 const optionText = (q: number, opt: number) => `H${q}-${LETTERS[opt]}`;
 
 test.describe('離開畫面底色', () => {
@@ -102,6 +103,8 @@ test.describe('離開畫面底色', () => {
       await expect(row('HL-STAY')).not.toHaveAttribute('data-away', 'true');
       await teacher.screenshot({ path: test.info().outputPath('teacher-away-row.png'), fullPage: true });
 
+      // 離開久一點：期間老師端／學生端輪詢與畫面更新都會發生，回來時仍要補上返回時間。
+      await new Promise((r) => setTimeout(r, AWAY_HOLD_MS));
       evidence.step('HL-AWAY 回來：底色恢復');
       await flip(pages[0], false);
       const back = pages[0].getByRole('button', { name: '返回全螢幕繼續作答' });
@@ -109,6 +112,27 @@ test.describe('離開畫面底色', () => {
       await expect(row('HL-AWAY')).not.toHaveAttribute('data-away', 'true', { timeout: 30_000 });
       await expect(row('HL-AWAY').getByText('離開畫面中')).toHaveCount(0);
       expect(await row('HL-AWAY').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(stayBg);
+
+      // 手機從背景切回來時網路常常還沒恢復，第一個請求會失敗。回來的那次回報（帶 away_ms）丟掉一次，
+      // 老師端仍要在稍後看到學生已回來，不能永遠停在「尚未返回」。
+      evidence.step('HL-AWAY 再離開一次，回來時「已返回」回報第一次送失敗：老師端仍要恢復');
+      await flip(pages[0], true);
+      await expect(row('HL-AWAY')).toHaveAttribute('data-away', 'true', { timeout: 30_000 });
+      let dropped = 0;
+      await pages[0].route('**/sync/quiz/progress', async (route) => {
+        const body = route.request().postData() ?? '';
+        if (dropped === 0 && /"away_ms":\d/.test(body) && !/"away_ms":null/.test(body)) {
+          dropped += 1;
+          await route.abort('internetdisconnected');
+          return;
+        }
+        await route.continue();
+      });
+      await flip(pages[0], false);
+      if (await back.isVisible().catch(() => false)) await back.click();
+      await expect.poll(() => dropped, { timeout: 10_000 }).toBe(1);
+      await expect(row('HL-AWAY'), '回報失敗後重送，老師端恢復').not.toHaveAttribute('data-away', 'true', { timeout: 30_000 });
+      await expect(row('HL-AWAY').getByText('尚未返回')).toHaveCount(0);
     } finally {
       for (const ctx of contexts) await ctx.close().catch(() => undefined);
     }
