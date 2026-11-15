@@ -32,7 +32,7 @@ test('the finish dialog lists unanswered questions (choices and essays) before s
 });
 
 test('ended screens offer re-downloading the receipt', () => {
-  assert.match(SRC, /endedExtra=\{renderAnswerReceiptStatus\(\)\}/);
+  assert.match(SRC, /endedExtra=\{\([\s\S]*?\{renderAnswerReceiptStatus\(\)\}[\s\S]*?\)\}/);
   assert.equal((GATE.match(/\{endedExtra\}/g) ?? []).length, 2, 'completed and locked screens');
 });
 

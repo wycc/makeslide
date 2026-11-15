@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { uploadEssayAnswer } from '../lib/api';
 import { withProctorExemption } from '../lib/proctorExemption';
+import { UploadProgressBar } from './QuizUploadProgress';
 import type { SyncCameraError } from '../types';
 
 export interface EssayAnswerUploaderProps {
@@ -40,6 +41,15 @@ export function EssayAnswerUploader({ pdfId, quizId, questionId, clientId, sessi
   const { t } = useI18n();
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [status, setStatus] = useState<Status>('idle');
+  // 上傳進度 0～1；傳完（1）之後伺服器還要處理與 AI 閱卷，畫面改說「處理中」。
+  const [progress, setProgress] = useState(0);
+  // 上傳中關掉分頁照片就沒送到：讓瀏覽器跳出確認。
+  useEffect(() => {
+    if (status !== 'uploading') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [status]);
 
   // 即時相機狀態。
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -142,9 +152,10 @@ export function EssayAnswerUploader({ pdfId, quizId, questionId, clientId, sessi
   const onUpload = useCallback(async () => {
     if (!pdfId || !sessionId || photos.length === 0) return;
     setStatus('uploading');
+    setProgress(0);
     try {
       const code = await resolveCode();
-      await uploadEssayAnswer(pdfId, quizId, { client_id: clientId, session_id: sessionId, code, question_id: questionId, photos: photos.map((p) => p.file) });
+      await uploadEssayAnswer(pdfId, quizId, { client_id: clientId, session_id: sessionId, code, question_id: questionId, photos: photos.map((p) => p.file) }, setProgress);
       setStatus('done');
       onUploaded?.(photos.map((p) => p.file));
     } catch {
@@ -257,6 +268,21 @@ export function EssayAnswerUploader({ pdfId, quizId, questionId, clientId, sessi
         {status === 'done' ? <span className="text-xs text-emerald-300">{t('quiz.essay.uploadedHint')}</span> : null}
         {status === 'error' ? <span className="text-xs text-rose-300">{t('quiz.essay.uploadFailed')}</span> : null}
       </div>
+      {status === 'uploading' ? (
+        <div className="mt-2 space-y-1" role="status" data-testid="essay-upload-progress">
+          <UploadProgressBar fraction={progress} className="max-w-sm" />
+          <p className="text-xs font-semibold text-amber-200">
+            {progress >= 1
+              ? t('quiz.essay.processing')
+              : t('quiz.essay.uploadingProgress').replace('{percent}', String(Math.round(progress * 100)))}
+          </p>
+        </div>
+      ) : photos.length > 0 && status !== 'done' ? (
+        // 拍好了但還沒上傳：提醒要按上傳、完成前別關頁（拍了沒上傳的照片只在這支手機的記憶體裡）。
+        <p className="mt-2 text-xs font-semibold text-amber-200" data-testid="essay-pending-hint">
+          {t('quiz.essay.pendingHint').replace('{count}', String(photos.length))}
+        </p>
+      ) : null}
     </div>
   );
 }
