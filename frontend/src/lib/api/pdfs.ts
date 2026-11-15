@@ -2560,6 +2560,17 @@ export async function fetchQuizAccessCode(id: string): Promise<QuizAccessCodeRes
   return (await resp.json()) as QuizAccessCodeResponse;
 }
 
+/** 老師延長考試時間（預設 30 分鐘），回傳新的結束時刻。 */
+export async function extendQuizExam(id: string, minutes = 30): Promise<{ quiz_ends_at: string }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/extend`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ minutes }),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { quiz_ends_at: string };
+}
+
 /** 學生輸入考場驗證碼；錯誤時丟 ApiError（403 QUIZ_ACCESS_CODE_INVALID、429 QUIZ_ACCESS_CODE_RATE_LIMITED）。 */
 export async function verifyQuizAccessCode(id: string, clientId: string, code: string, userCode?: string): Promise<void> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/access-code/verify`, {

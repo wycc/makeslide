@@ -1077,6 +1077,28 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     });
   });
 
+  // 老師延長考試時間（預設 30 分鐘）：從目前的結束時刻往後延；已過時刻（伺服器還沒來得及結束）就從現在起算。
+  app.post('/api/pdfs/:id/sync/quiz/extend', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    const parsedBody = z.object({ minutes: z.number().int().min(1).max(MAX_EXAM_DURATION_MINUTES).default(30) }).safeParse(request.body ?? {});
+    if (!parsedParams.success || !parsedBody.success) {
+      return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid extend request'));
+    }
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    if (!hasOwnerAccess(request, id, pdfRow)) return reply.code(403).send(errorResponse('FORBIDDEN', '只有簡報擁有者可以延長考試時間'));
+    const session = getSession(id);
+    if (!quizInProgress(session)) return reply.code(409).send(errorResponse('QUIZ_NOT_ACTIVE', '目前沒有進行中的測驗'));
+    const now = nowMs();
+    // 上限：從現在起最多 MAX_EXAM_DURATION_MINUTES，避免連按把考試延到好幾天後。
+    const extended = Math.max(session.quizEndsAt ?? now, now) + parsedBody.data.minutes * 60_000;
+    session.quizEndsAt = Math.min(extended, now + MAX_EXAM_DURATION_MINUTES * 60_000);
+    session.updatedAt = nowIso();
+    upsertPersistedSession(session);
+    return reply.send({ quiz_ends_at: new Date(session.quizEndsAt).toISOString() });
+  });
+
   // 學生輸入考場驗證碼。接受目前與上一個時段的碼（剛好在輸入時換碼也不會失敗）。
   app.post('/api/pdfs/:id/sync/quiz/access-code/verify', async (request, reply) => {
     const parsedParams = IdParamSchema.safeParse(request.params);

@@ -128,4 +128,67 @@ test.describe('考試時間', () => {
       for (const ctx of contexts) await ctx.close().catch(() => undefined);
     }
   });
+  test('老師按「延長 30 分鐘」：結束時刻往後 30 分鐘，學生畫面同步更新', async ({ browser, api, stack, evidence }) => {
+    const teacherHeaders = { headers: authHeaderFor('teacher') };
+    const deckId = await api.createBlankDeck('延長考試時間');
+    expect((await api.request.patch(`/api/pdfs/${deckId}/visibility`, { ...teacherHeaders, data: { visibility: 'public' } })).ok()).toBe(true);
+    await api.post(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
+      title: '延長小考',
+      questions: [{ id: 'q1', type: 'single', question: '第 1 題', options: [{ text: 'Y1-A' }, { text: 'Y1-B' }], answer_indices: [0] }],
+      record_camera: false,
+    });
+    const quizUrl = `/#/play/${deckId}/quizzes`;
+    const contexts: BrowserContext[] = [];
+    const open = async (account: E2EAccount | 'teacher', code?: string) => {
+      const ctx = await (browser as Browser).newContext({ baseURL: stack.baseUrl, viewport: { width: 1440, height: 900 } });
+      contexts.push(ctx);
+      await loginAs(ctx, account, stack.baseUrl);
+      await ctx.addInitScript((c) => {
+        window.localStorage.setItem('makeslide.ui_language', 'zh-TW');
+        if (c) window.localStorage.setItem('makeslide.user_code', c);
+      }, code ?? null);
+      const page = await ctx.newPage();
+      await page.goto(quizUrl);
+      return page;
+    };
+    const later = (page: Page) => page.getByRole('button', { name: '暫時不設定' }).click({ timeout: 2_000 }).catch(() => undefined);
+    const minutesOf = (text: string) => { const m = /(\d{2}):(\d{2})/.exec(text); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
+    try {
+      const teacher = await open('teacher');
+      const start = teacher.getByRole('button', { name: '開始測驗', exact: true });
+      await expect(start).toBeVisible({ timeout: 60_000 });
+      await later(teacher);
+      const end = teacher.getByRole('button', { name: '結束', exact: true });
+      await expect(async () => {
+        await start.click();
+        await expect(end).toBeEnabled({ timeout: 3_000 });
+      }).toPass({ timeout: 30_000 });
+
+      const endsAt = teacher.getByTestId('exam-ends-at');
+      await expect(endsAt).toHaveText(/\d{2}:\d{2}/, { timeout: 15_000 });
+      const before = minutesOf((await endsAt.textContent()) ?? '');
+
+      const student = await open({ sub: 'extend-student', email: 'extend@e2e.local', name: 'extend' }, 'EXT-1');
+      const agree = student.getByRole('button', { name: '我已閱讀並同意，開始測驗' });
+      await expect(agree).toBeVisible({ timeout: 60_000 });
+      await later(student);
+      await agree.click();
+      const studentEnds = student.getByText(/考試將於 \d{2}:\d{2} 結束/);
+      await expect(studentEnds).toBeVisible({ timeout: 15_000 });
+
+      evidence.step('老師在考場畫面按「延長 30 分鐘」');
+      await teacher.getByTestId('exam-ends-at').locator('..').getByRole('button', { name: '延長 30 分鐘' }).click();
+      await expect.poll(async () => (minutesOf((await endsAt.textContent()) ?? '') - before + 1440) % 1440, { timeout: 10_000 }).toBe(30);
+      const after = (await endsAt.textContent()) ?? '';
+      evidence.note('結束時刻', { before, after });
+      await expect.poll(async () => (minutesOf((await studentEnds.textContent()) ?? '') - before + 1440) % 1440, { timeout: 10_000, message: '學生畫面同步更新' }).toBe(30);
+
+      evidence.step('學員名單旁的按鈕也能延長');
+      await teacher.getByText(/考試時間到 \d{2}:\d{2} 自動結束/).locator('..').getByRole('button', { name: '延長 30 分鐘' }).click();
+      await expect.poll(async () => (minutesOf((await endsAt.textContent()) ?? '') - before + 1440) % 1440, { timeout: 10_000 }).toBe(60);
+    } finally {
+      for (const ctx of contexts) await ctx.close().catch(() => undefined);
+    }
+  });
 });

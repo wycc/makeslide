@@ -35,3 +35,8 @@ test('access code strings exist in both languages', () => {
     }
   }
 });
+
+test('the exam room panel keeps refreshing the code: the next fetch is scheduled after every fetch, not tied to expires_at changing', () => {
+  assert.doesNotMatch(PANEL, /\[pdfId, expiresAtMs\]/, 'a deps-based schedule stops once a refetch returns the same expires_at');
+  assert.match(PANEL, /timer = window\.setTimeout\(\(\) => void load\(\), Math\.min\(Math\.max\(nextMs, 500\), 15_000\)\);/);
+});
