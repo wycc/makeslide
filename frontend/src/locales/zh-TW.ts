@@ -2969,6 +2969,7 @@ export const zhTW = {
   'quiz.cameraErrorUnsupported': '瀏覽器不支援',
   'quiz.cameraErrorDenied': '被拒絕或占用',
   'quiz.leaveAwaySeconds': '{seconds} 秒',
+  'quiz.studentAwayBadge': '離開畫面中',
   'quiz.leaveStillAway': '尚未返回',
   'quiz.countdownPrefix': '剩餘',
   'quiz.countdownSuffix': '秒',

@@ -18,7 +18,7 @@ import { isBlankAnswerSheet } from '../lib/quizAnswerDraft';
 import { enqueuePendingAttempt, hasPendingAttempt, listPendingAttempts, removePendingAttempt } from '../lib/quizPendingAttempts';
 import { EssayAnswersPanel } from '../components/EssayAnswersPanel';
 import { formatRelativeTime, buildRelativeTimeLabels } from '../lib/relativeTime';
-import { summarizeQuizProgress } from '../lib/quizProgress';
+import { isStudentAway, summarizeQuizProgress } from '../lib/quizProgress';
 import { toggleAnswerIndex } from '../lib/toggleAnswerIndex';
 import { countAnsweredQuestions } from '../lib/countAnsweredQuestions';
 import { allQuestionsComplete } from '../lib/quizValidation';
@@ -1966,12 +1966,21 @@ export default function QuizBuilderPage() {
                 <ul className={studentsExpanded ? 'mt-3 grid grid-cols-2 gap-2' : 'mt-2 space-y-2'}>
                   {shown.map((p) => {
                     const ratio = p.total_questions > 0 ? Math.min(1, p.answered_count / p.total_questions) : 0;
+                    // 正離開測驗畫面（切走、關掉、鎖螢幕）的學生整列換底色，老師一眼看得出來；回來後恢復。
+                    const away = isStudentAway(p);
                     return (
-                      <li key={p.client_id} className={`rounded-md border border-slate-700 bg-slate-950 px-2 ${studentsExpanded ? 'py-1 text-sm' : 'py-2 text-xs'}`}>
+                      <li
+                        key={p.client_id}
+                        data-away={away ? 'true' : undefined}
+                        className={`rounded-md border px-2 ${away ? 'border-rose-500/70 bg-rose-950/70' : 'border-slate-700 bg-slate-950'} ${studentsExpanded ? 'py-1 text-sm' : 'py-2 text-xs'}`}
+                      >
                         {/* 名字獨佔一行（長名字才不會被進度與按鈕擠掉），題數、進度條與「允許重進」在下一行。 */}
                         {/* 放大時改成同一行，一屏才放得下全班。 */}
                         <div className={studentsExpanded ? 'flex items-center gap-3' : undefined}>
-                        <div className={`break-all font-medium text-slate-200 ${studentsExpanded ? 'w-2/5 shrink-0' : ''}`}>{p.code || p.display_name || t('quiz.anonymousStudent')}</div>
+                        <div className={`break-all font-medium text-slate-200 ${studentsExpanded ? 'w-2/5 shrink-0' : ''}`}>
+                          {p.code || p.display_name || t('quiz.anonymousStudent')}
+                          {away ? <span className="ml-2 rounded bg-rose-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-rose-100">{t('quiz.studentAwayBadge')}</span> : null}
+                        </div>
                         <div className={`flex items-center gap-2 ${studentsExpanded ? 'min-w-0 flex-1' : 'mt-1'}`}>
                           <span className={`shrink-0 ${p.submitted ? 'text-emerald-300' : 'text-slate-400'}`}>
                             {p.answered_count} / {p.total_questions}{p.submitted ? `・${t('quiz.completed')}` : ''}

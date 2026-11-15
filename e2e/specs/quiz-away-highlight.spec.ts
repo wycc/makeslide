@@ -1,0 +1,116 @@
+/**
+ * 學生作答中離開測驗畫面時，老師端學員名單上那一列要換成醒目的底色並標「離開畫面中」；學生回來後恢復。
+ *
+ * 跑法：npm run e2e -- --grep 離開畫面底色 --project desktop
+ */
+import type { Browser, BrowserContext, Page } from '@playwright/test';
+import { test, expect } from '../harness/fixtures';
+import { loginAs, authHeaderFor, type E2EAccount } from '../harness/session';
+
+const LETTERS = ['A', 'B', 'C'];
+const optionText = (q: number, opt: number) => `H${q}-${LETTERS[opt]}`;
+
+test.describe('離開畫面底色', () => {
+  test('學生離開測驗畫面時老師名單該列換底色，回來後恢復', async ({ browser, api, stack, evidence }) => {
+    const teacherHeaders = { headers: authHeaderFor('teacher') };
+    evidence.step('老師建立公開簡報與 2 題測驗（寬鬆防弊：離開只記錄不鎖定）');
+    const deckId = await api.createBlankDeck('離開底色測試');
+    expect((await api.request.patch(`/api/pdfs/${deckId}/visibility`, { ...teacherHeaders, data: { visibility: 'public' } })).ok()).toBe(true);
+    await api.post(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false,
+      title: '離開底色小考',
+      questions: [1, 2].map((q) => ({
+        id: `q${q}`,
+        type: 'single',
+        question: `第 ${q} 題`,
+        options: LETTERS.map((_, opt) => ({ text: optionText(q, opt) })),
+        answer_indices: [0],
+      })),
+      record_camera: false,
+      strict_proctor: false,
+      shuffle_questions: false,
+      is_public: false,
+    });
+    const quizUrl = `/#/play/${deckId}/quizzes`;
+
+    const contexts: BrowserContext[] = [];
+    const newContext = async (account: E2EAccount | 'teacher', code?: string) => {
+      const ctx = await (browser as Browser).newContext({ baseURL: stack.baseUrl, viewport: { width: 1280, height: 800 } });
+      contexts.push(ctx);
+      await loginAs(ctx, account, stack.baseUrl);
+      await ctx.addInitScript((c) => {
+        window.localStorage.setItem('makeslide.ui_language', 'zh-TW');
+        window.localStorage.setItem('makeslide.content_language', 'zh-TW');
+        if (c && !window.localStorage.getItem('makeslide.user_code')) window.localStorage.setItem('makeslide.user_code', c);
+      }, code ?? null);
+      return ctx;
+    };
+    const dismissApiKeyPrompt = async (page: Page) => {
+      const later = page.getByRole('button', { name: '暫時不設定' });
+      if (await later.isVisible().catch(() => false)) await later.click();
+    };
+
+    try {
+      evidence.step('老師按「開始測驗」');
+      const teacher = await (await newContext('teacher')).newPage();
+      await teacher.goto(quizUrl);
+      const startButton = teacher.getByRole('button', { name: '開始測驗', exact: true });
+      await expect(startButton).toBeVisible({ timeout: 60_000 });
+      await dismissApiKeyPrompt(teacher);
+      const endButton = teacher.getByRole('button', { name: '結束', exact: true });
+      await expect(async () => {
+        await startButton.click();
+        await expect(endButton).toBeEnabled({ timeout: 3_000 });
+      }).toPass({ timeout: 30_000 });
+
+      evidence.step('兩位學生進入作答');
+      const codes = ['HL-AWAY', 'HL-STAY'];
+      const pages: Page[] = [];
+      for (const code of codes) {
+        const account: E2EAccount = { sub: `hl-${code}`, email: `${code.toLowerCase()}@e2e.local`, name: code };
+        const page = await (await newContext(account, code)).newPage();
+        await page.goto(quizUrl);
+        const agree = page.getByRole('button', { name: '我已閱讀並同意，開始測驗' });
+        await expect(agree).toBeVisible({ timeout: 60_000 });
+        await dismissApiKeyPrompt(page);
+        await expect(agree).toBeEnabled({ timeout: 30_000 });
+        await agree.click();
+        const first = page.getByRole('radio', { name: optionText(1, 0), exact: true });
+        await expect(first).toBeVisible({ timeout: 30_000 });
+        await first.check();
+        pages.push(page);
+      }
+      const row = (code: string) => teacher.locator('li', { hasText: code }).last();
+      for (const code of codes) await expect(row(code)).toBeVisible({ timeout: 30_000 });
+      const stayBg = await row('HL-STAY').evaluate((el) => getComputedStyle(el).backgroundColor);
+
+      const flip = (page: Page, hidden: boolean) =>
+        page.evaluate((h) => {
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.dispatchEvent(new Event(h ? 'blur' : 'focus'));
+        }, hidden);
+
+      evidence.step('HL-AWAY 切走：老師名單該列換底色、標「離開畫面中」，HL-STAY 不變');
+      await flip(pages[0], true);
+      await expect(row('HL-AWAY')).toHaveAttribute('data-away', 'true', { timeout: 30_000 });
+      await expect(row('HL-AWAY').getByText('離開畫面中')).toBeVisible();
+      const awayBg = await row('HL-AWAY').evaluate((el) => getComputedStyle(el).backgroundColor);
+      evidence.note('底色', { away: awayBg, stay: stayBg });
+      expect(awayBg).not.toBe(stayBg);
+      await expect(row('HL-STAY')).not.toHaveAttribute('data-away', 'true');
+      await teacher.screenshot({ path: test.info().outputPath('teacher-away-row.png'), fullPage: true });
+
+      evidence.step('HL-AWAY 回來：底色恢復');
+      await flip(pages[0], false);
+      const back = pages[0].getByRole('button', { name: '返回全螢幕繼續作答' });
+      if (await back.isVisible().catch(() => false)) await back.click();
+      await expect(row('HL-AWAY')).not.toHaveAttribute('data-away', 'true', { timeout: 30_000 });
+      await expect(row('HL-AWAY').getByText('離開畫面中')).toHaveCount(0);
+      expect(await row('HL-AWAY').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(stayBg);
+    } finally {
+      for (const ctx of contexts) await ctx.close().catch(() => undefined);
+    }
+  });
+});
