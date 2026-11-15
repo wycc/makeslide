@@ -50,7 +50,7 @@ export class TeacherApi {
   }
 
   /** 建立公開簡報＋單選測驗（嚴格防弊、不錄影）。 */
-  async createQuizDeck(title: string, questions: QuizQuestion[]): Promise<{ deckId: string; quizId: number }> {
+  async createQuizDeck(title: string, questions: QuizQuestion[], essays: Array<{ id: string; text: string }> = []): Promise<{ deckId: string; quizId: number }> {
     const created = await this.request<{ id?: string; pdf?: { id: string } }>('POST', '/api/pdfs/blank', { title });
     const deckId = created.id ?? created.pdf?.id;
     if (!deckId) throw new Error(`建立簡報沒有回傳 id：${JSON.stringify(created)}`);
@@ -65,7 +65,7 @@ export class TeacherApi {
         question: q.text,
         options: q.options.map((text) => ({ text })),
         answer_indices: [0],
-      })),
+      })).concat(essays.map((q) => ({ id: q.id, type: 'essay', question: q.text, options: [], answer_indices: [] }))),
       record_camera: false,
       strict_proctor: true,
       is_public: false,
@@ -101,6 +101,29 @@ export class TeacherApi {
       'GET', `/api/pdfs/${deckId}/quizzes/${quizId}/attempts`,
     );
     return history.sessions.flatMap((s) => s.attempts);
+  }
+
+  /** 老師看到的學生進度（含離開紀錄）。 */
+  async progress(deckId: string): Promise<Array<{ code: string | null; leaves?: Array<{ left_at: string; away_ms: number | null }>; camera_error?: string | null }>> {
+    const state = await this.request<{ quiz_progress?: Array<{ code: string | null; leaves?: Array<{ left_at: string; away_ms: number | null }>; camera_error?: string | null }> }>(
+      'GET', `/api/pdfs/${deckId}/sync/state?client_id=${this.clientId}`,
+    );
+    return state.quiz_progress ?? [];
+  }
+
+  /** 問答題作答（老師閱卷清單）。 */
+  async essayAnswers(deckId: string, quizId: number): Promise<Array<{ id: number; question_id: string; photo_count: number; ai_score: number | null }>> {
+    const r = await this.request<{ answers: Array<{ id: number; question_id: string; photo_count: number; ai_score: number | null }> }>(
+      'GET', `/api/pdfs/${deckId}/quizzes/${quizId}/essay-answers`,
+    );
+    return r.answers;
+  }
+
+  /** 下載一張問答題作答照片（JPEG）。 */
+  async essayPhoto(deckId: string, quizId: number, answerId: number, index: number): Promise<Buffer> {
+    const res = await fetch(`${this.target.baseUrl}/api/pdfs/${deckId}/quizzes/${quizId}/essay-answers/${answerId}/photo/${index}`, { headers: { cookie: this.cookie } });
+    if (!res.ok) throw new Error(`下載作答照片 → ${res.status}`);
+    return Buffer.from(await res.arrayBuffer());
   }
 
   async stop(): Promise<void> {
