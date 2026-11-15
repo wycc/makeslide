@@ -256,6 +256,11 @@ function rowToExpiresAt(row: SyncSessionRow): number {
 
 function clearPersistedMasterIfExpired(row: SyncSessionRow): SyncSessionRow {
   const expiresAt = rowToExpiresAt(row);
+  // 測驗進行中不清：後端重啟後第一次從 DB 還原場次時，老師的主控權租約若已過期（老師離開超過 10 分鐘），
+  // 原本會連 quiz_mode／active_quiz_id 一起清掉——測驗直接消失、學生 share-join 吃 409、草稿也沒有自動
+  // 提交（部署重啟時在 demo16 實際發生）。與 getSession() 一樣，測驗期間保留整個場次，只讓 master 維持
+  // 逾期，等老師下一次輪詢或推狀態再取回主控權。
+  if (row.quiz_mode && row.active_quiz_id !== null) return row;
   if (row.master_client_id && expiresAt <= nowMs()) {
     const updatedAt = nowIso();
     db.prepare(
