@@ -242,6 +242,8 @@ export default function QuizBuilderPage() {
     code: string | null;
     answers: Record<string, number[]>;
   } | null>(null);
+  /** 交卷快照的代碼已經查過的場次（每場只查一次，見下方快照 effect）。 */
+  const snapshotCodeLookupRef = useRef<string | null>(null);
   const previousActiveQuizIdRef = useRef<number | null>(null);
   // 連線狀態（docs/quiz-robustness-fixes.md #14、#15）：瀏覽器的 offline 事件或同步輪詢的網路錯誤都算斷線；
   // 恢復時 reconnectTick 加一，讓進度、草稿、交卷佇列立刻補送，不必等學生再改一次答案。
@@ -438,10 +440,23 @@ export default function QuizBuilderPage() {
   // 這個作答頁打開的時刻，隨每次進度回報送出：學生離開後重新載入／關掉重開時，舊頁面留下的「尚未返回」
   // 由伺服器以這個時刻補上返回時間（舊頁面已經不在，不會自己補），老師端才不會一直顯示未返回。
   const pageLoadedAtRef = useRef(new Date().toISOString());
+  // 進度回報依呼叫順序一筆一筆送：原本每筆都先 await 代碼查詢（兩個網路請求）再送，回應慢時亂序抵達，
+  // 交卷前「答 3 題、未交卷」那筆晚到就把老師名單翻回作答中（60 人同時作答模擬）。代碼每頁只查一次
+  //（handleSaveTakerCode 改代碼時重查）；前一筆最多等 8 秒，網路卡住時不會讓後面的回報一直排隊。
+  const progressCodeRef = useRef<Promise<string> | null>(null);
+  const progressChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const reportOwnProgress = useCallback(
-    async (targetPdfId: string, clientId: string, payload: Parameters<typeof submitSyncQuizProgress>[2]) => {
-      const code = await resolveConfiguredUserCode();
-      return submitSyncQuizProgress(targetPdfId, clientId, { ...payload, user_code: code || undefined, page_loaded_at: pageLoadedAtRef.current });
+    (targetPdfId: string, clientId: string, payload: Parameters<typeof submitSyncQuizProgress>[2]) => {
+      const previous = progressChainRef.current;
+      const run = async () => {
+        await Promise.race([previous, new Promise((resolve) => window.setTimeout(resolve, 8_000))]);
+        progressCodeRef.current ??= resolveConfiguredUserCode();
+        const code = await progressCodeRef.current;
+        return submitSyncQuizProgress(targetPdfId, clientId, { ...payload, user_code: code || undefined, page_loaded_at: pageLoadedAtRef.current });
+      };
+      const sent = run();
+      progressChainRef.current = sent.catch(() => undefined);
+      return sent;
     },
     [],
   );
@@ -503,6 +518,9 @@ export default function QuizBuilderPage() {
   const handleSaveTakerCode = useCallback(async (code: string) => {
     await saveUserCode(code);
     setTakerIdentity((prev) => (prev ? { ...prev, code } : prev));
+    progressCodeRef.current = Promise.resolve(code);
+    // 規則頁才輸入的代碼：交卷快照也要用這個（快照的代碼每場只查一次，可能查到的是空的）。
+    if (latestAttemptSnapshotRef.current) latestAttemptSnapshotRef.current = { ...latestAttemptSnapshotRef.current, code: code || null };
   }, []);
   // 是否有編輯權限（老師/協作者）。唯讀學生只能複習：移除所有編輯/控制功能，只看題目/解答與自己的歷史。
   const canEditQuiz = Boolean(detail?.is_owner || detail?.visibility === 'public_editable');
@@ -588,17 +606,32 @@ export default function QuizBuilderPage() {
     return () => window.clearTimeout(timer);
   }, [pdfId, isFollowerTesting, activeQuiz, studentAnswers, syncQuizSessionId, reconnectTick]);
 
+  // 交卷用的快照：答案必須「同步」寫進去。原本先 await resolveConfiguredUserCode()（兩個網路請求）
+  // 才寫入，每次改答案都開一個非同步更新，回應慢時會亂序完成，較舊的答案蓋掉較新的；交卷讀到的就是
+  // 舊快照，伺服器收到的作答少了最後幾題（60 人同時作答模擬：60 份中 33 份缺 1～4 題，學生畫面卻全部
+  // 答完）。代碼每場只查一次，查到後補進「目前的」快照，不會連帶把答案換回舊的。
   useEffect(() => {
     if (!pdfId || syncRole !== 'follower' || !activeQuiz || !syncQuizSessionId) return;
+    const prev = latestAttemptSnapshotRef.current;
+    const sameSession = prev?.quizId === activeQuiz.id && prev.sessionId === syncQuizSessionId;
+    latestAttemptSnapshotRef.current = {
+      pdfId,
+      quizId: activeQuiz.id,
+      sessionId: syncQuizSessionId,
+      code: sameSession ? prev.code : null,
+      answers: studentAnswers,
+    };
+    const sessionKey = `${activeQuiz.id}:${syncQuizSessionId}`;
+    if (sameSession && snapshotCodeLookupRef.current === sessionKey) return;
+    snapshotCodeLookupRef.current = sessionKey;
+    const quizId = activeQuiz.id;
+    const sessionId = syncQuizSessionId;
     void (async () => {
       const code = (await resolveConfiguredUserCode()) || null;
-      latestAttemptSnapshotRef.current = {
-        pdfId,
-        quizId: activeQuiz.id,
-        sessionId: syncQuizSessionId,
-        code,
-        answers: studentAnswers,
-      };
+      const current = latestAttemptSnapshotRef.current;
+      if (current?.quizId === quizId && current.sessionId === sessionId && current.code === null && code) {
+        latestAttemptSnapshotRef.current = { ...current, code };
+      }
     })();
   }, [pdfId, syncRole, activeQuiz, syncQuizSessionId, studentAnswers]);
 

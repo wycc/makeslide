@@ -66,10 +66,16 @@ interface StudentLog {
   timings: Record<string, number>; apiFailures: string[]; jsErrors: string[]; slowApis: string[];
   /** 看到完成畫面後，錄影上傳還要多久（毫秒）；recordingStatus 0＝3 分鐘內沒上傳完。 */
   recordingUploadMs?: number; recordingStatus?: number;
+  /** 每答完一題後、交卷前，各題卡片上勾選的選項數（診斷答案是否在頁面上消失）。 */
+  answerTrace: number[][]; checkedBeforeSubmit?: number[]; confirmLabel?: string;
+}
+
+async function checkedPerCard(cards: import('@playwright/test').Locator): Promise<number[]> {
+  return cards.evaluateAll((els) => els.map((el) => el.querySelectorAll('input:checked').length));
 }
 
 async function runStudent(ctx: BrowserContext, i: number, t0: number): Promise<StudentLog> {
-  const log: StudentLog = { i, code: codeFor(i), ok: false, stage: 'start', timings: {}, apiFailures: [], jsErrors: [], slowApis: [] };
+  const log: StudentLog = { i, code: codeFor(i), ok: false, stage: 'start', timings: {}, apiFailures: [], jsErrors: [], slowApis: [], answerTrace: [] };
   const mark = (name: string) => { log.timings[name] = Math.round((Date.now() - t0) / 100) / 10; log.stage = name; };
   const page: Page = await ctx.newPage();
   page.on('pageerror', (e) => log.jsErrors.push(e.message.slice(0, 200)));
@@ -114,14 +120,19 @@ async function runStudent(ctx: BrowserContext, i: number, t0: number): Promise<S
       const isMulti = (await cards.nth(q).locator('input[type=checkbox]').count()) > 0;
       const picks = isMulti ? [...new Set([rand(0, total - 1), rand(0, total - 1)])] : [rand(0, total - 1)];
       for (const p of picks) await labels.nth(p).click({ timeout: 15_000 });
+      log.answerTrace.push(await checkedPerCard(cards));
     }
+    log.checkedBeforeSubmit = await checkedPerCard(cards);
     mark(`答完 ${n} 題`);
     await sleep(rand(1_000, 5_000));
     // 錄影在交卷後才上傳：先掛上等待，交卷後量上傳花多久（學生可能一看到完成畫面就關掉分頁）。
     const recordingUpload = page.waitForResponse((r) => r.request().method() === 'POST' && /\/recordings$/.test(new URL(r.url()).pathname), { timeout: 180_000 })
       .then((r) => ({ status: r.status(), at: Date.now() })).catch(() => null);
     await page.getByRole('button', { name: '完成作答並離開' }).click({ timeout: 30_000 });
-    await page.getByRole('button', { name: /^(確定離開|確認，仍要交卷)$/ }).click({ timeout: 15_000 });
+    const confirm = page.getByRole('button', { name: /^(確定離開|確認，仍要交卷)$/ });
+    await confirm.waitFor({ timeout: 15_000 });
+    log.confirmLabel = (await confirm.innerText()).trim();
+    await confirm.click({ timeout: 15_000 });
     await page.getByText('你已完成作答').waitFor({ timeout: 60_000 });
     mark('交卷完成');
     const doneAt = Date.now();
@@ -174,6 +185,15 @@ async function main() {
   const uploadMs = logs.map((l) => l.recordingUploadMs).filter((x): x is number => typeof x === 'number').sort((a, b) => a - b);
   const attempts = Number(sql(`SELECT count(*) FROM quiz_attempts WHERE session_id='${SESSION_ID}' AND code IN (${codes})`) || 0);
   const dupes = sql(`SELECT code || ':' || count(*) FROM quiz_attempts WHERE session_id='${SESSION_ID}' AND code IN (${codes}) GROUP BY code HAVING count(*) > 1`);
+  // 交卷內容是否與畫面一致：畫面上作答的題數 vs 伺服器作答裡的題數（曾抓到交卷快照過時、少 1～4 題）。
+  const serverAnswered = new Map<string, number>();
+  for (const line of sql(`SELECT code || '|' || answers_json FROM quiz_attempts WHERE session_id='${SESSION_ID}' AND code IN (${codes})`).split('\n').filter(Boolean)) {
+    const [code, json] = [line.slice(0, line.indexOf('|')), line.slice(line.indexOf('|') + 1)];
+    const answers = JSON.parse(json) as Record<string, number[]>;
+    serverAnswered.set(code, Object.values(answers).filter((v) => v.length > 0).length);
+  }
+  const mismatched = logs.filter((l) => l.checkedBeforeSubmit && serverAnswered.get(l.code) !== l.checkedBeforeSubmit.filter((n) => n > 0).length)
+    .map((l) => `${l.code}（畫面 ${l.checkedBeforeSubmit!.filter((n) => n > 0).length} 題／伺服器 ${serverAnswered.get(l.code) ?? '無'}）`);
   const ok = logs.filter((l) => l.ok);
   const phase = (name: string) => {
     const v = logs.map((l) => l.timings[name]).filter((x): x is number => typeof x === 'number').sort((a, b) => a - b);
@@ -187,6 +207,7 @@ async function main() {
     '## 結果', '',
     `- 前端流程完成（看到「你已完成作答」）：**${ok.length}/${STUDENTS}**`,
     `- 伺服器的交卷紀錄（本次的學生）：**${attempts}** 份${dupes ? `；重複：${dupes.replace(/\n/g, '、')}` : '，無重複'}`,
+    `- 交卷內容與畫面不一致：**${mismatched.length}** 人${mismatched.length ? `：${mismatched.join('、')}` : ''}`,
     `- 伺服器的監考錄影（本次的學生）：**${recordings}** 份${uploadMs.length ? `；看到完成畫面後錄影還要 ${(uploadMs[0]! / 1000).toFixed(1)}～${(uploadMs[uploadMs.length - 1]! / 1000).toFixed(1)} 秒才上傳完（中位 ${(uploadMs[Math.floor(uploadMs.length / 2)]! / 1000).toFixed(1)} 秒）` : ''}；上傳未完成或失敗：${logs.filter((l) => l.recordingStatus !== undefined && (l.recordingStatus === 0 || l.recordingStatus >= 400)).length} 人`,
     `- 失敗的 API 請求合計：${logs.reduce((s, l) => s + l.apiFailures.length, 0)}；JS 例外合計：${logs.reduce((s, l) => s + l.jsErrors.length, 0)}；超過 3 秒的 API：${logs.reduce((s, l) => s + l.slowApis.length, 0)}`, '',
     '## 各階段（從第一位進場起算）', '',

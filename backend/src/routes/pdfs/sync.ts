@@ -118,6 +118,16 @@ const MAX_QUIZ_LEAVES = 100;
 /** 學生離開後重新載入或關掉重開：舊頁面記下的「尚未返回」離開永遠不會被補上返回時間，老師端就一直
  *  顯示未返回（使用者回報，2026-11-15）。新頁面打開＝人回來了：把打開前就開始、仍未返回的離開，以頁面
  *  打開的時刻補上離開時間。新頁面自己的離開都在打開之後，不受影響。 */
+/** 收到正式作答時，老師名單上這位學生立刻標成已交卷（不必等學生端最後一筆進度回報，分頁可能已關）。 */
+export function markQuizProgressSubmitted(pdfId: string, quizId: number, clientId: string, answeredCount: number): void {
+  const session = getSession(pdfId);
+  const progress = session.quizProgress.get(clientId);
+  if (!progress || progress.quizId !== quizId) return;
+  const now = nowIso();
+  session.quizProgress.set(clientId, { ...progress, submitted: true, answeredCount: Math.max(progress.answeredCount, answeredCount), updatedAt: now });
+  session.updatedAt = now;
+}
+
 export function closeLeavesBeforePageLoad(leaves: SyncQuizLeave[], pageLoadedAt: string | undefined, nowMs: number): SyncQuizLeave[] {
   if (!pageLoadedAt) return leaves;
   const loadedMs = Math.min(Date.parse(pageLoadedAt), nowMs);
@@ -1250,14 +1260,19 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       session.quizReentryAllowedClients.delete(clientId);
       if (code) session.quizReentryAllowedCodes.delete(code);
     }
+    // 伺服器上已有這位學生本場的正式作答（沒被老師重開）＝已交卷。學生端的進度回報可能亂序到達，
+    // 交卷前那一筆「答 3 題、未交卷」晚到時不能把老師名單翻回作答中（60 人同時作答模擬抓到）。
+    const sub = sessionSub(request);
+    const alreadySubmitted = Boolean(session.quizSessionId && hasSubmittedAttempt(session.quizSessionId, { clientId, sub, code }));
+    const keepCount = alreadySubmitted && existing?.quizId === quizId;
     session.quizProgress.set(clientId, {
       clientId,
       code,
-      sub: sessionSub(request),
+      sub,
       quizId,
-      answeredCount,
+      answeredCount: keepCount ? Math.max(answeredCount, existing.answeredCount) : answeredCount,
       totalQuestions,
-      submitted: submitted ?? false,
+      submitted: (submitted ?? false) || alreadySubmitted,
       reentryAllowed: reentryAllowed ?? existing?.reentryAllowed ?? adopted.reentryAllowed,
       leaves: closeLeavesBeforePageLoad(
         mergeQuizLeaves(
