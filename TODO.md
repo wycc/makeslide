@@ -3365,6 +3365,8 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **修正：60 人同時作答時交卷少題、老師名單顯示作答中**（`fix/quiz-attempt-stale-snapshot`，使用者回報）：交卷快照每次改答案都先 await 代碼查詢（兩個 API）才寫入，回應慢時亂序完成、舊快照蓋新快照，交卷送出舊答案（60 人中 33 人少 1～4 題，學生畫面全部答完）；代碼查詢還沒回來時快照是空的，交卷直接略過。進度回報同樣亂序，交卷前的舊回報晚到把名單翻回作答中。修正：答案同步寫入快照、代碼每場查一次；進度回報依序送出；伺服器有正式作答就維持已交卷，交卷本身也把名單標成已交卷。驗證：後端新測試＋e2e `quiz-submit-latest-answers.spec.ts`（代碼查詢延遲 0.3～3 秒）修正前皆失敗；回歸 e2e 13/13；demo16 上 60 人重跑：交卷與畫面不一致 0 人、名單 60 人皆 5/5 已完成。
 - [x] **修正：老師離開超過 10 分鐘後伺服器重啟，進行中的測驗被結束**（`fix/quiz-survives-restart-with-expired-master`，部署時在 demo16 實際發生）：重啟後第一次從 DB 還原場次時，`clearPersistedMasterIfExpired` 因主控權租約過期連 quiz_mode／active_quiz_id 一起清掉，學生 share-join 409、草稿未自動提交。測驗進行中改為保留場次。新後端測試修正前失敗；sync／quiz 相關 35 個測試檔全過。測驗 76 已因此在 12:50 被結束，需要時請老師重新開始。
 - [x] **壓測工具**：`e2e/scripts/live-quiz-setup.ts`（`test/live-quiz-setup`）以 loadtest-teacher 建立測試簡報、複製測驗設定並開考，跑完 `--cleanup` 刪除，不動真實測驗；`live-quiz-load.ts` 加入「交卷內容與畫面不一致」檢查。
+- [x] **Device Farm 拍照上傳情境 `essay-photo`**（`test/devicefarm-essay-photo`，使用者要求）：開啟 App 內相機、按系統權限對話框、拍兩張、上傳；權限對話框不算離開；老師端拿得到照片。Pixel 11 Pro XL（Android 17）實機：按了「Allow this time」→「While using the app」、相機 480×640 有畫面、沒有離開倒數或鎖卷、上傳成功、老師端 2 張 JPEG、無離開紀錄（照片全黑：機房手機鏡頭被遮住）；開相機時會退出全螢幕。iPhone 18 Pro Max：腳本校正上一頁時退回 /api/health，沒進到測驗（已修腳本，未重跑）。
+- [ ] **待辦：Device Farm iPhone 重跑 `essay-photo`**（約 15～19 裝置分鐘）。
 
 ## 工作記錄
 
@@ -3961,3 +3963,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-15 | （部署時發現）老師離開後伺服器重啟會結束進行中的測驗：還原場次時保留進行中的測驗；後端測試 | fix/quiz-survives-restart-with-expired-master → master／worktree/demo16 |
 | 2026-11-15 | （壓測工具）loadtest-teacher 建立測試測驗並開考／清除的腳本 | test/live-quiz-setup → master |
 | 2026-11-15 | （使用者要求）錄影與拍照上傳顯示進度並提示請勿關閉頁面，上傳中關頁會確認；e2e 驗證 | fix/quiz-upload-progress → master／worktree/demo16 |
+| 2026-11-15 | （使用者要求）Device Farm 拍照上傳情境：Android 實機通過（照片全黑為機房環境），iPhone 腳本問題已修待重跑 | test/devicefarm-essay-photo → master |
