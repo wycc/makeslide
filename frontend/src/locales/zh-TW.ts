@@ -2749,7 +2749,7 @@ export const zhTW = {
   'quiz.followerReadonlyHint': '目前角色是 follower，僅 master 可開始測驗。',
   'quiz.studentsInQuiz': '測驗中的學員',
   'quiz.studentsExpand': '⛶ 全螢幕',
-  'quiz.studentsExpandTitle': '放大成全螢幕，以兩欄顯示所有學員',
+  'quiz.studentsExpandTitle': '放大成全螢幕，一屏顯示所有學員',
   'quiz.studentsCollapse': '✕ 結束全螢幕',
   'quiz.studentsCollapseTitle': '回到原本的畫面（也可按 Esc）',
   'quiz.studentSearchPlaceholder': '搜尋學號或名字',

@@ -127,6 +127,15 @@ export default function QuizBuilderPage() {
       interpolateTemplate(t(key), replacements),
     [t],
   );
+  /** 老師端離開紀錄：「10:27:03（5 秒）、10:30:12（尚未返回）」。 */
+  const formatLeaveDetail = useCallback(
+    (leaves: SyncQuizLeave[]) => leaves.map((leave) => (
+      `${formatLeaveClock(leave.left_at)}（${leave.away_ms === null
+        ? t('quiz.leaveStillAway')
+        : formatMessage('quiz.leaveAwaySeconds', { seconds: Math.round(leave.away_ms / 1000) })}）`
+    )).join('、'),
+    [t, formatMessage],
+  );
   const [detail, setDetail] = useState<PdfDetail | null>(null);
   const [savedQuizzes, setSavedQuizzes] = useState<QuizSet[]>([]);
   const [savedQuizzesSearch, setSavedQuizzesSearch] = useState('');
@@ -1948,10 +1957,10 @@ export default function QuizBuilderPage() {
           {showStudentsPanel ? (
             <div
               ref={studentsPanelRef}
-              className={studentsExpanded ? 'fixed inset-0 z-[200] overflow-y-auto bg-slate-950 p-6' : 'mt-4 border-t border-slate-800 pt-3'}
+              className={studentsExpanded ? 'fixed inset-0 z-[200] overflow-y-auto bg-slate-950 px-4 py-3' : 'mt-4 border-t border-slate-800 pt-3'}
             >
               <div className="flex items-center justify-between gap-2">
-                <h2 className={`font-semibold text-slate-200 ${studentsExpanded ? 'text-xl' : 'text-sm'}`}>{t('quiz.studentsInQuiz')}</h2>
+                <h2 className={`font-semibold text-slate-200 ${studentsExpanded ? 'text-lg' : 'text-sm'}`}>{t('quiz.studentsInQuiz')}</h2>
                 <button
                   type="button"
                   onClick={() => setStudentsExpanded((v) => !v)}
@@ -1962,8 +1971,8 @@ export default function QuizBuilderPage() {
                 </button>
               </div>
               {syncQuizEndsAt ? (
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <p className={`text-amber-200 ${studentsExpanded ? 'text-base' : 'text-xs'}`}>{formatMessage('quiz.examAutoEndsAt', { time: formatClockTime(syncQuizEndsAt) })}</p>
+                <div className={`flex flex-wrap items-center gap-2 ${studentsExpanded ? 'mt-0.5' : 'mt-1'}`}>
+                  <p className={`text-amber-200 ${studentsExpanded ? 'text-sm' : 'text-xs'}`}>{formatMessage('quiz.examAutoEndsAt', { time: formatClockTime(syncQuizEndsAt) })}</p>
                   {syncRole === 'master' ? extendExamButton : null}
                 </div>
               ) : null}
@@ -1984,13 +1993,14 @@ export default function QuizBuilderPage() {
                   onChange={(e) => setStudentSearch(e.target.value)}
                   placeholder={t('quiz.studentSearchPlaceholder')}
                   aria-label={t('quiz.studentSearchPlaceholder')}
-                  className="mt-2 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-fuchsia-500/60 focus:outline-none"
+                  className={`w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-fuchsia-500/60 focus:outline-none ${studentsExpanded ? 'mt-1.5 py-1' : 'mt-2 py-1.5'}`}
                 />
-                <p className={`mt-2 text-fuchsia-200 ${studentsExpanded ? 'text-base' : 'text-xs'}`}>
+                <p className={`text-fuchsia-200 ${studentsExpanded ? 'mt-1 text-sm' : 'mt-2 text-xs'}`}>
                   {formatMessage('quiz.progressSummary', { ...summarizeQuizProgress(syncQuizProgress) } as Record<string, number>)}
                 </p>
                 {keyword && shown.length === 0 ? <p className="mt-2 text-xs text-slate-500">{t('quiz.studentSearchNoMatch')}</p> : null}
-                <ul className={studentsExpanded ? 'mt-3 grid grid-cols-2 gap-2' : 'mt-2 space-y-2'}>
+                {/* 全螢幕：卡片自動排滿欄數（1280 寬 7 欄、1920 寬 10 欄），50 人一屏放得下；名字完整顯示（可換行），進度條縮小。 */}
+                <ul className={studentsExpanded ? 'mt-2 grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr))]' : 'mt-2 space-y-2'} data-testid="quiz-student-list">
                   {shown.map((p) => {
                     const ratio = p.total_questions > 0 ? Math.min(1, p.answered_count / p.total_questions) : 0;
                     // 正離開測驗畫面（切走、關掉、鎖螢幕）的學生整列換底色，老師一眼看得出來；回來後恢復。
@@ -1999,20 +2009,27 @@ export default function QuizBuilderPage() {
                       <li
                         key={p.client_id}
                         data-away={away ? 'true' : undefined}
-                        className={`rounded-md border px-2 ${away ? 'border-rose-500/70 bg-rose-950/70' : 'border-slate-700 bg-slate-950'} ${studentsExpanded ? 'py-1 text-sm' : 'py-2 text-xs'}`}
+                        className={`rounded-md border px-2 ${away ? 'border-rose-500/70 bg-rose-950/70' : 'border-slate-700 bg-slate-950'} ${studentsExpanded ? 'py-1 text-sm leading-tight' : 'py-2 text-xs'}`}
                       >
                         {/* 名字獨佔一行（長名字才不會被進度與按鈕擠掉），題數、進度條與「允許重進」在下一行。 */}
-                        {/* 放大時改成同一行，一屏才放得下全班。 */}
-                        <div className={studentsExpanded ? 'flex items-center gap-3' : undefined}>
-                        <div className={`break-all font-medium text-slate-200 ${studentsExpanded ? 'w-2/5 shrink-0' : ''}`}>
-                          {p.code || p.display_name || t('quiz.anonymousStudent')}
-                          {away ? <span className="ml-2 rounded bg-rose-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-rose-100">{t('quiz.studentAwayBadge')}</span> : null}
+                        <div>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="break-words font-medium text-slate-200" data-testid="quiz-student-name">
+                            {p.code || p.display_name || t('quiz.anonymousStudent')}
+                          </span>
+                          {away ? <span className="whitespace-nowrap rounded bg-rose-500/30 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-100">{t('quiz.studentAwayBadge')}</span> : null}
+                          {/* 全螢幕：離開次數放在名字這一行（時間清單滑鼠移上去看），卡片才不會被撐高。 */}
+                          {studentsExpanded && p.leaves && p.leaves.length > 0 ? (
+                            <span className="whitespace-nowrap text-[10px] font-semibold leading-none text-amber-200" title={formatLeaveDetail(p.leaves)}>
+                              {formatMessage('quiz.leaveCountBadge', { count: p.leaves.length })}
+                            </span>
+                          ) : null}
                         </div>
-                        <div className={`flex items-center gap-2 ${studentsExpanded ? 'min-w-0 flex-1' : 'mt-1'}`}>
+                        <div className={`mt-1 flex items-center ${studentsExpanded ? 'gap-1.5 text-xs' : 'gap-2'}`}>
                           <span className={`shrink-0 ${p.submitted ? 'text-emerald-300' : 'text-slate-400'}`}>
                             {p.answered_count} / {p.total_questions}{p.submitted ? `・${t('quiz.completed')}` : ''}
                           </span>
-                          <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
+                          <div className={`min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800 ${studentsExpanded ? 'h-1 max-w-[3rem]' : 'h-1.5'}`}>
                             <div
                               className={`h-full rounded-full ${p.submitted ? 'bg-emerald-500' : 'bg-fuchsia-500'}`}
                               style={{ width: `${Math.round(ratio * 100)}%` }}
@@ -2031,20 +2048,14 @@ export default function QuizBuilderPage() {
                         </div>
                         </div>
                         {p.camera_error ? (
-                          <div className="mt-1.5 text-[11px] text-rose-300">
+                          <div className={`${studentsExpanded ? 'mt-0.5 text-[10px]' : 'mt-1.5 text-[11px]'} text-rose-300`}>
                             📷 {formatMessage('quiz.cameraErrorBadge', { reason: t(p.camera_error === 'unsupported' ? 'quiz.cameraErrorUnsupported' : 'quiz.cameraErrorDenied') })}
                           </div>
                         ) : null}
-                        {p.leaves && p.leaves.length > 0 ? (
+                        {!studentsExpanded && p.leaves && p.leaves.length > 0 ? (
                           <div className="mt-1.5 text-[11px] text-amber-200">
                             <span className="font-semibold">{formatMessage('quiz.leaveCountBadge', { count: p.leaves.length })}</span>
-                            <span className="ml-1 text-amber-100/70">
-                              {p.leaves.map((leave) => (
-                                `${formatLeaveClock(leave.left_at)}（${leave.away_ms === null
-                                  ? t('quiz.leaveStillAway')
-                                  : formatMessage('quiz.leaveAwaySeconds', { seconds: Math.round(leave.away_ms / 1000) })}）`
-                              )).join('、')}
-                            </span>
+                            <span className="ml-1 text-amber-100/70">{formatLeaveDetail(p.leaves)}</span>
                           </div>
                         ) : null}
                       </li>

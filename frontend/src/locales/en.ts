@@ -2750,7 +2750,7 @@ export const en = {
   'quiz.followerReadonlyHint': 'Current role is follower. Only the master can start quizzes.',
   'quiz.studentsInQuiz': 'Students in quiz',
   'quiz.studentsExpand': '⛶ Full screen',
-  'quiz.studentsExpandTitle': 'Enlarge to full screen and show all students in two columns',
+  'quiz.studentsExpandTitle': 'Enlarge to full screen and show all students on one screen',
   'quiz.studentsCollapse': '✕ Exit full screen',
   'quiz.studentsCollapseTitle': 'Back to the normal view (or press Esc)',
   'quiz.studentSearchPlaceholder': 'Search student ID or name',
