@@ -3341,7 +3341,9 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 
 - [x] **修正**（`fix/quiz-teacher-away-visibility`）：老師離開不會結束測驗，但測驗清單判斷「正在進行」要求老師主控權未過期（10 分鐘）。老師關分頁／切別份簡報／休眠超過 10 分鐘，非公開測驗就從學生清單消失，學生切回分頁、重整、重開或晚到時畫面變成「尚未儲存測驗」，題目不見也無法交卷。改為測驗進行中一律視為進行中（`getLiveActiveQuizId`），與學生重新加入的判斷一致。主控權租約可用 `SYNC_MASTER_TTL_MS` 縮短（只給測試）。docs/quiz-robustness-fixes.md #19。
 - 驗證：後端 `quizzes.test.ts` GET /quizzes 相關 10/10（新增老師離開過租約的測試）；新 e2e `quiz-teacher-away.spec.ts`（老師用瀏覽器開始測驗後關分頁；5 位學生：留在原頁、切走 3 秒、重整、關分頁重開、晚到）——修正前切走回來的學生題目消失（重現），修正後 30 秒租約版 1.5 分鐘通過、**真實 10 分鐘租約版（離開 645 秒）11 分鐘通過**；重整／重開的學生依嚴格規則鎖卷，老師回來按「允許重進」後接續原答案，5 人各 1 筆正確作答，0 個 JS 例外。
-- [ ] **待決定**：老師一直沒回來時測驗不會自動結束、草稿也不會自動提交（只有學生端有設時間限制時會自己交卷）。是否要設自動結束時限由使用者決定。
+- [x] **考試時間**（`feat/quiz-exam-duration`，使用者決定：預設二小時）：每份測驗新增「考試時間（分鐘）」（`exam_duration_minutes`，預設 120、1–1440），按「開始測驗」起算、結束時刻存在同步場次（`quiz_ends_at`，重啟後仍有效）；時間到伺服器自動結束測驗，效果同老師按「結束」（清掉測驗欄位、草稿自動提交），每 15 秒檢查一次，沒人輪詢也會結束。老師的學員名單與學生作答畫面顯示結束時刻。草稿查詢加 rowid 作為同毫秒的次排序。
+- 驗證：後端新增 `quiz-exam-duration.test.ts` 4 項，相關測試（quiz-exam-duration、quiz-server-authority、quizzes、sync-*）逐檔執行 82/82 ×3；前端 i18n／測驗相關 165/165；新 e2e `quiz-exam-duration.spec.ts`（UI 預設 120、改 1 分鐘存檔、開始後老師離開，時間到留在頁面的學生被帶回播放頁、關掉分頁的學生草稿自動提交）通過，回歸 e2e 老師離開／作答鎖 6/6。
+- 附註：後端測試檔平行執行時共用 `data/test.db`，任三個檔同時跑就會偶發失敗（修改前的程式也一樣，例如 quiz-server-authority＋quizzes＋quizEssayGrading），單檔或 `--test-concurrency=1` 穩定。
 
 ## 工作記錄
 
@@ -3925,3 +3927,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-14 | （使用者要求）設定 AWS Device Farm 實機測試：新增 `devicefarm/`（client-side Appium 經遠端操作工作階段控制 Android Chrome／iOS Safari，老師端在本機打 demo16 API；情境 nav-lock／pull-refresh／teacher-end，真實返回鍵、iOS 邊緣滑動、下拉手勢；專用測試帳號、簡報必刪、cleanup 停工作階段；最小權限 IAM policy 與 README）。本機行動版模擬對 demo16 17/17 通過、無遺留簡報。實機待使用者設定 AWS 憑證後執行。新發現：學生第一次登入時 API key 提示蓋住測驗頁（未修） | feat/devicefarm-real-device-tests → master |
 | 2026-11-15 | （使用者要求）AWS Device Farm 實機測試實跑與修正：iOS 27 Safari 導覽（Appium `Page.navigate` 不支援）、iOS 上一頁校正（左緣右滑無效改按 Safari 返回鍵，避免假通過）、登入 cookie 改在 `/api/health` 寫（避免與 Google 登入跳轉搶時間）、新增平板、記錄全螢幕、中斷時停掉排隊中的工作階段。實機 Pixel 10、iPhone 18 Pro Max、iPad 2022、Pixel Tablet 全部情境通過；共 108.98 裝置分鐘。發現：Android 返回鍵會先退出全螢幕觸發離開倒數；iPhone／iPad 沒有進入全螢幕（未修） | fix/devicefarm-ios-safari-navigation → master |
 | 2026-11-15 | （使用者回報 bug）老師開始測驗後離開超過 10 分鐘，非公開測驗從學生清單消失（切回、重整、重開、晚到的學生題目不見）：測驗進行中不看主控權租約；新增後端測試與瀏覽器 e2e `quiz-teacher-away.spec.ts`（真實 10 分鐘版通過） | fix/quiz-teacher-away-visibility → master |
+| 2026-11-15 | （使用者要求）測驗新增「考試時間」設定（預設 120 分鐘）：開始測驗起算，時間到伺服器自動結束並提交草稿（老師不在也會結束），老師與學生畫面顯示結束時刻；後端與 e2e 測試 | feat/quiz-exam-duration → master |
