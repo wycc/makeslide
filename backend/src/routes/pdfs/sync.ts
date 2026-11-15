@@ -10,6 +10,8 @@ import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema, nowIso } from './shared';
 import { callChatJSON } from '../../services/openai';
 import { hasSubmittedAttempt, reopenStudentAttempts } from '../../services/quizAttemptIdentity';
+import crypto from 'node:crypto';
+import { config } from '../../config';
 
 type SyncRole = 'master' | 'follower';
 
@@ -144,6 +146,16 @@ const sessions = new Map<string, SyncSessionState>();
 /** 考試時間（分鐘）預設值與上限：老師按「開始測驗」起算，到時伺服器自動結束測驗。 */
 export const DEFAULT_EXAM_DURATION_MINUTES = 120;
 export const MAX_EXAM_DURATION_MINUTES = 24 * 60;
+/**
+ * 考場驗證碼每隔多久換一次。`QUIZ_ACCESS_CODE_WINDOW_MS` 只給測試用（e2e 不必等 2 分鐘）。
+ */
+export const QUIZ_ACCESS_CODE_WINDOW_MS = (() => {
+  const fromEnv = Number(process.env.QUIZ_ACCESS_CODE_WINDOW_MS);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 2 * 60_000;
+})();
+/** 同一位學生（帳號或 client）在一個驗證碼時段內最多可以輸錯幾次；同一個 IP 的上限。 */
+const QUIZ_ACCESS_MAX_FAILURES = 8;
+const QUIZ_ACCESS_MAX_FAILURES_PER_IP = 40;
 /** 多久檢查一次有沒有測驗已超過考試時間（沒有人輪詢時也要結束）。 */
 const QUIZ_EXPIRY_SWEEP_MS = 15_000;
 /**
@@ -441,6 +453,8 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
     quiz_show_answers: session.quizShowAnswers,
     quiz_allow_reentry: clientId ? isReentryAllowedFor(session, clientId) : false,
     quiz_attempt_submitted: attemptSubmittedFor(session, role, clientId, sub),
+    quiz_access_required: quizAccessRequired(session),
+    quiz_access_verified: clientId ? quizAccessVerified(session.quizSessionId, clientId, sub) : false,
     follower_questions: followerQuestions,
     questions: followerQuestions,
     displayed_question_id: session.displayedQuestionId,
@@ -609,6 +623,61 @@ export function endOverTimeQuizzes(): string[] {
     if (!quizInProgress(getSession(pdfId))) ended.push(pdfId);
   }
   return ended;
+}
+
+// ─── 考場驗證碼 ──────────────────────────────────────────────────────────────
+// 開考後老師畫面顯示一組每 2 分鐘換一次的六位數，學生輸入正確才能開始作答，防止不在考場的人
+// 從遠端進來考試。碼由伺服器金鑰＋場次 id＋時段算出（HMAC），不用另外存、重啟後不變；
+// 驗證通過的學生記在 quiz_access_grants，草稿與交卷都要求已驗證（quizAccessDenied）。
+
+/** 某場次在第 `windowIndex` 個時段的驗證碼（六位數字字串）。 */
+export function quizAccessCodeFor(sessionId: string, windowIndex: number): string {
+  const digest = crypto.createHmac('sha256', config.authSessionSecret).update(`quiz-access:${sessionId}:${windowIndex}`).digest();
+  return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, '0');
+}
+
+export function quizAccessWindowIndex(at = nowMs()): number {
+  return Math.floor(at / QUIZ_ACCESS_CODE_WINDOW_MS);
+}
+
+function sessionRequiresAccessCode(sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  return Boolean(db.prepare(`SELECT 1 FROM quiz_access_sessions WHERE session_id = ?`).get(sessionId));
+}
+
+function quizAccessRequired(session: SyncSessionState): boolean {
+  return quizInProgress(session) && sessionRequiresAccessCode(session.quizSessionId);
+}
+
+function quizAccessVerified(sessionId: string | null, clientId: string, sub: string | null): boolean {
+  if (!sessionId) return false;
+  return Boolean(
+    db.prepare(`SELECT 1 FROM quiz_access_grants WHERE session_id = ? AND (client_id = ? OR (? IS NOT NULL AND sub = ?)) LIMIT 1`)
+      .get(sessionId, clientId, sub, sub),
+  );
+}
+
+/**
+ * 這個場次要求考場驗證碼、而這位學生（client 或登入帳號）還沒驗證過：草稿與交卷都要擋。
+ * 不要求驗證碼的場次（含沒有經過同步開考的舊資料）一律放行。
+ */
+export function quizAccessDenied(sessionId: string, clientId: string, sub: string | null): boolean {
+  return sessionRequiresAccessCode(sessionId) && !quizAccessVerified(sessionId, clientId, sub);
+}
+
+/** 錯誤次數：key → { window, count }，換時段自動歸零。 */
+const quizAccessFailures = new Map<string, { window: number; count: number }>();
+
+function failuresFor(key: string, window: number): number {
+  const hit = quizAccessFailures.get(key);
+  return hit && hit.window === window ? hit.count : 0;
+}
+
+function recordFailure(key: string, window: number): void {
+  quizAccessFailures.set(key, { window, count: failuresFor(key, window) + 1 });
+  if (quizAccessFailures.size > 10_000) {
+    for (const [k, v] of quizAccessFailures) if (v.window < window) quizAccessFailures.delete(k);
+  }
 }
 
 function examDurationMs(quizId: number): number {
@@ -937,6 +1006,13 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       session.quizEndsAt = quizInProgress(session) && session.activeQuizId !== null
         ? nowMs() + examDurationMs(session.activeQuizId)
         : null;
+      if (quizInProgress(session) && session.activeQuizId !== null && session.quizSessionId) {
+        const quizRow = db.prepare(`SELECT require_access_code FROM quiz_sets WHERE id = ?`).get(session.activeQuizId) as { require_access_code: number | null } | undefined;
+        if (quizRow && quizRow.require_access_code !== 0) {
+          db.prepare(`INSERT OR IGNORE INTO quiz_access_sessions (session_id, pdf_id, quiz_id, created_at) VALUES (?, ?, ?, ?)`)
+            .run(session.quizSessionId, id, session.activeQuizId, nowIso());
+        }
+      }
       emitQuizSessionEnded(id, previousActiveQuizId, previousQuizSessionId);
     }
     if (!quizInProgress(session)) session.quizEndsAt = null;
@@ -976,6 +1052,73 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     }
     const role = clientId ? roleFor(session, clientId, ownerAccess) : 'follower';
     return reply.send(buildStateResponse(session, id, role, clientId, sessionSub(request)));
+  });
+
+  // 老師（擁有者）取得目前的考場驗證碼，投影在測驗頁右側。
+  app.get('/api/pdfs/:id/sync/quiz/access-code', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    if (!parsedParams.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid pdf id'));
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    if (!hasOwnerAccess(request, id, pdfRow)) return reply.code(403).send(errorResponse('FORBIDDEN', '只有簡報擁有者可以查看考場驗證碼'));
+    const session = getSession(id);
+    if (!quizInProgress(session) || !session.quizSessionId) {
+      return reply.code(409).send(errorResponse('QUIZ_NOT_ACTIVE', '目前沒有進行中的測驗'));
+    }
+    const now = nowMs();
+    const window = quizAccessWindowIndex(now);
+    return reply.send({
+      required: quizAccessRequired(session),
+      code: quizAccessCodeFor(session.quizSessionId, window),
+      expires_at: new Date((window + 1) * QUIZ_ACCESS_CODE_WINDOW_MS).toISOString(),
+      window_ms: QUIZ_ACCESS_CODE_WINDOW_MS,
+      server_time: new Date(now).toISOString(),
+    });
+  });
+
+  // 學生輸入考場驗證碼。接受目前與上一個時段的碼（剛好在輸入時換碼也不會失敗）。
+  app.post('/api/pdfs/:id/sync/quiz/access-code/verify', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    const parsedBody = z.object({
+      client_id: z.string().trim().min(1).max(200),
+      code: z.string().trim().max(20),
+      user_code: z.string().trim().max(128).optional(),
+    }).safeParse(request.body);
+    if (!parsedParams.success || !parsedBody.success) {
+      return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid access code request'));
+    }
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    const sub = sessionSub(request);
+    if (!hasValidShareTokenForPdf(id, shareTokenFromRequest(request)) && !canReadPdf(sub, pdfRow, aclCtx(request, id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限參加此簡報的測驗'));
+    }
+    const session = getSession(id);
+    if (!quizInProgress(session) || !session.quizSessionId) {
+      return reply.code(409).send(errorResponse('QUIZ_NOT_ACTIVE', '目前沒有進行中的測驗'));
+    }
+    const sessionId = session.quizSessionId;
+    const { client_id: clientId, code, user_code: userCode } = parsedBody.data;
+    if (!quizAccessRequired(session) || quizAccessVerified(sessionId, clientId, sub)) return reply.send({ ok: true });
+    const window = quizAccessWindowIndex();
+    const who = `${sessionId}:${sub ?? `client:${clientId}`}`;
+    const ipKey = `${sessionId}:ip:${request.ip}`;
+    if (failuresFor(who, window) >= QUIZ_ACCESS_MAX_FAILURES || failuresFor(ipKey, window) >= QUIZ_ACCESS_MAX_FAILURES_PER_IP) {
+      return reply.code(429).send(errorResponse('QUIZ_ACCESS_CODE_RATE_LIMITED', '輸入錯誤太多次，請等驗證碼更換後再試'));
+    }
+    const digits = code.replace(/\s+/g, '');
+    const valid = /^\d{6}$/.test(digits)
+      && [window, window - 1].some((w) => crypto.timingSafeEqual(Buffer.from(quizAccessCodeFor(sessionId, w)), Buffer.from(digits)));
+    if (!valid) {
+      recordFailure(who, window);
+      recordFailure(ipKey, window);
+      return reply.code(403).send(errorResponse('QUIZ_ACCESS_CODE_INVALID', '驗證碼不正確'));
+    }
+    db.prepare(`INSERT OR REPLACE INTO quiz_access_grants (session_id, client_id, sub, user_code, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(sessionId, clientId, sub, userCode || session.userCodes.get(clientId) || null, nowIso());
+    return reply.send({ ok: true });
   });
 
   app.post('/api/pdfs/:id/sync/leave', async (request, reply) => {

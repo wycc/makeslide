@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { MarkdownMath } from '../components/MarkdownMath';
 import { hasMarkdownOrMath } from '../lib/quizMarkdown';
+import { QuizExamAccessPanel } from '../components/QuizExamAccessPanel';
 import { QuizProctorGate } from '../components/QuizProctorGate';
 import type { QuizProctorPhase } from '../components/QuizProctorGate';
 import { setQuizNavigationLock } from '../lib/quizNavigationLock';
@@ -53,6 +54,7 @@ import {
   submitQuizAttempt,
   submitSyncQuizProgress,
   updatePlaybackSyncState,
+  verifyQuizAccessCode,
 } from '../lib/api';
 import type { QuizRecording } from '../lib/api';
 import { shuffleArray } from './play/utils';
@@ -137,6 +139,7 @@ export default function QuizBuilderPage() {
   const [examDurationMinutes, setExamDurationMinutes] = useState(DEFAULT_EXAM_DURATION_MINUTES);
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [isPublic, setIsPublic] = useState(false);
+  const [requireAccessCode, setRequireAccessCode] = useState(true);
   const [recordCamera, setRecordCamera] = useState(true);
   const [strictProctor, setStrictProctor] = useState(true);
   // 學生複習檢視是否顯示正解與解析（可隱藏答案自我測驗，再顯示）。
@@ -153,6 +156,10 @@ export default function QuizBuilderPage() {
   const [syncActiveQuizId, setSyncActiveQuizId] = useState<number | null>(null);
   const [syncQuizSessionId, setSyncQuizSessionId] = useState<string | null>(null);
   const [syncQuizEndsAt, setSyncQuizEndsAt] = useState<string | null>(null);
+  const [syncQuizAccessRequired, setSyncQuizAccessRequired] = useState(false);
+  const [syncQuizAccessVerified, setSyncQuizAccessVerified] = useState(false);
+  /** 測驗進行中老師端右側預設顯示考場畫面（QR、驗證碼、時間）；按「顯示題目編輯」才切回編輯區。 */
+  const [showEditorDuringExam, setShowEditorDuringExam] = useState(false);
   const [syncQuizShowAnswers, setSyncQuizShowAnswers] = useState(false);
   const [syncQuizAllowReentry, setSyncQuizAllowReentry] = useState(false);
   // 伺服器上這位學生本場已有有效的正式作答（第二個分頁、清掉資料、換瀏覽器也認得）。
@@ -286,6 +293,7 @@ export default function QuizBuilderPage() {
           setExamDurationMinutes(nextQuizzes[0].exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES);
           setShuffleQuestions(nextQuizzes[0].shuffle_questions ?? false);
           setIsPublic(nextQuizzes[0].is_public ?? false);
+          setRequireAccessCode(nextQuizzes[0].require_access_code ?? true);
           setRecordCamera(nextQuizzes[0].record_camera ?? true);
           setStrictProctor(nextQuizzes[0].strict_proctor ?? true);
         }
@@ -442,12 +450,25 @@ export default function QuizBuilderPage() {
     })();
     return () => { alive = false; };
   }, [isFollowerTesting]);
+  const handleVerifyAccessCode = useCallback(async (code: string) => {
+    if (!pdfId) return;
+    try {
+      await verifyQuizAccessCode(pdfId, syncClientIdRef.current, code, takerIdentity?.code || undefined);
+      setSyncQuizAccessVerified(true);
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      throw new Error(t(status === 429 ? 'quiz.proctor.accessCodeRateLimited' : status === 409 ? 'quiz.proctor.accessCodeQuizEnded' : status === 403 ? 'quiz.proctor.accessCodeInvalid' : 'quiz.proctor.accessCodeFailed'));
+    }
+  }, [pdfId, takerIdentity, t]);
+
   const handleSaveTakerCode = useCallback(async (code: string) => {
     await saveUserCode(code);
     setTakerIdentity((prev) => (prev ? { ...prev, code } : prev));
   }, []);
   // 是否有編輯權限（老師/協作者）。唯讀學生只能複習：移除所有編輯/控制功能，只看題目/解答與自己的歷史。
   const canEditQuiz = Boolean(detail?.is_owner || detail?.visibility === 'public_editable');
+  // 老師開考後（還沒公布答案）右側顯示考場畫面。
+  const examPanelActive = syncRole === 'master' && canEditQuiz && activeQuiz != null && !syncQuizShowAnswers;
   const showStudentsPanel = syncRole === 'master' && syncActiveQuizId != null;
 
   // 測驗結束時面板會消失，放大狀態不能留到下一場。
@@ -964,6 +985,8 @@ export default function QuizBuilderPage() {
         setSyncActiveQuizId(joined.active_quiz_id ?? null);
         setSyncQuizSessionId(joined.quiz_session_id ?? null);
         setSyncQuizEndsAt(joined.quiz_ends_at ?? null);
+        setSyncQuizAccessRequired(Boolean(joined.quiz_access_required));
+        setSyncQuizAccessVerified(Boolean(joined.quiz_access_verified));
         setSyncQuizShowAnswers(joined.quiz_show_answers ?? false);
         setSyncQuizAllowReentry(Boolean(joined.quiz_allow_reentry));
         setSyncQuizAttemptSubmitted(Boolean(joined.quiz_attempt_submitted));
@@ -1002,6 +1025,8 @@ export default function QuizBuilderPage() {
           setSyncActiveQuizId(state.active_quiz_id ?? null);
           setSyncQuizSessionId(state.quiz_session_id ?? null);
           setSyncQuizEndsAt(state.quiz_ends_at ?? null);
+          setSyncQuizAccessRequired(Boolean(state.quiz_access_required));
+          setSyncQuizAccessVerified(Boolean(state.quiz_access_verified));
           setSyncQuizShowAnswers(state.quiz_show_answers ?? false);
           setSyncQuizAllowReentry(Boolean(state.quiz_allow_reentry));
           setSyncQuizAttemptSubmitted(Boolean(state.quiz_attempt_submitted));
@@ -1117,6 +1142,7 @@ export default function QuizBuilderPage() {
     setSyncActiveQuizId(null);
     setSyncQuizSessionId(null);
     setSyncQuizEndsAt(null);
+    setSyncQuizAccessRequired(false);
     setSyncQuizShowAnswers(false);
     setSyncQuizAllowReentry(false);
     setSyncError(null);
@@ -1386,7 +1412,7 @@ export default function QuizBuilderPage() {
     setBusy(true);
     setError(null);
     try {
-      const saved = await saveQuizSet(pdfId, { title, prompt, questions, quizId: selectedQuizId, time_limit_seconds: timeLimitSeconds, exam_duration_minutes: examDurationMinutes, shuffle_questions: shuffleQuestions, is_public: isPublic, record_camera: recordCamera, strict_proctor: strictProctor });
+      const saved = await saveQuizSet(pdfId, { title, prompt, questions, quizId: selectedQuizId, time_limit_seconds: timeLimitSeconds, exam_duration_minutes: examDurationMinutes, shuffle_questions: shuffleQuestions, is_public: isPublic, require_access_code: requireAccessCode, record_camera: recordCamera, strict_proctor: strictProctor });
       setSelectedQuizId(saved.id);
       setSavedQuizzes((prev) => [saved, ...prev.filter((q) => q.id !== saved.id)]);
       setMessage(t('quiz.saveDone'));
@@ -1738,7 +1764,7 @@ export default function QuizBuilderPage() {
             ) : null}
             {savedQuizzes.filter((q) => !savedQuizzesSearch.trim() || q.title.toLowerCase().includes(savedQuizzesSearch.trim().toLowerCase())).map((quiz) => (
               <div key={quiz.id} className={`rounded-md border px-3 py-2 text-sm ${selectedQuizId === quiz.id ? 'border-cyan-500 bg-cyan-500/10 text-cyan-100' : 'border-slate-700 text-slate-300'}`}>
-                <button type="button" onClick={() => { setSelectedQuizId(quiz.id); setTitle(quiz.title); setPrompt(quiz.prompt); setQuestions(quiz.questions); setTimeLimitSeconds(quiz.time_limit_seconds ?? 0); setExamDurationMinutes(quiz.exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES); setShuffleQuestions(quiz.shuffle_questions ?? false); setIsPublic(quiz.is_public ?? false); setRecordCamera(quiz.record_camera ?? true); setStrictProctor(quiz.strict_proctor ?? true); }} className="block w-full text-left hover:text-white">
+                <button type="button" onClick={() => { setSelectedQuizId(quiz.id); setTitle(quiz.title); setPrompt(quiz.prompt); setQuestions(quiz.questions); setTimeLimitSeconds(quiz.time_limit_seconds ?? 0); setExamDurationMinutes(quiz.exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES); setShuffleQuestions(quiz.shuffle_questions ?? false); setIsPublic(quiz.is_public ?? false); setRequireAccessCode(quiz.require_access_code ?? true); setRecordCamera(quiz.record_camera ?? true); setStrictProctor(quiz.strict_proctor ?? true); }} className="block w-full text-left hover:text-white">
                   <span className="flex items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate font-medium">{quiz.title}</span>
                     {quiz.questions.length > 0 && (
@@ -1985,6 +2011,8 @@ export default function QuizBuilderPage() {
               onEnd={activeQuiz.record_camera === false ? undefined : quizRecorder.stopAndUpload}
               endedExtra={renderAnswerReceiptStatus()}
               onPhaseChange={handleGatePhaseChange}
+              accessCodeRequired={syncQuizAccessRequired && !syncQuizAccessVerified}
+              onVerifyAccessCode={handleVerifyAccessCode}
               statusBanner={networkDown || attemptUploadState === 'pending' ? (
                 <div role="status" className="sticky top-0 z-40 mb-2 space-y-1 rounded-md border border-amber-400/60 bg-amber-600/90 px-3 py-2 text-sm font-medium text-amber-50 shadow">
                   {networkDown ? <p>{t('quiz.offlineBanner')}</p> : null}
@@ -2232,8 +2260,19 @@ export default function QuizBuilderPage() {
               </ul>
             </div>
           ) : null}
-          {isFollowerTesting || !canEditQuiz ? null : (
+          {examPanelActive && !showEditorDuringExam && pdfId && activeQuiz ? (
+            <QuizExamAccessPanel pdfId={pdfId} quizTitle={activeQuiz.title} endsAt={syncQuizEndsAt} onShowEditor={() => setShowEditorDuringExam(true)} />
+          ) : isFollowerTesting || !canEditQuiz ? null : (
           <>
+          {examPanelActive ? (
+            <button
+              type="button"
+              onClick={() => setShowEditorDuringExam(false)}
+              className="mb-3 rounded border border-fuchsia-500/50 bg-fuchsia-500/15 px-3 py-1.5 text-sm text-fuchsia-100 hover:bg-fuchsia-500/25"
+            >
+              {t('quiz.examPanel.backToPanel')}
+            </button>
+          ) : null}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
             <label className="block text-sm text-slate-300">{t('quiz.titleLabel')}</label>
             <input value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm" />
@@ -2275,6 +2314,18 @@ export default function QuizBuilderPage() {
                 className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-500"
               />
               <span className="text-sm text-slate-300">{t('quiz.shuffleQuestions')}</span>
+            </label>
+            <label className="mt-2 flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                checked={requireAccessCode}
+                onChange={(e) => setRequireAccessCode(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-500"
+              />
+              <span className="text-sm text-slate-300">
+                {t('quiz.requireAccessCode')}
+                <span className="mt-0.5 block text-xs text-slate-500">{t('quiz.requireAccessCodeHint')}</span>
+              </span>
             </label>
             <label className="mt-2 flex cursor-pointer items-start gap-2">
               <input

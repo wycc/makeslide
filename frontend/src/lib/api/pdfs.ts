@@ -1941,7 +1941,7 @@ export async function editQuizQuestion(id: string, prompt: string, question: Qui
 
 export async function saveQuizSet(
   id: string,
-  payload: { title: string; prompt: string; questions: QuizQuestion[]; quizId?: number | null; time_limit_seconds?: number; exam_duration_minutes?: number; shuffle_questions?: boolean; is_public?: boolean; record_camera?: boolean; strict_proctor?: boolean },
+  payload: { title: string; prompt: string; questions: QuizQuestion[]; quizId?: number | null; time_limit_seconds?: number; exam_duration_minutes?: number; shuffle_questions?: boolean; is_public?: boolean; require_access_code?: boolean; record_camera?: boolean; strict_proctor?: boolean },
 ): Promise<QuizSet> {
   const url = payload.quizId
     ? `api/pdfs/${encodeURIComponent(id)}/quizzes/${encodeURIComponent(String(payload.quizId))}`
@@ -1949,7 +1949,7 @@ export async function saveQuizSet(
   const resp = await fetch(url, {
     method: payload.quizId ? 'PUT' : 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: payload.title, prompt: payload.prompt, questions: payload.questions, time_limit_seconds: payload.time_limit_seconds ?? 0, exam_duration_minutes: payload.exam_duration_minutes ?? 120, shuffle_questions: payload.shuffle_questions ?? false, is_public: payload.is_public ?? false, record_camera: payload.record_camera ?? true, strict_proctor: payload.strict_proctor ?? true }),
+    body: JSON.stringify({ title: payload.title, prompt: payload.prompt, questions: payload.questions, time_limit_seconds: payload.time_limit_seconds ?? 0, exam_duration_minutes: payload.exam_duration_minutes ?? 120, shuffle_questions: payload.shuffle_questions ?? false, is_public: payload.is_public ?? false, require_access_code: payload.require_access_code ?? true, record_camera: payload.record_camera ?? true, strict_proctor: payload.strict_proctor ?? true }),
   });
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as QuizSet;
@@ -2543,6 +2543,31 @@ export async function submitSyncQuizProgress(
   });
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean };
+}
+
+export interface QuizAccessCodeResponse {
+  required: boolean;
+  code: string;
+  expires_at: string;
+  window_ms: number;
+  server_time: string;
+}
+
+/** 老師（擁有者）取得目前的考場驗證碼（每 2 分鐘更換）。 */
+export async function fetchQuizAccessCode(id: string): Promise<QuizAccessCodeResponse> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/access-code`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as QuizAccessCodeResponse;
+}
+
+/** 學生輸入考場驗證碼；錯誤時丟 ApiError（403 QUIZ_ACCESS_CODE_INVALID、429 QUIZ_ACCESS_CODE_RATE_LIMITED）。 */
+export async function verifyQuizAccessCode(id: string, clientId: string, code: string, userCode?: string): Promise<void> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/access-code/verify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_id: clientId, code, ...(userCode ? { user_code: userCode } : {}) }),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
 }
 
 export async function submitQuizAttempt(

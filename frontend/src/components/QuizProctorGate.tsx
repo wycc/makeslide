@@ -97,6 +97,10 @@ export interface QuizProctorGateProps {
   statusBanner?: ReactNode;
   /** 監考階段改變時回呼（規則、作答中、已完成、已鎖定）：測驗頁據此決定要不要鎖住導覽。 */
   onPhaseChange?: (phase: QuizProctorPhase) => void;
+  /** 考場驗證碼：true 時規則頁要求輸入老師畫面上的六位數，驗證通過才能開始（防止遠端作答）。 */
+  accessCodeRequired?: boolean;
+  /** 驗證考場驗證碼；失敗時 reject 一個 Error，其 message 直接顯示給學生。 */
+  onVerifyAccessCode?: (code: string) => Promise<void>;
 }
 
 /**
@@ -108,7 +112,7 @@ export interface QuizProctorGateProps {
  * 全螢幕採 best-effort：在不支援 Element.requestFullscreen 的行動瀏覽器上，仍以
  * visibilitychange/blur 監控切換 App 的行為。
  */
-export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, statusBanner, onPhaseChange, takerCode, onSaveTakerCode }: QuizProctorGateProps) {
+export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, statusBanner, onPhaseChange, takerCode, onSaveTakerCode, accessCodeRequired = false, onVerifyAccessCode }: QuizProctorGateProps) {
   const { t, language } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>('rules');
@@ -127,6 +131,9 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [accessCodeError, setAccessCodeError] = useState<string | null>(null);
+  const accessCodeReady = !accessCodeRequired || /^\d{6}$/.test(accessCodeInput);
   const needsCode = takerCode === '';
   const violationCountRef = useRef(0);
   const graceUntilRef = useRef(0);
@@ -541,6 +548,22 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
               <span className="mt-1 block text-xs text-amber-200/80">{t('quiz.proctor.codeHint')}</span>
             </label>
           ) : null}
+          {accessCodeRequired ? (
+            <label className="mb-4 block text-sm text-fuchsia-100">
+              {t('quiz.proctor.accessCodeLabel')}
+              <input
+                value={accessCodeInput}
+                onChange={(e) => { setAccessCodeInput(e.target.value.replace(/\D+/g, '').slice(0, 6)); setAccessCodeError(null); }}
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={6}
+                placeholder="000000"
+                className="mt-1 block w-48 rounded border border-fuchsia-400/60 bg-slate-950/60 px-3 py-2 text-center font-mono text-3xl tracking-[0.3em] text-slate-100"
+              />
+              <span className="mt-1 block text-xs text-fuchsia-100/70">{t('quiz.proctor.accessCodeHint')}</span>
+              {accessCodeError ? <span className="mt-1 block text-sm text-rose-300" role="alert">{accessCodeError}</span> : null}
+            </label>
+          ) : null}
           {startError ? <p className="mb-2 text-sm text-rose-300">{t('quiz.proctor.cameraError')}</p> : null}
           <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-slate-400">{t('quiz.proctor.agreeHint')}</p>
@@ -553,6 +576,14 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
                 if (!allowReentry && isQuizLockedOut(sessionKey)) { setLockReason('violation'); setPhase('locked'); return; }
                 setStarting(true);
                 try {
+                  if (accessCodeRequired && onVerifyAccessCode) {
+                    try {
+                      await onVerifyAccessCode(accessCodeInput);
+                    } catch (err) {
+                      setAccessCodeError(err instanceof Error && err.message ? err.message : t('quiz.proctor.accessCodeInvalid'));
+                      return;
+                    }
+                  }
                   if (needsCode) await onSaveTakerCode(codeInput.trim());
                   if (onBeforeStart) await onBeforeStart();
                   markQuizStarted(sessionKey);
@@ -564,7 +595,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
                   setStarting(false);
                 }
               }}
-              disabled={rulesBlocks === null || starting || takerCode === null || (needsCode && !codeInput.trim())}
+              disabled={rulesBlocks === null || starting || takerCode === null || (needsCode && !codeInput.trim()) || !accessCodeReady}
               className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-500/20 px-5 py-2.5 text-sm font-semibold text-emerald-100 hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {starting ? t('quiz.proctor.starting') : t('quiz.proctor.agreeButton')}

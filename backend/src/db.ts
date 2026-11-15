@@ -751,6 +751,28 @@ function migrate(): void {
     db.exec(`ALTER TABLE quiz_sets ADD COLUMN exam_duration_minutes INTEGER NOT NULL DEFAULT 120`);
     logger.info('Added column quiz_sets.exam_duration_minutes');
   }
+  if (!columnExists('quiz_sets', 'require_access_code')) {
+    // 考場驗證碼：開考後老師畫面顯示每 2 分鐘換一次的六位數，學生輸入後才能開始作答（防止遠端作答）。
+    db.exec(`ALTER TABLE quiz_sets ADD COLUMN require_access_code INTEGER NOT NULL DEFAULT 1`);
+    logger.info('Added column quiz_sets.require_access_code');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS quiz_access_sessions (
+      session_id TEXT PRIMARY KEY,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS quiz_access_grants (
+      session_id TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      sub TEXT,
+      user_code TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, client_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_quiz_access_grants_sub ON quiz_access_grants(session_id, sub);
+  `);
   if (!columnExists('pdf_sync_sessions', 'quiz_ends_at')) {
     // 進行中測驗的自動結束時間（ISO），伺服器重啟後仍會依時結束。
     db.exec(`ALTER TABLE pdf_sync_sessions ADD COLUMN quiz_ends_at TEXT`);

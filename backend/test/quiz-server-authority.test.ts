@@ -40,6 +40,8 @@ async function createQuiz(app: App, pdfId: string): Promise<number> {
     payload: {
       title: '小考',
       prompt: '',
+      // 這裡測的不是考場驗證碼（見 quiz-access-code.test.ts），關掉以免每位學生都要先驗證。
+      require_access_code: false,
       questions: [
         { id: 'q1', type: 'single', question: '1+1=?', options: [{ text: '1' }, { text: '2' }], answer_indices: [1], explanation: '' },
         { id: 'q2', type: 'single', question: '2+2=?', options: [{ text: '4' }, { text: '5' }], answer_indices: [0], explanation: '' },

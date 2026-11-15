@@ -24,6 +24,7 @@ test.describe('作答鎖', () => {
     const vis = await req.patch(`/api/pdfs/${deckId}/visibility`, { ...teacher, data: { visibility: 'public' } });
     expect(vis.ok()).toBe(true);
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '作答鎖小考',
       questions: [1, 2, 3].map((q) => ({
         id: `q${q}`,
@@ -129,6 +130,7 @@ test.describe('作答鎖', () => {
     const deckId = await api.createBlankDeck('作答鎖結束測試');
     expect((await req.patch(`/api/pdfs/${deckId}/visibility`, { ...teacher, data: { visibility: 'public' } })).ok()).toBe(true);
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '結束測試',
       questions: [1, 2].map((q) => ({
         id: `q${q}`,
@@ -189,6 +191,7 @@ test.describe('作答鎖', () => {
     // 公開簡報（與課堂壓力模擬相同）。私人簡報經分享連結進來的學生，測驗頁讀不到題目是另一個問題（#18）。
     expect((await req.patch(`/api/pdfs/${deckId}/visibility`, { ...teacher, data: { visibility: 'public' } })).ok()).toBe(true);
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '自動導向',
       questions: [{ id: 'q1', type: 'single', question: 'x?', options: [{ text: 'R-A' }, { text: 'R-B' }], answer_indices: [0] }],
       record_camera: false,
@@ -236,6 +239,7 @@ test.describe('作答鎖', () => {
     const req = api.request;
     const deckId = await api.createBlankDeck('私人簡報分享測驗');
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '私人分享',
       questions: [{ id: 'q1', type: 'single', question: 'x?', options: [{ text: 'P-A' }, { text: 'P-B' }], answer_indices: [0] }],
       record_camera: false,

@@ -24,6 +24,7 @@ test.describe('考試時間', () => {
     const deckId = await api.createBlankDeck('考試時間測試');
     expect((await req.patch(`/api/pdfs/${deckId}/visibility`, { ...teacherHeaders, data: { visibility: 'public' } })).ok()).toBe(true);
     const quiz = await api.post<{ id: number; exam_duration_minutes: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '限時小考',
       questions: [1, 2].map((q) => ({
         id: `q${q}`,
