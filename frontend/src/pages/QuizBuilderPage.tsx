@@ -435,10 +435,13 @@ export default function QuizBuilderPage() {
   // 學生自己的進度回報一律附上使用者代碼：follower 是走 share-join 加入的，代碼沒有其他機會
   // 登記到同步 session，老師端「測驗中的學員」就只能顯示 Google 名稱。老師代學生按「允許重進」
   // 的那一筆不經此處（那是老師的瀏覽器，附上去會蓋掉學生的代碼）。
+  // 這個作答頁打開的時刻，隨每次進度回報送出：學生離開後重新載入／關掉重開時，舊頁面留下的「尚未返回」
+  // 由伺服器以這個時刻補上返回時間（舊頁面已經不在，不會自己補），老師端才不會一直顯示未返回。
+  const pageLoadedAtRef = useRef(new Date().toISOString());
   const reportOwnProgress = useCallback(
     async (targetPdfId: string, clientId: string, payload: Parameters<typeof submitSyncQuizProgress>[2]) => {
       const code = await resolveConfiguredUserCode();
-      return submitSyncQuizProgress(targetPdfId, clientId, { ...payload, user_code: code || undefined });
+      return submitSyncQuizProgress(targetPdfId, clientId, { ...payload, user_code: code || undefined, page_loaded_at: pageLoadedAtRef.current });
     },
     [],
   );
