@@ -37,7 +37,7 @@ test('without a code the quiz cannot start until one is entered and saved', () =
   assert.match(gate, /const needsCode = takerCode === '';/);
   // Still loading counts as "not yet": a student with a code must not see the box flash, and one
   // without must not slip past it.
-  assert.match(gate, /disabled=\{rulesBlocks === null \|\| starting \|\| takerCode === null \|\| \(needsCode && !codeInput\.trim\(\)\)\}/);
+  assert.match(gate, /disabled=\{rulesBlocks === null \|\| starting \|\| takerCode === null \|\| \(needsCode && !codeInput\.trim\(\)\) \|\| !accessCodeReady\}/);
   const saveAt = gate.indexOf('if (needsCode) await onSaveTakerCode(codeInput.trim());');
   assert.ok(saveAt > 0 && saveAt < gate.indexOf('markQuizStarted(sessionKey);\n                  enterFullscreen();'), 'saved before the quiz starts');
   assert.match(SRC, /takerCode=\{takerIdentity\?\.code \?\? null\}/);

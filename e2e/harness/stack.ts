@@ -153,6 +153,8 @@ export async function startStack(options: { runDir: string }): Promise<Stack> {
         OPENAI_REQUEST_TIMEOUT_MS: '20000',
         // 老師主控權租約（預設 10 分鐘）。測「老師離開超過租約」時可縮短，見 quiz-teacher-away.spec.ts。
         ...(process.env.E2E_SYNC_MASTER_TTL_MS ? { SYNC_MASTER_TTL_MS: process.env.E2E_SYNC_MASTER_TTL_MS } : {}),
+        // 考場驗證碼換碼間隔（預設 2 分鐘）。測換碼時可縮短，見 quiz-access-code.spec.ts。
+        ...(process.env.E2E_QUIZ_ACCESS_CODE_WINDOW_MS ? { QUIZ_ACCESS_CODE_WINDOW_MS: process.env.E2E_QUIZ_ACCESS_CODE_WINDOW_MS } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },

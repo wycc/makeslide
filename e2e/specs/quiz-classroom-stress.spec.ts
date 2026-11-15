@@ -107,6 +107,7 @@ test.describe('同步測驗 課堂壓力與意外模擬', () => {
     const deckId = await api.createBlankDeck('自行重進探測');
     await api.request.patch(`/api/pdfs/${deckId}/visibility`, { ...api.as('teacher'), data: { visibility: 'public' } });
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '探測',
       questions: [{ id: 'q1', type: 'single', question: 'x?', options: [{ text: 'a' }, { text: 'b' }], answer_indices: [0] }],
       record_camera: false,
@@ -152,6 +153,7 @@ test.describe('同步測驗 課堂壓力與意外模擬', () => {
       };
     });
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '壓力小考',
       questions,
       record_camera: false,

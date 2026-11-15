@@ -45,7 +45,7 @@ const QUESTIONS = [
 ];
 
 function saveQuiz(app: App, pdfId: string, extra: Record<string, unknown> = {}) {
-  return app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes`, headers: OWNER, payload: { title: '小考', prompt: '', questions: QUESTIONS, ...extra } });
+  return app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes`, headers: OWNER, payload: { title: '小考', prompt: '', questions: QUESTIONS, require_access_code: false, ...extra } });
 }
 
 async function pushState(app: App, pdfId: string, extra: Record<string, unknown>): Promise<void> {

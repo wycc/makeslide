@@ -59,6 +59,7 @@ test.describe('老師離開測驗頁', () => {
     const deckId = await api.createBlankDeck('老師離開測試');
     expect((await req.patch(`/api/pdfs/${deckId}/visibility`, { ...teacherHeaders, data: { visibility: 'public' } })).ok()).toBe(true);
     const quiz = await api.post<{ id: number }>(`/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title: '老師離開小考',
       questions: [1, 2, 3].map((q) => ({
         id: `q${q}`,

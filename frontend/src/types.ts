@@ -641,6 +641,8 @@ export interface QuizSet {
   shuffle_questions?: boolean;
   /** 是否公開：唯讀學生只看得到 public 的（或正在進行的）測驗。預設 false，老師可預先備題。 */
   is_public?: boolean;
+  /** 考場驗證碼（預設 true）：開考後學生要輸入老師畫面上每 2 分鐘更換的六位數才能開始作答。 */
+  require_access_code?: boolean;
   /** 作答時是否開相機錄影監考。預設 true；關閉則不請求相機、不錄影、不顯示錄影指示。 */
   record_camera?: boolean;
   /** 防弊鎖卷。預設 true；關閉時學生離開作答只警告、不自動交卷，老師端列出離開次數與時間。 */
@@ -874,6 +876,9 @@ export interface SyncJoinResponse {
   quiz_session_id?: string | null;
   /** 進行中測驗的自動結束時間（ISO，依考試時間）；null 表示沒有進行中的測驗。 */
   quiz_ends_at?: string | null;
+  /** 這場測驗要求考場驗證碼；quiz_access_verified 表示這位學生（client 或帳號）已驗證過。 */
+  quiz_access_required?: boolean;
+  quiz_access_verified?: boolean;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
   /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */
@@ -907,6 +912,9 @@ export interface SyncStateResponse {
   quiz_session_id?: string | null;
   /** 進行中測驗的自動結束時間（ISO，依考試時間）；null 表示沒有進行中的測驗。 */
   quiz_ends_at?: string | null;
+  /** 這場測驗要求考場驗證碼；quiz_access_verified 表示這位學生（client 或帳號）已驗證過。 */
+  quiz_access_required?: boolean;
+  quiz_access_verified?: boolean;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
   /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */

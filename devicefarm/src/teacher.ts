@@ -57,6 +57,7 @@ export class TeacherApi {
     this.createdDecks.add(deckId);
     await this.request('PATCH', `/api/pdfs/${deckId}/visibility`, { visibility: 'public' });
     const quiz = await this.request<{ id: number }>('POST', `/api/pdfs/${deckId}/quizzes`, {
+      require_access_code: false, // 考場驗證碼另有測試（quiz-access-code.spec.ts）
       title,
       questions: questions.map((q) => ({
         id: q.id,
