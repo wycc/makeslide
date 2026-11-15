@@ -115,6 +115,21 @@ const MAX_QUIZ_LEAVES = 100;
 
 /** 以 leftAt 為鍵合併離開紀錄：同一次離開後續回報（補上 awayMs）覆寫舊值；依時間排序、保留最新的上限筆數。
  *  用戶端重整後只帶得出本頁記下的紀錄，合併而非取代才不會把先前的離開洗掉。 */
+/** 學生離開後重新載入或關掉重開：舊頁面記下的「尚未返回」離開永遠不會被補上返回時間，老師端就一直
+ *  顯示未返回（使用者回報，2026-11-15）。新頁面打開＝人回來了：把打開前就開始、仍未返回的離開，以頁面
+ *  打開的時刻補上離開時間。新頁面自己的離開都在打開之後，不受影響。 */
+export function closeLeavesBeforePageLoad(leaves: SyncQuizLeave[], pageLoadedAt: string | undefined, nowMs: number): SyncQuizLeave[] {
+  if (!pageLoadedAt) return leaves;
+  const loadedMs = Math.min(Date.parse(pageLoadedAt), nowMs);
+  if (!Number.isFinite(loadedMs)) return leaves;
+  return leaves.map((leave) => {
+    if (leave.awayMs !== null) return leave;
+    const leftMs = Date.parse(leave.leftAt);
+    if (!Number.isFinite(leftMs) || leftMs >= loadedMs) return leave;
+    return { leftAt: leave.leftAt, awayMs: Math.max(0, Math.round(loadedMs - leftMs)) };
+  });
+}
+
 export function mergeQuizLeaves(existing: SyncQuizLeave[], incoming: SyncQuizLeave[]): SyncQuizLeave[] {
   const byTime = new Map<string, SyncQuizLeave>();
   for (const leave of existing) byTime.set(leave.leftAt, leave);
@@ -805,6 +820,9 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       .optional(),
     // 問答題相機失敗時回報原因；之後照片上傳成功就回報 null 清掉。沒帶就維持原狀。
     camera_error: z.enum(['unsupported', 'denied']).nullable().optional(),
+    // 回報這筆的作答頁是何時打開的。比它更早、仍「尚未返回」的離開是舊頁面（離開後重新載入／關掉重開）
+    // 留下的，舊頁面不會再補返回時間，伺服器以這個時刻當作回來（見 closeLeavesBeforePageLoad）。
+    page_loaded_at: z.string().datetime().optional(),
   });
   const AiAnswerSchema = z.object({ answer: z.string().min(1).max(2000) });
   const UpdateBodySchema = z.object({
@@ -1175,7 +1193,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     if (!pdfRow) {
       return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
     }
-    const { client_id: clientId, user_code: userCode, quiz_id: quizId, answered_count: answeredCount, total_questions: totalQuestions, submitted, reentry_allowed: reentryAllowed, leaves, camera_error: cameraError } = parsedBody.data;
+    const { client_id: clientId, user_code: userCode, quiz_id: quizId, answered_count: answeredCount, total_questions: totalQuestions, submitted, reentry_allowed: reentryAllowed, leaves, camera_error: cameraError, page_loaded_at: pageLoadedAt } = parsedBody.data;
     const session = getSession(id);
     if (roleFor(session, clientId) !== 'follower') {
       return reply.code(403).send(errorResponse('SYNC_NOT_FOLLOWER', 'Only followers can report quiz progress'));
@@ -1241,9 +1259,13 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       totalQuestions,
       submitted: submitted ?? false,
       reentryAllowed: reentryAllowed ?? existing?.reentryAllowed ?? adopted.reentryAllowed,
-      leaves: mergeQuizLeaves(
-        mergeQuizLeaves(existing?.quizId === quizId ? existing.leaves : [], adopted.leaves),
-        (leaves ?? []).map((leave) => ({ leftAt: leave.left_at, awayMs: leave.away_ms })),
+      leaves: closeLeavesBeforePageLoad(
+        mergeQuizLeaves(
+          mergeQuizLeaves(existing?.quizId === quizId ? existing.leaves : [], adopted.leaves),
+          (leaves ?? []).map((leave) => ({ leftAt: leave.left_at, awayMs: leave.away_ms })),
+        ),
+        pageLoadedAt,
+        Date.now(),
       ),
       cameraError: cameraError !== undefined ? cameraError : existing?.quizId === quizId ? existing.cameraError : null,
       updatedAt: now,
