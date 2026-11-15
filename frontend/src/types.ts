@@ -636,6 +636,8 @@ export interface QuizSet {
   prompt: string;
   questions: QuizQuestion[];
   time_limit_seconds: number;
+  /** 考試時間（分鐘，預設 120）：老師按「開始測驗」起算，時間到伺服器自動結束測驗（老師不在也會結束）。 */
+  exam_duration_minutes?: number;
   shuffle_questions?: boolean;
   /** 是否公開：唯讀學生只看得到 public 的（或正在進行的）測驗。預設 false，老師可預先備題。 */
   is_public?: boolean;
@@ -870,6 +872,8 @@ export interface SyncJoinResponse {
   quiz_mode: boolean;
   active_quiz_id: number | null;
   quiz_session_id?: string | null;
+  /** 進行中測驗的自動結束時間（ISO，依考試時間）；null 表示沒有進行中的測驗。 */
+  quiz_ends_at?: string | null;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
   /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */
@@ -901,6 +905,8 @@ export interface SyncStateResponse {
   quiz_mode: boolean;
   active_quiz_id: number | null;
   quiz_session_id?: string | null;
+  /** 進行中測驗的自動結束時間（ISO，依考試時間）；null 表示沒有進行中的測驗。 */
+  quiz_ends_at?: string | null;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
   /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */

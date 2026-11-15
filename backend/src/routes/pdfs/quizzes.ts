@@ -19,7 +19,7 @@ import { essayPhotoFilename, clampEssayScore, gradeEssayAnswer, processEssayPhot
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema } from './shared';
 import { QUIZ_MARKDOWN_PROMPT } from '../../services/quizPromptFormat';
-import { getLiveActiveQuizId, getLiveQuizSession, onQuizSessionEnded } from './sync';
+import { DEFAULT_EXAM_DURATION_MINUTES, MAX_EXAM_DURATION_MINUTES, getLiveActiveQuizId, getLiveQuizSession, onQuizSessionEnded } from './sync';
 import { listStudentAttempts } from '../../services/quizAttemptIdentity';
 
 // Stricter variant for this file's one destructive/irreversible route (deleting a quiz set
@@ -113,6 +113,8 @@ const SaveQuizBodySchema = z
     prompt: z.string().trim().max(4000).default(''),
     questions: z.preprocess(stripEssayOptionFields, QuizQuestionsSchema),
     time_limit_seconds: z.number().int().min(0).max(3600).default(0),
+    // 考試時間（分鐘）：老師按「開始測驗」起算，時間到伺服器自動結束測驗（老師不在也會結束）。
+    exam_duration_minutes: z.number().int().min(1).max(MAX_EXAM_DURATION_MINUTES).default(DEFAULT_EXAM_DURATION_MINUTES),
     shuffle_questions: z.boolean().default(false),
     is_public: z.boolean().default(false),
     record_camera: z.boolean().default(true),
@@ -259,6 +261,7 @@ interface QuizSetRow {
   prompt: string;
   questions_json: string;
   time_limit_seconds: number;
+  exam_duration_minutes: number;
   shuffle_questions: number;
   is_public: number;
   record_camera: number;
@@ -294,6 +297,7 @@ function rowToQuiz(row: QuizSetRow) {
     prompt: row.prompt,
     questions: parsed.success ? parsed.data : [],
     time_limit_seconds: row.time_limit_seconds ?? 0,
+    exam_duration_minutes: row.exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES,
     shuffle_questions: Boolean(row.shuffle_questions),
     is_public: Boolean(row.is_public),
     record_camera: Boolean(row.record_camera),
@@ -632,7 +636,7 @@ export function finalizeQuizDrafts(pdfId: string, quizId: number, sessionId: str
   const drafts = db
     .prepare(
       `SELECT client_id, code, sub, answers_json FROM quiz_attempt_drafts
-        WHERE quiz_id = ? AND session_id = ? ORDER BY updated_at DESC`,
+        WHERE quiz_id = ? AND session_id = ? ORDER BY updated_at DESC, rowid DESC`,
     )
     .all(quizId, sessionId) as Array<{ client_id: string; code: string | null; sub: string | null; answers_json: string }>;
   const seen = new Set<string>();
@@ -706,7 +710,7 @@ export async function registerQuizRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視此簡報的測驗'));
     }
     const rows = db
-      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE pdf_id = ? ORDER BY updated_at DESC`)
+      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE pdf_id = ? ORDER BY updated_at DESC`)
       .all(parsed.data.id) as QuizSetRow[];
     // 有編輯權限（老師/協作者）看得到全部測驗；唯讀學生只看得到 public 的，加上「正在進行」
     // 的那一份（測驗模式中的 active_quiz_id，老師離開也算）——讓老師能預先備題、開始後學生才看得到。
@@ -880,8 +884,8 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限為此簡報新增測驗'));
     }
     const now = nowIso();
-    const result = db.prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(parsed.data.id, body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, now);
-    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(result.lastInsertRowid) as QuizSetRow;
+    const result = db.prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(parsed.data.id, body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.exam_duration_minutes, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, now);
+    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(result.lastInsertRowid) as QuizSetRow;
     return reply.code(201).send(rowToQuiz(row));
   });
 
@@ -896,9 +900,9 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限編輯此簡報的測驗'));
     }
     const now = nowIso();
-    const result = db.prepare(`UPDATE quiz_sets SET title = ?, prompt = ?, questions_json = ?, time_limit_seconds = ?, shuffle_questions = ?, is_public = ?, record_camera = ?, strict_proctor = ?, updated_at = ? WHERE id = ? AND pdf_id = ?`).run(body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, parsed.data.quizId, parsed.data.id);
+    const result = db.prepare(`UPDATE quiz_sets SET title = ?, prompt = ?, questions_json = ?, time_limit_seconds = ?, exam_duration_minutes = ?, shuffle_questions = ?, is_public = ?, record_camera = ?, strict_proctor = ?, updated_at = ? WHERE id = ? AND pdf_id = ?`).run(body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.exam_duration_minutes, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, parsed.data.quizId, parsed.data.id);
     if (result.changes === 0) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
-    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(parsed.data.quizId) as QuizSetRow;
+    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(parsed.data.quizId) as QuizSetRow;
     return reply.send(rowToQuiz(row));
   });
 
@@ -1042,7 +1046,7 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       .prepare(
         `SELECT answers_json, updated_at FROM quiz_attempt_drafts
           WHERE quiz_id = ? AND session_id = ? AND (client_id = ? OR (? IS NOT NULL AND sub = ?))
-          ORDER BY (client_id = ?) DESC, updated_at DESC LIMIT 1`,
+          ORDER BY (client_id = ?) DESC, updated_at DESC, rowid DESC LIMIT 1`,
       )
       .get(parsed.data.quizId, query.data.session_id, query.data.client_id, sub, sub, query.data.client_id) as
       | { answers_json: string; updated_at: string }
@@ -1114,16 +1118,16 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     if (!canEditPdf(sub, dstRow, aclCtx(request, targetId))) return reply.code(403).send(errorResponse('FORBIDDEN', '無權限修改目標簡報'));
 
     const quiz = db
-      .prepare(`SELECT title, questions_json, prompt, time_limit_seconds, shuffle_questions, record_camera, strict_proctor FROM quiz_sets WHERE id = ? AND pdf_id = ?`)
-      .get(quizId, id) as Pick<QuizSetRow, 'title' | 'questions_json' | 'prompt' | 'time_limit_seconds' | 'shuffle_questions' | 'record_camera' | 'strict_proctor'> | undefined;
+      .prepare(`SELECT title, questions_json, prompt, time_limit_seconds, exam_duration_minutes, shuffle_questions, record_camera, strict_proctor FROM quiz_sets WHERE id = ? AND pdf_id = ?`)
+      .get(quizId, id) as Pick<QuizSetRow, 'title' | 'questions_json' | 'prompt' | 'time_limit_seconds' | 'exam_duration_minutes' | 'shuffle_questions' | 'record_camera' | 'strict_proctor'> | undefined;
     if (!quiz) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${quizId} not found`));
 
     const now = nowIso();
     const result = db
-      .prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(targetId, quiz.title, quiz.prompt, quiz.questions_json, quiz.time_limit_seconds, quiz.shuffle_questions, quiz.record_camera, quiz.strict_proctor, now, now);
+      .prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(targetId, quiz.title, quiz.prompt, quiz.questions_json, quiz.time_limit_seconds, quiz.exam_duration_minutes, quiz.shuffle_questions, quiz.record_camera, quiz.strict_proctor, now, now);
     const newRow = db
-      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`)
+      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`)
       .get(result.lastInsertRowid) as QuizSetRow;
     return reply.code(201).send(rowToQuiz(newRow));
   });
