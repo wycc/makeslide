@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import { MarkdownMath } from '../components/MarkdownMath';
 import { hasMarkdownOrMath } from '../lib/quizMarkdown';
 import { QuizExamAccessPanel } from '../components/QuizExamAccessPanel';
+import { RecordingUploadBanner } from '../components/QuizUploadProgress';
 import { QuizProctorGate } from '../components/QuizProctorGate';
 import type { QuizProctorPhase } from '../components/QuizProctorGate';
 import { setQuizNavigationLock } from '../lib/quizNavigationLock';
@@ -1828,6 +1829,8 @@ export default function QuizBuilderPage() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
+      {/* 交卷後監考錄影上傳中：固定在頂端顯示進度與「請勿關閉此頁面」（不論停在完成、鎖卷或已結束的畫面）。 */}
+      <RecordingUploadBanner status={quizRecorder.status} error={quizRecorder.error} uploadProgress={quizRecorder.uploadProgress} retryAt={quizRecorder.retryAt} />
       <header className="border-b border-slate-800 bg-slate-900/80 px-4 py-3">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
           <div>
@@ -2122,7 +2125,14 @@ export default function QuizBuilderPage() {
               onForceSubmit={handleForceSubmitQuiz}
               onBeforeStart={activeQuiz.record_camera === false ? undefined : quizRecorder.start}
               onEnd={activeQuiz.record_camera === false ? undefined : quizRecorder.stopAndUpload}
-              endedExtra={renderAnswerReceiptStatus()}
+              endedExtra={(
+                <>
+                  {quizRecorder.status === 'done' && activeQuiz.record_camera !== false ? (
+                    <p className="text-sm text-emerald-200" data-testid="recording-upload-done">{t('quiz.recordingUpload.done')}</p>
+                  ) : null}
+                  {renderAnswerReceiptStatus()}
+                </>
+              )}
               onPhaseChange={handleGatePhaseChange}
               accessCodeRequired={syncQuizAccessRequired && !syncQuizAccessVerified}
               onVerifyAccessCode={handleVerifyAccessCode}

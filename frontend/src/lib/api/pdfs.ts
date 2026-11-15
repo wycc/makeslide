@@ -2632,20 +2632,43 @@ export async function fetchQuizAttempts(id: string, quizId: number): Promise<Qui
   return (await resp.json()) as QuizAttemptsResponse;
 }
 
+/**
+ * 送出 multipart 表單並回報上傳進度（0～1）。fetch 量不到上傳進度，所以有 onProgress 時改用
+ * XMLHttpRequest，回傳包成 Response，呼叫端照舊用 resp.ok／parseErrorBody。同源請求一樣會帶 cookie。
+ */
+export function postFormWithProgress(url: string, form: FormData, onProgress?: (fraction: number) => void): Promise<Response> {
+  if (!onProgress || typeof XMLHttpRequest === 'undefined') return fetch(url, { method: 'POST', body: form });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(Math.min(1, e.loaded / e.total)); };
+    xhr.upload.onload = () => onProgress(1);
+    xhr.onload = () => {
+      resolve(new Response(xhr.responseText, {
+        status: xhr.status,
+        statusText: xhr.statusText,
+        headers: { 'content-type': xhr.getResponseHeader('content-type') ?? 'application/json' },
+      }));
+    };
+    xhr.onerror = () => reject(new TypeError('Network request failed'));
+    xhr.ontimeout = () => reject(new TypeError('Network request timed out'));
+    xhr.onabort = () => reject(new TypeError('Network request aborted'));
+    xhr.send(form);
+  });
+}
+
 export async function uploadQuizRecording(
   id: string,
   quizId: number,
   payload: { client_id: string; session_id: string; code?: string | null; blob: Blob },
+  onProgress?: (fraction: number) => void,
 ): Promise<{ ok: boolean; size_bytes: number }> {
   const form = new FormData();
   form.append('session_id', payload.session_id);
   form.append('client_id', payload.client_id);
   if (payload.code) form.append('code', payload.code);
   form.append('recording', payload.blob, 'recording.webm');
-  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/recordings`, {
-    method: 'POST',
-    body: form,
-  });
+  const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/recordings`, form, onProgress);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean; size_bytes: number };
 }
@@ -2715,6 +2738,7 @@ export async function uploadEssayAnswer(
   id: string,
   quizId: number,
   payload: { client_id: string; session_id: string; code?: string | null; question_id: string; photos: Blob[] },
+  onProgress?: (fraction: number) => void,
 ): Promise<{ ok: boolean; photo_count: number; graded: boolean }> {
   const form = new FormData();
   form.append('session_id', payload.session_id);
@@ -2722,10 +2746,7 @@ export async function uploadEssayAnswer(
   form.append('question_id', payload.question_id);
   if (payload.code) form.append('code', payload.code);
   payload.photos.forEach((photo, i) => form.append('photo', photo, `answer-${i}.jpg`));
-  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-answers`, {
-    method: 'POST',
-    body: form,
-  });
+  const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-answers`, form, onProgress);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean; photo_count: number; graded: boolean };
 }
