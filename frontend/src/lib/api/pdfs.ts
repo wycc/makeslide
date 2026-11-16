@@ -2922,9 +2922,26 @@ export interface StudentResult {
   key: string;
   student_id: string;
   name: string;
+  /** 有登入帳號的學生顯示帳號名稱，姓名不能在成績列表改。 */
+  has_account: boolean;
   latest_total: number;
   /** 新到舊。 */
   attempts: StudentResultAttempt[];
+}
+
+/** 更正學生的學號與姓名，套用到這位學生的每一份作答。 */
+export async function updateStudentIdentity(
+  id: string,
+  quizId: number,
+  payload: { student_id: string; student_name: string; attempts: Array<{ session_id: string; client_id: string }> },
+): Promise<{ student_id: string; student_name: string }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/students`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { student_id: string; student_name: string };
 }
 
 /** 這份測驗的成績，依學號分組（每位學生的每一份作答都在內）。 */

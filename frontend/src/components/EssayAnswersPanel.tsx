@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
-import { fetchEssayAnswers, fetchStudentResults, regradeEssayAnswers, saveGradingInstruction, essayAnswerPhotoUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
+import { fetchEssayAnswers, fetchStudentResults, regradeEssayAnswers, saveGradingInstruction, updateStudentIdentity, essayAnswerPhotoUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
 import type { QuizEssayAnswer, StudentResult, StudentResultAttempt } from '../lib/api';
 import type { QuizQuestion } from '../types';
 import { normalizeQuestionScores } from '../lib/quizScoring';
@@ -43,6 +43,8 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
   // 選擇題與問答題分開計分，各自的滿分。
   const [partMax, setPartMax] = useState({ choice: 0, essay: 0 });
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  // 正在更正學號姓名的那一位學生。
+  const [editing, setEditing] = useState<{ key: string; studentId: string; name: string; busy: boolean; error: string | null } | null>(null);
   // 改了分數或重新閱卷後遞增，重抓總分。
   const [resultsKey, setResultsKey] = useState(0);
   const formatMessage = (key: Parameters<typeof t>[0], values: Record<string, string | number>) => interpolateTemplate(t(key), values);
@@ -95,6 +97,26 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
     const { value, saved } = latestInstructionRef.current;
     if (value.trim() !== saved.trim()) void saveGradingInstruction(pdfId, quizId, value.trim()).catch(() => undefined);
   }, [pdfId, quizId]);
+
+  const startEditing = (student: StudentResult) => {
+    setEditing(editing?.key === student.key ? null : { key: student.key, studentId: student.student_id, name: student.name, busy: false, error: null });
+  };
+
+  const saveIdentity = async (student: StudentResult) => {
+    if (!editing) return;
+    setEditing({ ...editing, busy: true, error: null });
+    try {
+      await updateStudentIdentity(pdfId, quizId, {
+        student_id: editing.studentId,
+        student_name: student.has_account ? student.name : editing.name,
+        attempts: student.attempts.map((a) => ({ session_id: a.session_id, client_id: a.client_id })),
+      });
+      setEditing(null);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setEditing({ ...editing, busy: false, error: err instanceof ApiError ? err.message : t('quiz.paperSheet.saveFailed') });
+    }
+  };
 
   const answersByAttempt = useMemo(() => {
     const map = new Map<string, QuizEssayAnswer[]>();
@@ -293,22 +315,59 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
               const latest = student.attempts[0];
               return (
                 <li key={student.key}>
-                  <button
-                    type="button"
-                    onClick={() => setExpanded((prev) => { const next = new Set(prev); if (next.has(student.key)) next.delete(student.key); else next.add(student.key); return next; })}
-                    aria-expanded={open}
-                    className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-left text-sm hover:bg-slate-800/60"
-                  >
-                    <span className="text-slate-500">{open ? '▾' : '▸'}</span>
-                    <span className="font-mono text-slate-100">{student.student_id || t('quiz.results.noStudentId')}</span>
-                    <span className="text-slate-300">{student.name}</span>
-                    <span className="ml-auto flex flex-wrap gap-x-3 font-mono text-xs text-slate-100">
-                      {partMax.choice > 0 ? <span>{latest?.choice_score == null ? t('quiz.results.choiceNotTaken') : formatMessage('quiz.results.choicePart', { score: latest.choice_score, max: partMax.choice })}</span> : null}
-                      {partMax.essay > 0 ? <span>{formatMessage('quiz.results.essayPart', { score: latest?.essay_score ?? 0, max: partMax.essay })}</span> : null}
-                    </span>
-                    {latest?.has_ungraded ? <span className="text-[11px] text-amber-300">{t('quiz.results.ungraded')}</span> : null}
-                    {student.attempts.length > 1 ? <span className="text-[11px] text-slate-500">{formatMessage('quiz.results.attemptCount', { n: student.attempts.length })}</span> : null}
-                  </button>
+                  <div className="flex items-stretch">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded((prev) => { const next = new Set(prev); if (next.has(student.key)) next.delete(student.key); else next.add(student.key); return next; })}
+                      aria-expanded={open}
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-left text-sm hover:bg-slate-800/60"
+                    >
+                      <span className="text-slate-500">{open ? '▾' : '▸'}</span>
+                      <span className="font-mono text-slate-100">{student.student_id || t('quiz.results.noStudentId')}</span>
+                      <span className="text-slate-300">{student.name}</span>
+                      <span className="ml-auto flex flex-wrap gap-x-3 font-mono text-xs text-slate-100">
+                        {partMax.choice > 0 ? <span>{latest?.choice_score == null ? t('quiz.results.choiceNotTaken') : formatMessage('quiz.results.choicePart', { score: latest.choice_score, max: partMax.choice })}</span> : null}
+                        {partMax.essay > 0 ? <span>{formatMessage('quiz.results.essayPart', { score: latest?.essay_score ?? 0, max: partMax.essay })}</span> : null}
+                      </span>
+                      {latest?.has_ungraded ? <span className="text-[11px] text-amber-300">{t('quiz.results.ungraded')}</span> : null}
+                      {student.attempts.length > 1 ? <span className="text-[11px] text-slate-500">{formatMessage('quiz.results.attemptCount', { n: student.attempts.length })}</span> : null}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEditing(student)}
+                      title={t('quiz.results.editIdentity')}
+                      className="shrink-0 border-l border-slate-800 px-3 text-xs text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                    >
+                      {t('quiz.results.edit')}
+                    </button>
+                  </div>
+                  {editing?.key === student.key ? (
+                    <div className="flex flex-wrap items-end gap-2 border-t border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <label className="text-xs text-slate-400">
+                        {t('quiz.paperSheet.studentId')}
+                        <input value={editing.studentId} onChange={(e) => setEditing({ ...editing, studentId: e.target.value })} className="mt-0.5 block w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-sm text-slate-100" />
+                      </label>
+                      <label className="text-xs text-slate-400">
+                        {t('quiz.paperSheet.studentName')}
+                        <input
+                          value={editing.name}
+                          onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                          disabled={student.has_account}
+                          title={student.has_account ? t('quiz.results.nameFromAccount') : undefined}
+                          className="mt-0.5 block w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 disabled:opacity-50"
+                        />
+                      </label>
+                      <button type="button" onClick={() => void saveIdentity(student)} disabled={editing.busy} className="rounded border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-50">
+                        {editing.busy ? t('quiz.essay.saving') : t('quiz.essay.save')}
+                      </button>
+                      <button type="button" onClick={() => setEditing(null)} disabled={editing.busy} className="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800">
+                        {t('quiz.results.cancel')}
+                      </button>
+                      {student.has_account ? <span className="text-[11px] text-slate-500">{t('quiz.results.nameFromAccount')}</span> : null}
+                      {student.attempts.length > 1 ? <span className="text-[11px] text-slate-500">{formatMessage('quiz.results.editAppliesToAll', { n: student.attempts.length })}</span> : null}
+                      {editing.error ? <span className="w-full text-xs text-rose-400">{editing.error}</span> : null}
+                    </div>
+                  ) : null}
                   {open ? (
                     <div className="space-y-3 border-t border-slate-800 bg-slate-950/40 px-3 py-2">
                       {student.attempts.map((attempt) => (

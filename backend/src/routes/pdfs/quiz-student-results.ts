@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { db } from '../../db';
 import { sessionSub } from '../auth';
 import { getPdfPermissionRow, canEditPdf, aclCtx } from './permissions';
@@ -49,6 +50,19 @@ function parseAnswers(json: string): Record<string, number[]> {
     return {};
   }
 }
+
+class StudentIdTakenError extends Error {
+  constructor(public readonly studentId: string) {
+    super(studentId);
+  }
+}
+
+const EditStudentBodySchema = z.object({
+  student_id: z.string().trim().max(60).default(''),
+  student_name: z.string().trim().max(100).default(''),
+  /** 這位學生的作答（學生成績列表那一組的每一份）。 */
+  attempts: z.array(z.object({ session_id: z.string().min(1).max(200), client_id: z.string().min(1).max(200) })).min(1).max(200),
+});
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -108,14 +122,16 @@ export async function registerQuizStudentResultRoutes(app: FastifyInstance): Pro
     const sheet = buildQuizScoreSheet({ questions, attempts: sheetAttempts, essays });
     const paperSession = paperSessionId(parsed.data.quizId);
 
-    const groups = new Map<string, { student_id: string; name: string; attempts: Array<Record<string, unknown>> }>();
+    const groups = new Map<string, { student_id: string; name: string; has_account: boolean; attempts: Array<Record<string, unknown>> }>();
     all.forEach((a, idx) => {
       const row = sheet.rows[idx]!;
       const studentId = a.code ? normalizeStudentId(a.code) : '';
       const name = sheetAttempts[idx]!.display_name ?? '';
       const key = studentId ? `id:${studentId}` : name ? `name:${name}` : `client:${a.session_id}:${a.client_id}`;
-      const group = groups.get(key) ?? { student_id: studentId, name, attempts: [] };
+      const group = groups.get(key) ?? { student_id: studentId, name, has_account: false, attempts: [] };
       if (!group.name && name) group.name = name;
+      // 有帳號的學生顯示帳號名稱，老師在這裡改姓名不會生效，前端據此停用姓名欄。
+      if (a.sub) group.has_account = true;
       group.attempts.push({
         attempt_id: a.id || null,
         session_id: a.session_id,
@@ -141,5 +157,54 @@ export async function registerQuizStudentResultRoutes(app: FastifyInstance): Pro
       })
       .sort((a, b) => (a.student_id || `￿${a.name}`).localeCompare(b.student_id || `￿${b.name}`));
     return reply.send({ full_mark: round2(quizFullMark(questions)), choice_max: sheet.choice_max, essay_max: sheet.essay_max, students });
+  });
+
+  // 修改學生的學號與姓名（使用者需求，2026-11-16）：AI 讀錯、存檔時又沒發現時，從學生成績列表更正。
+  // 套用到這位學生列出的每一份作答（含問答題各題）。紙本作答的 client_id 也跟著換成 paper-<新學號>，
+  // 之後用新學號重拍才會覆寫同一份；新學號已有別的紙本作答時拒絕，免得兩份互相覆蓋。
+  app.patch('/api/pdfs/:id/quizzes/:quizId/students', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const body = EditStudentBodySchema.safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', body.error.issues[0]?.message ?? 'Invalid body'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) return reply.code(403).send(errorResponse('FORBIDDEN', '只有老師可以修改學生資料'));
+    const studentId = normalizeStudentId(body.data.student_id);
+    const studentName = body.data.student_name || null;
+    const paperSession = paperSessionId(parsed.data.quizId);
+    const now = new Date().toISOString();
+
+    const result = db.transaction(() => {
+      let updated = 0;
+      for (const target of body.data.attempts) {
+        let clientId = target.client_id;
+        if (target.session_id === paperSession && studentId && clientId !== `paper-${studentId}`) {
+          const next = `paper-${studentId}`;
+          const taken = db.prepare(`SELECT 1 FROM quiz_attempts WHERE session_id = ? AND client_id = ?`).get(paperSession, next);
+          if (taken) throw new StudentIdTakenError(studentId);
+          db.prepare(`UPDATE quiz_attempts SET client_id = ? WHERE quiz_id = ? AND session_id = ? AND client_id = ?`).run(next, parsed.data.quizId, paperSession, clientId);
+          db.prepare(`UPDATE quiz_essay_answers SET client_id = ? WHERE quiz_id = ? AND session_id = ? AND client_id = ?`).run(next, parsed.data.quizId, paperSession, clientId);
+          clientId = next;
+        }
+        updated += db
+          .prepare(`UPDATE quiz_attempts SET code = ?, student_name = ?, updated_at = ? WHERE quiz_id = ? AND pdf_id = ? AND session_id = ? AND client_id = ?`)
+          .run(studentId || null, studentName, now, parsed.data.quizId, parsed.data.id, target.session_id, clientId).changes;
+        updated += db
+          .prepare(`UPDATE quiz_essay_answers SET code = ?, student_name = ?, updated_at = ? WHERE quiz_id = ? AND pdf_id = ? AND session_id = ? AND client_id = ?`)
+          .run(studentId || null, studentName, now, parsed.data.quizId, parsed.data.id, target.session_id, clientId).changes;
+      }
+      return updated;
+    });
+    try {
+      const updated = result();
+      if (updated === 0) return reply.code(404).send(errorResponse('ATTEMPT_NOT_FOUND', '找不到這位學生的作答'));
+      return reply.send({ student_id: studentId, student_name: studentName ?? '' });
+    } catch (err) {
+      if (err instanceof StudentIdTakenError) {
+        return reply.code(409).send(errorResponse('STUDENT_ID_TAKEN', `學號 ${err.studentId} 已經有另一份紙本作答，請先確認是不是同一位學生`));
+      }
+      throw err;
+    }
   });
 }
