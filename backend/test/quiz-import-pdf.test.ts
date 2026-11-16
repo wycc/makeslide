@@ -172,6 +172,8 @@ test('POST /quizzes/import-pdf sends every page as text and image, and returns t
     assert.match(images[0]!.image_url!.url, /^data:image\/jpeg;base64,/);
     const system = calls[0]!.messages.find((m) => m.role === 'system')!.content as string;
     for (const word of ['single', 'multiple', 'essay', 'answer_source', '原卷順序']) assert.ok(system.includes(word), `system prompt mentions ${word}`);
+    assert.match(system, /小題時，整題保留成「一題」，不要拆開/, 'essay sub-questions stay one question');
+    assert.doesNotMatch(system, /拆成獨立的題目/);
 
     const forbidden = await app.inject({
       method: 'POST',
