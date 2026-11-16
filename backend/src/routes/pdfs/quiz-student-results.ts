@@ -135,6 +135,9 @@ export async function registerQuizStudentResultRoutes(app: FastifyInstance): Pro
         essay_score: round2(essayScore),
         total: row.total,
         has_ungraded: row.has_ungraded,
+        // 逐題明細：學生選的選項（question id → 選項索引）與每題得分（依題目順序，未評的問答題為 null）。
+        answers: sheetAttempts[idx]!.answers,
+        question_scores: row.scores,
       });
       groups.set(key, group);
     });
