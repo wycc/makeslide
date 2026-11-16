@@ -260,7 +260,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
                     <span className="font-mono text-slate-100">{student.student_id || t('quiz.results.noStudentId')}</span>
                     <span className="text-slate-300">{student.name}</span>
                     <span className="ml-auto flex flex-wrap gap-x-3 font-mono text-xs text-slate-100">
-                      {partMax.choice > 0 ? <span>{formatMessage('quiz.results.choicePart', { score: latest?.choice_score ?? t('quiz.results.notTaken'), max: partMax.choice })}</span> : null}
+                      {partMax.choice > 0 ? <span>{latest?.choice_score == null ? t('quiz.results.choiceNotTaken') : formatMessage('quiz.results.choicePart', { score: latest.choice_score, max: partMax.choice })}</span> : null}
                       {partMax.essay > 0 ? <span>{formatMessage('quiz.results.essayPart', { score: latest?.essay_score ?? 0, max: partMax.essay })}</span> : null}
                     </span>
                     {latest?.has_ungraded ? <span className="text-[11px] text-amber-300">{t('quiz.results.ungraded')}</span> : null}
@@ -273,7 +273,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
                           <p className="text-xs text-slate-400">
                             {new Date(attempt.submitted_at).toLocaleString()}　{attempt.source === 'paper' ? t('quiz.results.sourcePaper') : t('quiz.results.sourceOnline')}
                             　{[
-                              partMax.choice > 0 ? formatMessage('quiz.results.choicePart', { score: attempt.choice_score ?? t('quiz.results.notTaken'), max: partMax.choice }) : '',
+                              partMax.choice > 0 ? (attempt.choice_score == null ? t('quiz.results.choiceNotTaken') : formatMessage('quiz.results.choicePart', { score: attempt.choice_score, max: partMax.choice })) : '',
                               partMax.essay > 0 ? formatMessage('quiz.results.essayPart', { score: attempt.essay_score, max: partMax.essay }) : '',
                             ].filter(Boolean).join('　')}
                           </p>

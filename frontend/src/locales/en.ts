@@ -2842,7 +2842,7 @@ export const en = {
   'quiz.results.sourceOnline': 'online',
   'quiz.results.choicePart': 'Choice {score} / {max}',
   'quiz.results.essayPart': 'Essay {score} / {max}',
-  'quiz.results.notTaken': 'not taken',
+  'quiz.results.choiceNotTaken': 'Choice not taken',
   'quiz.results.noChoiceAttempt': 'Only essays in this attempt; no multiple-choice answers',
   'quiz.results.picked': 'answer',
   'quiz.results.blank': 'blank',

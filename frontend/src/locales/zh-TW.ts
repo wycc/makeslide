@@ -2841,7 +2841,7 @@ export const zhTW = {
   'quiz.results.sourceOnline': '線上',
   'quiz.results.choicePart': '選擇題 {score} / {max}',
   'quiz.results.essayPart': '問答題 {score} / {max}',
-  'quiz.results.notTaken': '未作答',
+  'quiz.results.choiceNotTaken': '選擇題 未作答',
   'quiz.results.noChoiceAttempt': '這次只有問答題，沒有選擇題作答',
   'quiz.results.picked': '作答',
   'quiz.results.blank': '未作答',
