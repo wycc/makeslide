@@ -92,6 +92,7 @@ interface ScoreSheetAttemptRow {
   client_id: string;
   code: string | null;
   sub: string | null;
+  student_name: string | null;
   answers_json: string;
   score: number | null;
   submitted_at: string;
@@ -198,7 +199,7 @@ export async function registerQuizResultsCsvRoutes(app: FastifyInstance): Promis
 
     const attemptRows = db
       .prepare(
-        `SELECT session_id, client_id, code, sub, answers_json, score, submitted_at, tutor_answered, tutor_level_estimate
+        `SELECT session_id, client_id, code, sub, student_name, answers_json, score, submitted_at, tutor_answered, tutor_level_estimate
            FROM quiz_attempts WHERE quiz_id = ? AND pdf_id = ?
           ORDER BY submitted_at ASC, id ASC`,
       )
@@ -216,7 +217,7 @@ export async function registerQuizResultsCsvRoutes(app: FastifyInstance): Promis
       session_id: a.session_id,
       client_id: a.client_id,
       code: a.code,
-      display_name: a.sub ? names.get(a.sub) ?? null : null,
+      display_name: (a.sub ? names.get(a.sub) : undefined) ?? a.student_name ?? null,
       submitted_at: a.submitted_at,
       answers: parseAnswers(a.answers_json),
       recorded_score: a.score,

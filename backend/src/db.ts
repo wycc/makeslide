@@ -710,6 +710,16 @@ function migrate(): void {
     db.exec(`ALTER TABLE quiz_attempts ADD COLUMN reopened_at TEXT`);
     logger.info('Added column quiz_attempts.reopened_at');
   }
+  // 拍照批改紙本答卷（2026-11-16）：答卷上手寫的姓名。學生沒有帳號（或還沒用帳號作答）時，
+  // 作答記錄與問答題列表用它顯示，有帳號名稱時仍以帳號名稱為準。
+  if (!columnExists('quiz_attempts', 'student_name')) {
+    db.exec(`ALTER TABLE quiz_attempts ADD COLUMN student_name TEXT`);
+    logger.info('Added column quiz_attempts.student_name');
+  }
+  if (!columnExists('quiz_essay_answers', 'student_name')) {
+    db.exec(`ALTER TABLE quiz_essay_answers ADD COLUMN student_name TEXT`);
+    logger.info('Added column quiz_essay_answers.student_name');
+  }
   if (!columnExists('quiz_attempts', 'auto_submitted')) {
     db.exec(`ALTER TABLE quiz_attempts ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0`);
     logger.info('Added column quiz_attempts.auto_submitted');

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 import { fetchEssayAnswers, regradeEssayAnswers, essayAnswerPhotoUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
 import type { QuizEssayAnswer } from '../lib/api';
+import { PaperSheetGrader } from './PaperSheetGrader';
 
 export interface EssayAnswersPanelProps {
   pdfId: string;
@@ -21,6 +22,8 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, onClose }: EssayAn
   const [instruction, setInstruction] = useState('');
   const [regrading, setRegrading] = useState(false);
   const [regradeMsg, setRegradeMsg] = useState<string | null>(null);
+  // 拍照批改存檔後遞增，重新載入下面的問答題列表。
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -31,7 +34,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, onClose }: EssayAn
       .catch((err) => { if (alive) setError(err instanceof ApiError ? err.message : t('quiz.essay.loadFailed')); })
       .finally(() => { if (alive) setBusy(false); });
     return () => { alive = false; };
-  }, [pdfId, quizId, t]);
+  }, [pdfId, quizId, t, reloadKey]);
 
   const runRegrade = async () => {
     setRegrading(true);
@@ -71,6 +74,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, onClose }: EssayAn
         <h2 className="text-sm font-semibold text-slate-200">{t('quiz.essay.panelTitle')}{quizTitle ? `：${quizTitle}` : ''}</h2>
         <button type="button" onClick={onClose} className="text-xs text-slate-500 hover:text-slate-300">{t('quiz.essay.close')}</button>
       </div>
+      <PaperSheetGrader pdfId={pdfId} quizId={quizId} onSaved={() => setReloadKey((k) => k + 1)} />
       <div className="mt-3 rounded-lg border border-slate-700 bg-slate-950/40 p-3">
         <label className="block text-xs font-medium text-slate-300">{t('quiz.essay.gradingInstructionLabel')}</label>
         <textarea
@@ -102,7 +106,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, onClose }: EssayAn
           {answers.map((a) => (
             <li key={a.id} className="rounded border border-slate-700 bg-slate-950/50 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm text-slate-200">{a.code || a.display_name || t('quiz.essay.anonymous')}</span>
+                <span className="text-sm text-slate-200">{[a.code, a.display_name].filter(Boolean).join(' ') || t('quiz.essay.anonymous')}</span>
                 <span className="text-[11px] text-slate-500">{t('quiz.essay.questionLabel')}: {a.question_id}</span>
               </div>
               <div className="mt-2 flex flex-wrap gap-2">

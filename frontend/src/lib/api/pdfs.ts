@@ -2837,6 +2837,59 @@ export async function updateEssayTeacherScore(
   return (await resp.json()) as { ok: boolean; teacher_score: number | null };
 }
 
+/** 紙本答卷的學號比對結果：併入既有線上作答、覆寫先前拍的紙本作答，或建立新的作答。 */
+export interface PaperSheetMatch {
+  kind: 'online' | 'paper' | 'new';
+  display_name: string | null;
+}
+
+export interface PaperSheetGradeResult {
+  token: string;
+  photo_count: number;
+  student_name: string;
+  student_id: string;
+  match: PaperSheetMatch;
+  choice_answers: Array<{ number: number; letters: string }>;
+  essays: Array<{ question_id: string; number: number; max_score: number; score: number; feedback: string }>;
+}
+
+/** 拍照批改第一步：上傳一位學生的答卷照片，AI 辨識姓名學號並評分（還不存檔）。 */
+export async function gradePaperSheet(
+  id: string,
+  quizId: number,
+  photos: Blob[],
+  onProgress?: (fraction: number) => void,
+): Promise<PaperSheetGradeResult> {
+  const form = new FormData();
+  photos.forEach((photo, i) => form.append('photos', photo, `sheet-${i}.jpg`));
+  const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets`, form, onProgress);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as PaperSheetGradeResult;
+}
+
+/** 老師改了學號時重新查比對結果。 */
+export async function matchPaperSheetStudent(id: string, quizId: number, studentId: string): Promise<PaperSheetMatch> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/match?student_id=${encodeURIComponent(studentId)}`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { match: PaperSheetMatch }).match;
+}
+
+/** 拍照批改第二步：老師確認（可更正）姓名學號後寫入作答記錄。 */
+export async function confirmPaperSheet(
+  id: string,
+  quizId: number,
+  token: string,
+  student: { student_id: string; student_name: string },
+): Promise<{ attempt_id: number; merged_with_online: boolean; essay_total: number }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/confirm`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(student),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { attempt_id: number; merged_with_online: boolean; essay_total: number };
+}
+
 export async function answerSyncFollowerQuestionsWithAi(
   id: string,
   clientId: string,

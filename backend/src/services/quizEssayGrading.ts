@@ -48,7 +48,8 @@ export function buildEssayUserText(params: { question: string; referenceAnswer: 
   } else {
     lines.push('（本題未提供參考答案，請依題意與學科常識合理評分。）');
   }
-  lines.push('以下附上學生手寫作答的照片，請辨識後評分。');
+  // 拍照批改的紙本答卷（quiz-paper-sheets.ts）每題附的是整份答卷，重新評分時只能評這一題。
+  lines.push('以下附上學生手寫作答的照片，請辨識後評分。照片若包含其他題目的作答，只評本題。');
   return lines.join('\n');
 }
 
