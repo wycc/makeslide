@@ -35,7 +35,8 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
   // 這台裝置剛拍完一份時遞增，待確認列表立刻重抓。
   const [uploadKey, setUploadKey] = useState(0);
   const [students, setStudents] = useState<StudentResult[]>([]);
-  const [fullMark, setFullMark] = useState(0);
+  // 選擇題與問答題分開計分，各自的滿分。
+  const [partMax, setPartMax] = useState({ choice: 0, essay: 0 });
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   // 改了分數或重新閱卷後遞增，重抓總分。
   const [resultsKey, setResultsKey] = useState(0);
@@ -57,7 +58,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
     let alive = true;
     const load = () => {
       fetchStudentResults(pdfId, quizId)
-        .then((res) => { if (alive) { setStudents(res.students); setFullMark(res.full_mark); } })
+        .then((res) => { if (alive) { setStudents(res.students); setPartMax({ choice: res.choice_max, essay: res.essay_max }); } })
         .catch(() => undefined);
     };
     load();
@@ -258,7 +259,10 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
                     <span className="text-slate-500">{open ? '▾' : '▸'}</span>
                     <span className="font-mono text-slate-100">{student.student_id || t('quiz.results.noStudentId')}</span>
                     <span className="text-slate-300">{student.name}</span>
-                    <span className="ml-auto font-mono text-slate-100">{student.latest_total} / {fullMark}</span>
+                    <span className="ml-auto flex flex-wrap gap-x-3 font-mono text-xs text-slate-100">
+                      {partMax.choice > 0 ? <span>{formatMessage('quiz.results.choicePart', { score: latest?.choice_score ?? t('quiz.results.notTaken'), max: partMax.choice })}</span> : null}
+                      {partMax.essay > 0 ? <span>{formatMessage('quiz.results.essayPart', { score: latest?.essay_score ?? 0, max: partMax.essay })}</span> : null}
+                    </span>
                     {latest?.has_ungraded ? <span className="text-[11px] text-amber-300">{t('quiz.results.ungraded')}</span> : null}
                     {student.attempts.length > 1 ? <span className="text-[11px] text-slate-500">{formatMessage('quiz.results.attemptCount', { n: student.attempts.length })}</span> : null}
                   </button>
@@ -268,7 +272,10 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
                         <div key={`${attempt.session_id}:${attempt.client_id}`}>
                           <p className="text-xs text-slate-400">
                             {new Date(attempt.submitted_at).toLocaleString()}　{attempt.source === 'paper' ? t('quiz.results.sourcePaper') : t('quiz.results.sourceOnline')}
-                            　{formatMessage('quiz.results.breakdown', { choice: attempt.choice_score ?? '—', essay: attempt.essay_score, total: attempt.total })}
+                            　{[
+                              partMax.choice > 0 ? formatMessage('quiz.results.choicePart', { score: attempt.choice_score ?? t('quiz.results.notTaken'), max: partMax.choice }) : '',
+                              partMax.essay > 0 ? formatMessage('quiz.results.essayPart', { score: attempt.essay_score, max: partMax.essay }) : '',
+                            ].filter(Boolean).join('　')}
                           </p>
                           {attempt.source === 'paper' ? renderSheetPhotos(attempt) : null}
                           <ol className="mt-1.5 space-y-2">

@@ -114,14 +114,6 @@ export async function registerQuizStudentResultRoutes(app: FastifyInstance): Pro
       const studentId = a.code ? normalizeStudentId(a.code) : '';
       const name = sheetAttempts[idx]!.display_name ?? '';
       const key = studentId ? `id:${studentId}` : name ? `name:${name}` : `client:${a.session_id}:${a.client_id}`;
-      let choiceScore = 0;
-      let essayScore = 0;
-      questions.forEach((q, qi) => {
-        const s = row.scores[qi];
-        if (s == null) return;
-        if (q.type === 'essay') essayScore += s;
-        else choiceScore += s;
-      });
       const group = groups.get(key) ?? { student_id: studentId, name, attempts: [] };
       if (!group.name && name) group.name = name;
       group.attempts.push({
@@ -130,9 +122,9 @@ export async function registerQuizStudentResultRoutes(app: FastifyInstance): Pro
         client_id: a.client_id,
         source: a.session_id === paperSession ? 'paper' : 'online',
         submitted_at: a.submitted_at,
-        // 只有問答題、選擇題沒交的作答沒有選擇題分數。
-        choice_score: a.id === 0 ? null : round2(choiceScore),
-        essay_score: round2(essayScore),
+        // 選擇題與問答題分開計分；選擇題一題都沒作答時為 null（見 buildQuizScoreSheet）。
+        choice_score: row.choice_total,
+        essay_score: row.essay_total,
         total: row.total,
         has_ungraded: row.has_ungraded,
         // 逐題明細：學生選的選項（question id → 選項索引）與每題得分（依題目順序，未評的問答題為 null）。
@@ -148,6 +140,6 @@ export async function registerQuizStudentResultRoutes(app: FastifyInstance): Pro
         return { key, ...g, latest_total: (g.attempts[0]?.total as number | undefined) ?? 0 };
       })
       .sort((a, b) => (a.student_id || `￿${a.name}`).localeCompare(b.student_id || `￿${b.name}`));
-    return reply.send({ full_mark: round2(quizFullMark(questions)), students });
+    return reply.send({ full_mark: round2(quizFullMark(questions)), choice_max: sheet.choice_max, essay_max: sheet.essay_max, students });
   });
 }

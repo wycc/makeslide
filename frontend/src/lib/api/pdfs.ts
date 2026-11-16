@@ -2896,6 +2896,7 @@ export interface StudentResultAttempt {
   client_id: string;
   source: 'online' | 'paper';
   submitted_at: string;
+  /** 選擇題分數；這份作答一題選擇題都沒答時（例如答卷照片上沒有選擇題）為 null＝未作答，不計分。 */
   choice_score: number | null;
   essay_score: number;
   total: number;
@@ -2916,10 +2917,10 @@ export interface StudentResult {
 }
 
 /** 這份測驗的成績，依學號分組（每位學生的每一份作答都在內）。 */
-export async function fetchStudentResults(id: string, quizId: number): Promise<{ full_mark: number; students: StudentResult[] }> {
+export async function fetchStudentResults(id: string, quizId: number): Promise<{ full_mark: number; choice_max: number; essay_max: number; students: StudentResult[] }> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/student-results`);
   if (!resp.ok) throw await parseErrorBody(resp);
-  return (await resp.json()) as { full_mark: number; students: StudentResult[] };
+  return (await resp.json()) as { full_mark: number; choice_max: number; essay_max: number; students: StudentResult[] };
 }
 
 /** 老師改了學號時重新查比對結果。 */

@@ -297,7 +297,8 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
         clientId = match?.client_id ?? `paper-${studentId || parsed.data.token}`;
         attemptSub = null;
         const answers = pending.result.choice_answers;
-        const score = computeAttemptScore(quiz.row.questions_json, answers);
+        // 卷上沒有任何選擇題答案時選擇題算未作答（null），不讓空白的多選題拿到部分分數。
+        const score = Object.keys(answers).length > 0 ? computeAttemptScore(quiz.row.questions_json, answers) : null;
         db.prepare(
           `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, student_name, answers_json, score, submitted_at, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
