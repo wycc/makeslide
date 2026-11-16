@@ -78,7 +78,7 @@ import type {
   SyncQuizProgress,
   SyncCameraError,
 } from '../types';
-import { appendImportedQuestions, applyImportedScoreMode, type ImportedScoreMode } from '../lib/quizPdfImport';
+import { appendImportedQuestions, applyImportedScoreMode, unscoredImportedNumbers, type ImportedScoreMode } from '../lib/quizPdfImport';
 import { quizFullMark, scoreSumExceedingTotal, normalizeQuestionScores, calcQuestionScore, calcAttemptScore, maxAttemptScore, averageAttemptScore } from '../lib/quizScoring';
 import { latestTutorMerge } from '../lib/quizTutorMerge';
 import { roundToTwoDecimals } from '../lib/roundTo';
@@ -1527,6 +1527,8 @@ export default function QuizBuilderPage() {
       const aiNumbers = merged.flatMap((q, idx) => (aiAnswered.has(q.id) ? [idx + 1] : []));
       const notes = [formatMessage('quiz.importPdfDone', { n: result.questions.length, pages: result.page_count })];
       if (aiNumbers.length > 0) notes.push(formatMessage('quiz.importPdfAiAnswered', { numbers: aiNumbers.join('、') }));
+      const unscored = pdfImportScoreMode === 'original' ? unscoredImportedNumbers(merged, result.questions.map((q) => q.id)) : [];
+      if (unscored.length > 0) notes.push(formatMessage('quiz.importPdfUnscored', { numbers: unscored.join('、') }));
       if (result.truncated) notes.push(t('quiz.importPdfTruncated'));
       if (merged.length > 50) notes.push(formatMessage('quiz.importPdfTooMany', { n: merged.length }));
       setMessage(notes.join(' '));

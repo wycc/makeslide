@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { QuizQuestion } from '../types';
-import { appendImportedQuestions, applyImportedScoreMode } from './quizPdfImport';
+import { appendImportedQuestions, applyImportedScoreMode, unscoredImportedNumbers } from './quizPdfImport';
 import { quizFullMark, scoreSumExceedingTotal } from './quizScoring';
 
 function q(id: string, score: number | null, question = id): QuizQuestion {
@@ -41,4 +41,10 @@ test('appendImportedQuestions replaces the blank starter question and never reus
   assert.deepEqual(appendImportedQuestions([blank], [q('p1', 5)]).map((x) => x.id), ['p1']);
   const merged = appendImportedQuestions([q('p1', 5)], [q('p1', 5), q('p2', 5)]);
   assert.deepEqual(merged.map((x) => x.id), ['p1', 'p1-2', 'p2']);
+});
+
+test('unscoredImportedNumbers points at imported questions the paper forgot to score', () => {
+  const merged = appendImportedQuestions([q('old', null, 'kept')], [q('p1', 5), q('p2', null), q('p3', 10)]);
+  assert.deepEqual(unscoredImportedNumbers(merged, ['p1', 'p2', 'p3']), [3], 'numbers follow the merged list');
+  assert.deepEqual(unscoredImportedNumbers(merged, ['p2']), [], 'a paper with no scores at all needs no reminder');
 });

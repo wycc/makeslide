@@ -2815,6 +2815,7 @@ export const en = {
   'quiz.importPdfScoreEven': 'Split evenly',
   'quiz.importPdfDone': 'Imported {n} questions from the PDF ({pages} pages) after the existing ones. Review them, then save.',
   'quiz.importPdfAiAnswered': 'The paper has no answer for question(s) {numbers}; AI chose the answers — please check each one.',
+  'quiz.importPdfUnscored': 'The paper gives no score for question(s) {numbers}; please add one (while any question has no score, the full mark falls back to 100).',
   'quiz.importPdfTruncated': 'The paper has more than 50 questions; the rest were not imported.',
   'quiz.importPdfTooMany': 'There are now {n} questions, above the 50-question limit. Remove some before saving.',
   'quiz.importPdfFailed': 'Importing questions from the PDF failed. Please try again later.',
