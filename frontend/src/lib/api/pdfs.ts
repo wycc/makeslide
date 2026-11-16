@@ -2778,6 +2778,9 @@ export async function uploadEssayAnswer(
 export interface QuizEssayAnswer {
   id: number;
   question_id: string;
+  /** 對回同一份作答（依學生分組時用）。 */
+  session_id: string;
+  client_id: string;
   code: string | null;
   display_name: string | null;
   photo_count: number;
@@ -2843,8 +2846,10 @@ export interface PaperSheetMatch {
   display_name: string | null;
 }
 
+/** 一份待確認的紙本答卷（AI 已評、老師還沒存檔），手機與電腦都看得到。 */
 export interface PaperSheetGradeResult {
   token: string;
+  created_at: string;
   photo_count: number;
   student_name: string;
   student_id: string;
@@ -2853,7 +2858,7 @@ export interface PaperSheetGradeResult {
   essays: Array<{ question_id: string; number: number; max_score: number; score: number; feedback: string }>;
 }
 
-/** 拍照批改第一步：上傳一位學生的答卷照片，AI 辨識姓名學號並評分（還不存檔）。 */
+/** 拍照批改第一步：上傳一位學生的答卷照片，AI 辨識姓名學號並評分，成為一份待確認答卷（還不存檔）。 */
 export async function gradePaperSheet(
   id: string,
   quizId: number,
@@ -2865,6 +2870,52 @@ export async function gradePaperSheet(
   const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets`, form, onProgress);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as PaperSheetGradeResult;
+}
+
+/** 這份測驗所有待確認的紙本答卷（其他裝置拍的也在內）。 */
+export async function fetchPendingPaperSheets(id: string, quizId: number): Promise<PaperSheetGradeResult[]> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { sheets: PaperSheetGradeResult[] }).sheets;
+}
+
+export function paperSheetPhotoUrl(id: string, quizId: number, token: string, index: number): string {
+  return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/photo/${index}`;
+}
+
+/** 放棄一份待確認答卷（連照片一起刪掉）。 */
+export async function discardPaperSheet(id: string, quizId: number, token: string): Promise<void> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}`, { method: 'DELETE' });
+  if (!resp.ok) throw await parseErrorBody(resp);
+}
+
+export interface StudentResultAttempt {
+  /** null＝只有問答題、沒有選擇題作答列。 */
+  attempt_id: number | null;
+  session_id: string;
+  client_id: string;
+  source: 'online' | 'paper';
+  submitted_at: string;
+  choice_score: number | null;
+  essay_score: number;
+  total: number;
+  has_ungraded: boolean;
+}
+
+export interface StudentResult {
+  key: string;
+  student_id: string;
+  name: string;
+  latest_total: number;
+  /** 新到舊。 */
+  attempts: StudentResultAttempt[];
+}
+
+/** 這份測驗的成績，依學號分組（每位學生的每一份作答都在內）。 */
+export async function fetchStudentResults(id: string, quizId: number): Promise<{ full_mark: number; students: StudentResult[] }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/student-results`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { full_mark: number; students: StudentResult[] };
 }
 
 /** 老師改了學號時重新查比對結果。 */
@@ -2879,7 +2930,7 @@ export async function confirmPaperSheet(
   id: string,
   quizId: number,
   token: string,
-  student: { student_id: string; student_name: string },
+  student: { student_id: string; student_name: string; essay_scores?: Record<string, number> },
 ): Promise<{ attempt_id: number; merged_with_online: boolean; essay_total: number }> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/confirm`, {
     method: 'POST',

@@ -2186,6 +2186,7 @@ export default function QuizBuilderPage() {
               pdfId={pdfId}
               quizId={essayQuizId}
               quizTitle={savedQuizzes.find((q) => q.id === essayQuizId)?.title}
+              questionIds={savedQuizzes.find((q) => q.id === essayQuizId)?.questions.map((q) => q.id)}
               onClose={() => setEssayQuizId(null)}
             />
           ) : null}

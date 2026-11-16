@@ -393,6 +393,26 @@ function migrate(): void {
 
     CREATE INDEX IF NOT EXISTS idx_quiz_essay_answers_quiz ON quiz_essay_answers(quiz_id, updated_at DESC);
 
+    -- 拍照批改的紙本答卷（routes/pdfs/quiz-paper-sheets.ts）：AI 評完、老師還沒確認的先存在這裡，
+    -- 手機拍完後其他電腦也看得到、可以在電腦上訂正再存檔。status：pending→saved／discarded。
+    CREATE TABLE IF NOT EXISTS quiz_paper_sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      file_names TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      attempt_id INTEGER,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (pdf_id) REFERENCES pdfs(id) ON DELETE CASCADE,
+      FOREIGN KEY (quiz_id) REFERENCES quiz_sets(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_quiz_paper_sheets_quiz ON quiz_paper_sheets(quiz_id, status, created_at);
+
     CREATE TABLE IF NOT EXISTS pdf_sources (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       pdf_id TEXT NOT NULL,

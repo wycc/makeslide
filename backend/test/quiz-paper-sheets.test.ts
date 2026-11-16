@@ -184,3 +184,86 @@ test('a student with no online attempt gets a paper attempt; a misread id can be
     setOpenAIClientForTest(null);
   }
 });
+
+test('a sheet shot on the phone is listed for every teacher device, can be corrected there, and is handled once', async () => {
+  const pdfId = 'pps-shared-01';
+  const quizId = seed(pdfId);
+  fakeModel({ student_name: '李四', student_id: 'D777', choice_answers: [{ number: 1, letters: 'B' }], essays: [{ number: 3, score: 6, feedback: 'f1' }, { number: 4, score: 5 }] }, []);
+  const app = await buildApp();
+  try {
+    const { payload, contentType } = await multipartPhotos(2);
+    const shot = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER, 'content-type': contentType }, payload });
+    const token = (shot.json() as { token: string }).token;
+    const second = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER, 'content-type': contentType }, payload });
+    const token2 = (second.json() as { token: string }).token;
+
+    // Another device (same teacher, no token in hand) sees both pending sheets.
+    const list = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER } });
+    const sheets = (list.json() as { sheets: Array<{ token: string; photo_count: number; student_id: string; essays: unknown[] }> }).sheets;
+    assert.deepEqual(sheets.map((s) => s.token), [token, token2]);
+    assert.equal(sheets[0]!.photo_count, 2);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: sessionCookie('pps-other') } })).statusCode, 403);
+    const photoResp = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token}/photo/1`, headers: { cookie: OWNER } });
+    assert.equal(photoResp.statusCode, 200);
+    assert.equal(photoResp.headers['content-type'], 'image/jpeg');
+
+    // The teacher corrects question 3 from 6 to 9 on the computer before saving.
+    const confirm = await app.inject({
+      method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token}/confirm`,
+      headers: { cookie: OWNER, 'content-type': 'application/json' },
+      payload: { student_id: 'D777', student_name: '李四', essay_scores: { e1: 9, e2: 5 } },
+    });
+    assert.equal(confirm.statusCode, 200, confirm.body);
+    assert.equal((confirm.json() as { essay_total: number }).essay_total, 14);
+    const rows = db.prepare(`SELECT question_id, ai_score, teacher_score FROM quiz_essay_answers WHERE quiz_id = ? ORDER BY question_id`).all(quizId);
+    assert.deepEqual(rows, [{ question_id: 'e1', ai_score: 6, teacher_score: 9 }, { question_id: 'e2', ai_score: 5, teacher_score: null }], 'only the changed score becomes a teacher score');
+    // The phone, still showing it, cannot save it a second time.
+    const late = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token}/confirm`, headers: { cookie: OWNER, 'content-type': 'application/json' }, payload: { student_id: 'D777' } });
+    assert.equal(late.statusCode, 404);
+
+    const discard = await app.inject({ method: 'DELETE', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token2}`, headers: { cookie: OWNER } });
+    assert.equal(discard.statusCode, 200);
+    const after = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER } });
+    assert.deepEqual((after.json() as { sheets: unknown[] }).sheets, []);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token2}/photo/0`, headers: { cookie: OWNER } })).statusCode, 404, 'discarded photos are deleted');
+  } finally {
+    await app.close();
+    setOpenAIClientForTest(null);
+  }
+});
+
+test('student-results groups every attempt by student id, newest first, with choice / essay / total', async () => {
+  const pdfId = 'pps-results-01';
+  const quizId = seed(pdfId);
+  const ins = db.prepare(
+    `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, student_name, answers_json, score, submitted_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+  );
+  // Two sessions for B1 (history), one for C2; c1 correct = 10, c2 fully correct = 10.
+  ins.run(pdfId, quizId, 's-old', 'k1', 'b1', null, JSON.stringify({ c1: [0], c2: [1] }), '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z');
+  ins.run(pdfId, quizId, 's-new', 'k1', 'B1', null, JSON.stringify({ c1: [1], c2: [0, 2] }), '2026-11-10T00:00:00Z', '2026-11-10T00:00:00Z', '2026-11-10T00:00:00Z');
+  ins.run(pdfId, quizId, `paper-${quizId}`, 'paper-C2', 'C2', '陳二', JSON.stringify({ c1: [1] }), '2026-11-12T00:00:00Z', '2026-11-12T00:00:00Z', '2026-11-12T00:00:00Z');
+  const essay = db.prepare(
+    `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, file_names, max_score, ai_score, teacher_score, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)`,
+  );
+  essay.run(pdfId, quizId, 'e1', 's-new', 'k1', 'B1', 15, 12, 14, '2026-11-10T00:00:00Z', '2026-11-10T00:00:00Z');
+  essay.run(pdfId, quizId, 'e2', 's-new', 'k1', 'B1', 5, 5, null, '2026-11-10T00:00:00Z', '2026-11-10T00:00:00Z');
+  const app = await buildApp();
+  try {
+    const resp = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/student-results`, headers: { cookie: OWNER } });
+    assert.equal(resp.statusCode, 200, resp.body);
+    const body = resp.json() as { full_mark: number; students: Array<{ student_id: string; name: string; latest_total: number; attempts: Array<{ session_id: string; source: string; choice_score: number; essay_score: number; total: number; has_ungraded: boolean }> }> };
+    assert.equal(body.full_mark, 40);
+    assert.deepEqual(body.students.map((s) => [s.student_id, s.name, s.attempts.length]), [['B1', '', 2], ['C2', '陳二', 1]]);
+    const b1 = body.students[0]!;
+    assert.equal(b1.attempts[0]!.session_id, 's-new', 'newest first');
+    assert.deepEqual([b1.attempts[0]!.choice_score, b1.attempts[0]!.essay_score, b1.attempts[0]!.total, b1.attempts[0]!.has_ungraded], [20, 19, 39, false], 'teacher score wins over the AI score');
+    assert.equal(b1.latest_total, 39);
+    assert.equal(b1.attempts[1]!.has_ungraded, true, 'the old attempt has no essays graded');
+    assert.equal(body.students[1]!.attempts[0]!.source, 'paper');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/student-results`, headers: { cookie: sessionCookie('pps-other') } })).statusCode, 403);
+  } finally {
+    await app.close();
+  }
+});

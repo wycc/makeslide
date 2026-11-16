@@ -18,8 +18,10 @@ import { gradePaperAnswerSheet, normalizeStudentId, type PaperSheetQuestion, typ
 /**
  * 拍照批改紙本答卷（使用者需求，2026-11-16）。兩步：
  * 1. POST …/paper-sheets：老師上傳一位學生答卷的照片，AI 找出姓名學號、讀選擇題答案、評問答題，
- *    結果暫存一小時並回傳一個 token——還不寫入作答記錄。
- * 2. POST …/paper-sheets/:token/confirm：老師確認（可更正）姓名學號後才寫入。
+ *    存成一份「待確認答卷」（quiz_paper_sheets，status = pending）——還不寫入作答記錄。
+ *    待確認答卷存在資料庫而不是只回給拍照的手機：手機拍完，其他電腦的問答題閱卷面板也看得到，
+ *    老師可以在電腦上看照片、訂正學號姓名與各題分數再存檔（GET …/paper-sheets 輪詢）。
+ * 2. POST …/paper-sheets/:token/confirm：老師確認（可更正）後才寫入；DELETE 放棄。
  * 分兩步是因為學號讀錯時，若剛好是另一位學生的學號，自動併入會蓋掉那位學生的問答題成績。
  *
  * 寫入時依學號找這份測驗的既有作答：有線上作答（例如選擇題在線上考過）就把問答題成績併進那一份，
@@ -28,30 +30,23 @@ import { gradePaperAnswerSheet, normalizeStudentId, type PaperSheetQuestion, typ
  */
 
 const MAX_SHEET_PHOTOS = 10;
-const PENDING_TTL_MS = 60 * 60 * 1000;
-
-interface PendingSheet {
-  pdfId: string;
-  quizId: number;
-  fileNames: string[];
-  result: PaperSheetResult;
-  expiresAt: number;
+interface SheetRow {
+  id: number;
+  pdf_id: string;
+  quiz_id: number;
+  token: string;
+  status: string;
+  file_names: string;
+  result_json: string;
+  created_at: string;
 }
 
-const pendingSheets = new Map<string, PendingSheet>();
-
-/** 過期沒確認的暫存：連照片一起刪掉。 */
-async function sweepPendingSheets(now = Date.now()): Promise<void> {
-  for (const [token, sheet] of pendingSheets) {
-    if (sheet.expiresAt > now) continue;
-    pendingSheets.delete(token);
-    for (const name of sheet.fileNames) await fs.rm(quizEssayPath(sheet.pdfId, name), { force: true }).catch(() => undefined);
-  }
+function sheetFiles(row: Pick<SheetRow, 'file_names'>): string[] {
+  try { const arr = JSON.parse(row.file_names); return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
 }
 
-/** Test seam. */
-export function resetPendingPaperSheetsForTest(): void {
-  pendingSheets.clear();
+function sheetResult(row: Pick<SheetRow, 'result_json'>): PaperSheetResult {
+  return JSON.parse(row.result_json) as PaperSheetResult;
 }
 
 export function paperSessionId(quizId: number): string {
@@ -82,6 +77,34 @@ function describeMatch(quizId: number, studentId: string): { kind: 'online' | 'p
   return { kind: match.session_id === paperSessionId(quizId) ? 'paper' : 'online', display_name: accountName ?? match.student_name };
 }
 
+/** 給前端的待確認答卷：AI 讀到的內容加上目前的學號比對結果。 */
+function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[]) {
+  const result = sheetResult(row);
+  const numberOf = new Map(sheetQuestions.map((q) => [q.id, q.number]));
+  return {
+    token: row.token,
+    created_at: row.created_at,
+    photo_count: sheetFiles(row).length,
+    student_name: result.student_name,
+    student_id: result.student_id,
+    match: describeMatch(row.quiz_id, result.student_id),
+    choice_answers: Object.entries(result.choice_answers)
+      .map(([qid, indices]) => ({ number: numberOf.get(qid) ?? 0, letters: indices.map((i) => 'ABCDEFGH'[i]).join('') }))
+      .sort((a, b) => a.number - b.number),
+    essays: result.essays,
+  };
+}
+
+function requireTeacher(request: Parameters<typeof sessionSub>[0], pdfId: string) {
+  const pdfRow = getPdfPermissionRow(pdfId);
+  if (!pdfRow) return { code: 404, body: errorResponse('PDF_NOT_FOUND', `PDF ${pdfId} not found`) } as const;
+  if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, pdfId))) return { code: 403, body: errorResponse('FORBIDDEN', '只有老師可以批改紙本答卷') } as const;
+  return null;
+}
+
+const TokenParamSchema = QuizParamSchema.extend({ token: z.string().regex(/^[A-Za-z0-9_-]{8,40}$/) });
+const PhotoParamSchema = TokenParamSchema.extend({ index: z.coerce.number().int().min(0).max(50) });
+
 function loadQuiz(pdfId: string, quizId: number) {
   const row = db.prepare(`SELECT id, questions_json, grading_instruction FROM quiz_sets WHERE id = ? AND pdf_id = ?`).get(quizId, pdfId) as
     | { id: number; questions_json: string; grading_instruction: string | null }
@@ -102,14 +125,17 @@ function loadQuiz(pdfId: string, quizId: number) {
   return { row, sheetQuestions };
 }
 
+class SheetAlreadyHandledError extends Error {}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
 
-const ConfirmParamSchema = QuizParamSchema.extend({ token: z.string().regex(/^[A-Za-z0-9_-]{8,40}$/) });
 const ConfirmBodySchema = z.object({
   student_id: z.string().trim().max(60).default(''),
   student_name: z.string().trim().max(100).default(''),
+  /** 老師在確認前改過的問答題分數（question id → 分數）；和 AI 分數不同的存成老師分數。 */
+  essay_scores: z.record(z.string(), z.number().min(0).max(1000)).default({}),
 });
 
 export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promise<void> {
@@ -138,7 +164,6 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
     }
     if (buffers.length === 0) return reply.code(400).send(errorResponse('INVALID_REQUEST', '請先拍答卷照片'));
 
-    await sweepPendingSheets();
     const token = nanoid(16);
     await fs.mkdir(quizEssayDir(parsed.data.id), { recursive: true });
     const fileNames: string[] = [];
@@ -167,20 +192,59 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
       logger.error({ pdfId: parsed.data.id, quizId: parsed.data.quizId, error: err instanceof Error ? err.message : String(err) }, 'quiz-paper-sheet: AI grading failed');
       return reply.code(502).send(errorResponse('AI_GENERATION_FAILED', 'AI 辨識或評分失敗，請稍後再試'));
     }
-    pendingSheets.set(token, { pdfId: parsed.data.id, quizId: parsed.data.quizId, fileNames, result, expiresAt: Date.now() + PENDING_TTL_MS });
-    const numberOf = new Map(quiz.sheetQuestions.map((q) => [q.id, q.number]));
-    return reply.send({
-      token,
-      photo_count: fileNames.length,
-      student_name: result.student_name,
-      student_id: result.student_id,
-      match: describeMatch(parsed.data.quizId, result.student_id),
-      choice_answers: Object.entries(result.choice_answers).map(([qid, indices]) => ({
-        number: numberOf.get(qid) ?? 0,
-        letters: indices.map((i) => 'ABCDEFGH'[i]).join(''),
-      })),
-      essays: result.essays,
-    });
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO quiz_paper_sheets (pdf_id, quiz_id, token, status, file_names, result_json, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+    ).run(parsed.data.id, parsed.data.quizId, token, JSON.stringify(fileNames), JSON.stringify(result), sessionSub(request), now, now);
+    const row = db.prepare(`SELECT * FROM quiz_paper_sheets WHERE token = ?`).get(token) as SheetRow;
+    return reply.send(sheetView(row, quiz.sheetQuestions));
+  });
+
+  // 待確認答卷列表：手機拍完，其他電腦的問答題閱卷面板輪詢這個顯示出來。
+  app.get('/api/pdfs/:id/quizzes/:quizId/paper-sheets', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const denied = requireTeacher(request, parsed.data.id);
+    if (denied) return reply.code(denied.code).send(denied.body);
+    const quiz = loadQuiz(parsed.data.id, parsed.data.quizId);
+    if (!quiz) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
+    const rows = db
+      .prepare(`SELECT * FROM quiz_paper_sheets WHERE quiz_id = ? AND pdf_id = ? AND status = 'pending' ORDER BY created_at ASC, id ASC`)
+      .all(parsed.data.quizId, parsed.data.id) as SheetRow[];
+    return reply.send({ sheets: rows.map((r) => sheetView(r, quiz.sheetQuestions)) });
+  });
+
+  app.get('/api/pdfs/:id/quizzes/:quizId/paper-sheets/:token/photo/:index', async (request, reply) => {
+    const parsed = PhotoParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid parameters'));
+    const denied = requireTeacher(request, parsed.data.id);
+    if (denied) return reply.code(denied.code).send(denied.body);
+    const row = db.prepare(`SELECT file_names FROM quiz_paper_sheets WHERE token = ? AND quiz_id = ? AND pdf_id = ?`).get(parsed.data.token, parsed.data.quizId, parsed.data.id) as
+      | Pick<SheetRow, 'file_names'>
+      | undefined;
+    const fileName = row ? sheetFiles(row)[parsed.data.index] : undefined;
+    if (!fileName) return reply.code(404).send(errorResponse('PHOTO_NOT_FOUND', 'Photo not found'));
+    try {
+      const data = await fs.readFile(quizEssayPath(parsed.data.id, fileName));
+      reply.header('Content-Type', 'image/jpeg');
+      reply.header('Cache-Control', 'private, max-age=3600');
+      return reply.send(data);
+    } catch {
+      return reply.code(404).send(errorResponse('PHOTO_NOT_FOUND', 'Photo file missing on disk'));
+    }
+  });
+
+  app.delete('/api/pdfs/:id/quizzes/:quizId/paper-sheets/:token', async (request, reply) => {
+    const parsed = TokenParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid parameters'));
+    const denied = requireTeacher(request, parsed.data.id);
+    if (denied) return reply.code(denied.code).send(denied.body);
+    const row = db.prepare(`SELECT * FROM quiz_paper_sheets WHERE token = ? AND quiz_id = ? AND pdf_id = ? AND status = 'pending'`).get(parsed.data.token, parsed.data.quizId, parsed.data.id) as SheetRow | undefined;
+    if (!row) return reply.code(404).send(errorResponse('SHEET_NOT_PENDING', '這份答卷已經存檔或放棄了'));
+    db.prepare(`UPDATE quiz_paper_sheets SET status = 'discarded', updated_at = ? WHERE id = ?`).run(nowIso(), row.id);
+    for (const name of sheetFiles(row)) await fs.rm(quizEssayPath(parsed.data.id, name), { force: true }).catch(() => undefined);
+    return reply.send({ ok: true });
   });
 
   // 老師改了學號時，前端用這個重新查比對結果（併入線上作答／覆寫紙本／新建）。
@@ -195,7 +259,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
   });
 
   app.post('/api/pdfs/:id/quizzes/:quizId/paper-sheets/:token/confirm', async (request, reply) => {
-    const parsed = ConfirmParamSchema.safeParse(request.params);
+    const parsed = TokenParamSchema.safeParse(request.params);
     if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid parameters'));
     const body = ConfirmBodySchema.safeParse(request.body ?? {});
     if (!body.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', body.error.issues[0]?.message ?? 'Invalid body'));
@@ -203,10 +267,9 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
     if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
     const sub = sessionSub(request);
     if (!canEditPdf(sub, pdfRow, aclCtx(request, parsed.data.id))) return reply.code(403).send(errorResponse('FORBIDDEN', '只有老師可以批改紙本答卷'));
-    const pending = pendingSheets.get(parsed.data.token);
-    if (!pending || pending.pdfId !== parsed.data.id || pending.quizId !== parsed.data.quizId || pending.expiresAt <= Date.now()) {
-      return reply.code(404).send(errorResponse('SHEET_EXPIRED', '這份答卷的辨識結果已過期，請重新拍攝'));
-    }
+    const sheet = db.prepare(`SELECT * FROM quiz_paper_sheets WHERE token = ? AND quiz_id = ? AND pdf_id = ? AND status = 'pending'`).get(parsed.data.token, parsed.data.quizId, parsed.data.id) as SheetRow | undefined;
+    if (!sheet) return reply.code(404).send(errorResponse('SHEET_NOT_PENDING', '這份答卷已經存檔或放棄了（可能在另一台裝置上處理過）'));
+    const pending = { fileNames: sheetFiles(sheet), result: sheetResult(sheet) };
     const quiz = loadQuiz(parsed.data.id, parsed.data.quizId);
     if (!quiz) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
 
@@ -254,21 +317,34 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
       );
       // 每一題都附上整份答卷的照片：老師覆核某一題時要能看到學生寫在哪一張。
       const files = JSON.stringify(pending.fileNames);
+      const setTeacherScore = db.prepare(`UPDATE quiz_essay_answers SET teacher_score = ? WHERE session_id = ? AND client_id = ? AND question_id = ?`);
       for (const essay of pending.result.essays) {
         upsertEssay.run(parsed.data.id, parsed.data.quizId, essay.question_id, sessionId, clientId, studentId || null, attemptSub, studentName, files, essay.max_score, essay.score, essay.feedback, now, now);
+        const edited = body.data.essay_scores[essay.question_id];
+        if (edited !== undefined && Math.abs(edited - essay.score) > 1e-9) {
+          setTeacherScore.run(Math.min(Math.max(edited, 0), essay.max_score), sessionId, clientId, essay.question_id);
+        }
       }
+      // 只有這一步搶到 pending 的人才算數：兩台裝置同時按存檔時，後到的那個整筆交易撤回。
+      const claimed = db.prepare(`UPDATE quiz_paper_sheets SET status = 'saved', attempt_id = ?, updated_at = ? WHERE id = ? AND status = 'pending'`).run(attemptId, now, sheet.id);
+      if (claimed.changes === 0) throw new SheetAlreadyHandledError();
       return { attemptId };
     });
-    const saved = write();
-    pendingSheets.delete(parsed.data.token);
+    let saved: { attemptId: number };
+    try {
+      saved = write();
+    } catch (err) {
+      if (err instanceof SheetAlreadyHandledError) return reply.code(404).send(errorResponse('SHEET_NOT_PENDING', '這份答卷已經在另一台裝置上處理過了'));
+      throw err;
+    }
     logger.info(
       { pdfId: parsed.data.id, quizId: parsed.data.quizId, attemptId: saved.attemptId, merged: mergeOnline, essays: pending.result.essays.length },
       'quiz-paper-sheet: saved',
     );
-    return reply.send({
-      attempt_id: saved.attemptId,
-      merged_with_online: mergeOnline,
-      essay_total: Math.round(pending.result.essays.reduce((acc, e) => acc + e.score, 0) * 100) / 100,
-    });
+    const essayTotal = pending.result.essays.reduce((acc, e) => {
+      const edited = body.data.essay_scores[e.question_id];
+      return acc + (edited !== undefined ? Math.min(Math.max(edited, 0), e.max_score) : e.score);
+    }, 0);
+    return reply.send({ attempt_id: saved.attemptId, merged_with_online: mergeOnline, essay_total: Math.round(essayTotal * 100) / 100 });
   });
 }
