@@ -184,7 +184,7 @@ const QuizQuestionEditResponseSchema = z.object({ question: EditedQuizQuestionSc
   }
 });
 
-const QuizParamSchema = z.object({
+export const QuizParamSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{6,}$/),
   quizId: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number),
 });
@@ -232,6 +232,8 @@ interface QuizAttemptRow {
   tutor_merged_at?: string | null;
   /** 1＝測驗結束時由伺服器把作答草稿自動提交（學生沒有自己交卷）。 */
   auto_submitted?: number | null;
+  /** 紙本答卷上手寫的姓名（拍照批改，quiz-paper-sheets.ts）；沒有帳號名稱時用它顯示。 */
+  student_name?: string | null;
 }
 
 function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
@@ -249,7 +251,7 @@ function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
     session_id: row.session_id,
     client_id: row.client_id,
     code: row.code,
-    display_name: displayName ?? null,
+    display_name: displayName ?? row.student_name ?? null,
     answers: parsed.success ? parsed.data : {},
     score: row.score,
     submitted_at: row.submitted_at,
@@ -382,7 +384,7 @@ async function readQuizContext(
 type ScorableQuestion = z.infer<typeof QuizQuestionSchema>;
 
 /** Authoritative server-side scoring for a quiz attempt; never trust a client-submitted score. */
-function computeAttemptScore(questionsJson: string, answers: Record<string, number[]>): number {
+export function computeAttemptScore(questionsJson: string, answers: Record<string, number[]>): number {
   let parsedQuestions: unknown = [];
   try {
     parsedQuestions = JSON.parse(questionsJson);
@@ -599,12 +601,12 @@ function recordMissingEssayAnswersAsZero(input: {
 function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
   const rows = db
     .prepare(
-      `SELECT id, question_id, session_id, client_id, code, sub, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at
+      `SELECT id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at
        FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ? ORDER BY updated_at DESC`,
     )
     .all(quizId, pdfId) as Array<{
       id: number; question_id: string; session_id: string; client_id: string; code: string | null; sub: string | null;
-      file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; teacher_score: number | null;
+      student_name: string | null; file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; teacher_score: number | null;
       created_at: string; updated_at: string;
     }>;
   const names = getAccountDisplayNames(rows.map((r) => r.sub).filter((s): s is string => Boolean(s)));
@@ -615,7 +617,7 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
       id: r.id,
       question_id: r.question_id,
       code: r.code,
-      display_name: r.sub ? names.get(r.sub) ?? null : null,
+      display_name: (r.sub ? names.get(r.sub) : undefined) ?? r.student_name ?? null,
       photo_count: photoCount,
       max_score: r.max_score,
       ai_score: r.ai_score,
@@ -1093,7 +1095,7 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     let rows = db
       .prepare(
         `SELECT id, pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at,
-                tutor_answered, tutor_level_estimate, tutor_merged_at, auto_submitted
+                tutor_answered, tutor_level_estimate, tutor_merged_at, auto_submitted, student_name
          FROM quiz_attempts WHERE quiz_id = ? ORDER BY submitted_at DESC`,
       )
       .all(parsed.data.quizId) as QuizAttemptRow[];
