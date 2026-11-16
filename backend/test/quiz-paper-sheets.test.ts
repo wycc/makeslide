@@ -317,3 +317,36 @@ test('the grading instruction is saved on its own, and the next photographed she
     setOpenAIClientForTest(null);
   }
 });
+
+test('the teacher can correct a student id and name on every attempt of that student; a taken paper id is refused', async () => {
+  const pdfId = 'pps-edit-student-01';
+  const quizId = seed(pdfId);
+  const t = '2026-11-16T00:00:00Z';
+  const paper = `paper-${quizId}`;
+  const ins = db.prepare(
+    `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, student_name, answers_json, score, submitted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '{}', NULL, ?, ?, ?)`,
+  );
+  ins.run(pdfId, quizId, paper, 'paper-B1O', 'B1O', '林小美', t, t, t); // AI read the 0 as an O
+  ins.run(pdfId, quizId, paper, 'paper-C2', 'C2', '陳二', t, t, t);
+  db.prepare(
+    `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, student_name, file_names, max_score, ai_score, created_at, updated_at) VALUES (?, ?, 'e1', ?, 'paper-B1O', 'B1O', '林小美', '[]', 15, 9, ?, ?)`,
+  ).run(pdfId, quizId, paper, t, t);
+  const app = await buildApp();
+  const patch = (payload: unknown, cookie = OWNER) =>
+    app.inject({ method: 'PATCH', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/students`, headers: { cookie, 'content-type': 'application/json' }, payload: payload as never });
+  try {
+    assert.equal((await patch({ student_id: 'B10', student_name: '林小美', attempts: [{ session_id: paper, client_id: 'paper-B1O' }] }, sessionCookie('pps-other'))).statusCode, 403);
+    const ok = await patch({ student_id: 'b10', student_name: '林曉美', attempts: [{ session_id: paper, client_id: 'paper-B1O' }] });
+    assert.equal(ok.statusCode, 200, ok.body);
+    assert.deepEqual(ok.json(), { student_id: 'B10', student_name: '林曉美' });
+    assert.deepEqual(db.prepare(`SELECT client_id, code, student_name FROM quiz_attempts WHERE quiz_id = ? AND code = 'B10'`).get(quizId), { client_id: 'paper-B10', code: 'B10', student_name: '林曉美' }, 'the paper key follows the id');
+    assert.deepEqual(db.prepare(`SELECT client_id, code, student_name FROM quiz_essay_answers WHERE quiz_id = ?`).get(quizId), { client_id: 'paper-B10', code: 'B10', student_name: '林曉美' }, 'the essays move with it');
+    const taken = await patch({ student_id: 'C2', student_name: '林曉美', attempts: [{ session_id: paper, client_id: 'paper-B10' }] });
+    assert.equal(taken.statusCode, 409);
+    assert.equal((db.prepare(`SELECT code FROM quiz_attempts WHERE client_id = 'paper-B10'`).get() as { code: string }).code, 'B10', 'nothing changed');
+    const results = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/student-results`, headers: { cookie: OWNER } });
+    assert.deepEqual((results.json() as { students: Array<{ student_id: string; name: string; has_account: boolean }> }).students.map((s) => [s.student_id, s.name, s.has_account]), [['B10', '林曉美', false], ['C2', '陳二', false]]);
+  } finally {
+    await app.close();
+  }
+});
