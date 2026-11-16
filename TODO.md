@@ -3445,6 +3445,15 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] 測試：`quiz-paper-sheets.test.ts` 新增「單獨儲存評分標準、重開面板讀得回、下一份拍照批改的提示詞帶著它、非老師 403」，7/7；前端 i18n 43 項、前後端 tsc 通過。demo16 實測：輸入後顯示「尚未儲存」→ 按儲存 → 資料庫寫入 → 重新整理後仍在；測完已清空並存回原本的空值。
 - 分支 `fix/save-grading-instruction`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端；tsx watch 又沒反應，確認沒有進行中的測驗後 kill MainPID 重啟（約 30 秒）。
 
+## 學生成績列表可修改學號與姓名（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：請提供修改學號和姓名之方法。
+
+- [x] **後端**：`PATCH /quizzes/:quizId/students`（`quiz-student-results.ts`），帶這位學生的每份作答（session_id／client_id），把學號（只留英數字轉大寫）與姓名寫進 `quiz_attempts` 與其 `quiz_essay_answers`。紙本作答的 client_id 一併改成 `paper-<新學號>`（之後用新學號重拍才會覆寫同一份）；新學號已有別的紙本作答時回 409、整筆不變。`student-results` 每組多回 `has_account`。
+- [x] **前端**：學生成績每一列右側加「修改」按鈕，展開學號、姓名欄（預填目前值）、儲存／取消；有多份作答時提示「會套用到這位學生的 N 份作答」；有登入帳號的學生姓名以帳號為準、姓名欄停用只能改學號。存檔後列表重新載入。待確認答卷在存檔前本來就可以改學號姓名。
+- [x] 測試：`quiz-paper-sheets.test.ts` 新增「更正學號姓名套用到作答與問答題、紙本 key 跟著換、非老師 403、新學號已有紙本作答時 409 且不變、student-results 回 has_account」，8/8；前後端 tsc、i18n 通過。demo16 實測：7 位學生每列都有「修改」，打開 B1228007 預填學號、姓名可輸入，按取消未改資料。
+- 分支 `feat/edit-student-id-name`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端自動重新載入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4049,3 +4058,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者需求）學生成績點開學號後逐題顯示：選擇題的作答／正解／得分、問答題的分數評語與改分，紙本答卷照片在作答上方顯示一次。`student-results` 多回 answers 與 question_scores。相關測試與 tsc 通過；demo16 實測正常。發現紙本答卷沒寫選擇題時空白多選題仍拿部分分數，待使用者決定 | feat/student-results-per-question → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）選擇題與問答題分別計分，照片中沒有選擇題則不計分：成績單／學生成績／紙本存檔一致——選擇題完全沒作答為「未作答」（null），不再讓空白多選題逐選項拿分；CSV 加兩個小計欄，列表並列「選擇題 x / 50　問答題 y / 65」。既有 3 筆紙本作答的 21.75 分清為未作答。相關測試與 tsc 通過；demo16 實測正確 | fix/separate-choice-essay-scores → master／worktree/demo16 |
 | 2026-11-16 | （使用者回報）問答題「修正評分標準」只有重新閱卷才會存。新增只儲存的 API 與「儲存評分標準」按鈕（顯示尚未儲存／已儲存），關閉面板時未存的也會存；之後拍照批改與學生上傳都沿用。測試與 tsc 通過；demo16 實測儲存後重新整理仍在，測完已還原 | fix/save-grading-instruction → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）修改學號和姓名：學生成績每列加「修改」，更正後套用到這位學生每份作答與問答題（新增 `PATCH /students`）；紙本作答的 key 跟著換，新學號已有紙本作答時擋下；有帳號者只能改學號。測試與 tsc 通過；demo16 實測表單正常，未改使用者資料 | feat/edit-student-id-name → master／worktree/demo16 |
