@@ -72,9 +72,31 @@ test('a fully correct attempt totals exactly 100, not 99.99 from summing rounded
 });
 
 test('unanswered questions score 0 rather than being left blank', () => {
-  const sheet = buildQuizScoreSheet({ questions: CHOICE_QUESTIONS.slice(0, 2), attempts: [attempt({})], essays: [] });
-  assert.deepEqual(sheet.rows[0]!.scores, [0, 0]);
-  assert.equal(sheet.rows[0]!.total, 0);
+  // A question skipped in an attempt that did answer the choice part is a 0, not an empty cell.
+  const sheet = buildQuizScoreSheet({ questions: CHOICE_QUESTIONS.slice(0, 2), attempts: [attempt({ [CHOICE_QUESTIONS[0]!.id]: [1] })], essays: [] });
+  assert.equal(sheet.rows[0]!.scores[1], 0);
+});
+
+test('choice and essay parts are scored separately; a choice part never answered is not scored', () => {
+  // 2026-11-16: a paper sheet with only essays got 21.75 choice points, because a blank multiple-choice
+  // question earns credit for every option it rightly left unticked.
+  const questions: ScoreSheetQuestion[] = [
+    { id: 'm1', type: 'multiple', options: ['a', 'b', 'c', 'd'], answer_indices: [0], score: 20 },
+    { id: 'e1', type: 'essay', options: [], answer_indices: [], score: 30 },
+  ];
+  const sheet = buildQuizScoreSheet({
+    questions,
+    attempts: [attempt({}, { client_id: 'essay-only' }), attempt({ m1: [0] }, { client_id: 'both' })],
+    essays: [
+      { session_id: 's1', client_id: 'essay-only', question_id: 'e1', ai_score: 25, teacher_score: null },
+      { session_id: 's1', client_id: 'both', question_id: 'e1', ai_score: 10, teacher_score: null },
+    ],
+  });
+  assert.equal(sheet.choice_max, 20);
+  assert.equal(sheet.essay_max, 30);
+  const [essayOnly, both] = sheet.rows;
+  assert.deepEqual([essayOnly!.scores, essayOnly!.choice_total, essayOnly!.essay_total, essayOnly!.total], [[null, 25], null, 25, 25]);
+  assert.deepEqual([both!.choice_total, both!.essay_total, both!.total], [20, 10, 30]);
 });
 
 test('essays use the teacher score over the AI score, and ungraded ones stay blank', () => {
@@ -209,11 +231,11 @@ test('GET …/quizzes/:quizId/scores.csv gives the teacher one row per attempt w
     assert.ok(res.body.startsWith(BOM), 'Excel needs the BOM to read the Chinese headers');
 
     const lines = res.body.slice(BOM.length).trim().split('\n');
-    assert.equal(lines[0], '姓名,代碼,作答時間,第1題（50分）,第2題（50分）,總分,課後輔導答題數,課後輔導能力落點,備註');
+    assert.equal(lines[0], '姓名,代碼,作答時間,第1題（50分）,第2題（50分）,選擇題（50分）,問答題（50分）,總分,課後輔導答題數,課後輔導能力落點,備註');
     // Choice 50 + essay teacher score 40 (over the AI's 30); time shown in Taipei, not UTC.
-    assert.equal(lines[1], 'Yu-Chung Wang,d000018238,2026-09-15 12:12:06,50,40,90,,,');
+    assert.equal(lines[1], 'Yu-Chung Wang,d000018238,2026-09-15 12:12:06,50,40,50,40,90,,,');
     // No account → empty name; the "=" code is defanged; the essay was never uploaded → blank + note.
-    assert.equal(lines[2], `,"'=HYPERLINK(""x"")",2026-09-15 12:13:00,0,,0,,,尚有問答題未評分`);
+    assert.equal(lines[2], `,"'=HYPERLINK(""x"")",2026-09-15 12:13:00,0,,0,0,0,,,尚有問答題未評分`);
     assert.equal(lines.length, 3);
   } finally {
     cleanup(pdfId);
@@ -234,7 +256,7 @@ test('scores.csv notes when the quiz changed after an attempt was scored', async
       headers: { cookie: sessionCookie(OWNER) },
     });
     const lines = res.body.slice(BOM.length).trim().split('\n');
-    assert.equal(lines[1], 'Yu-Chung Wang,d000018238,2026-09-15 12:12:06,50,40,90,,,題目在作答後修改過；作答當時記錄的分數為 0');
+    assert.equal(lines[1], 'Yu-Chung Wang,d000018238,2026-09-15 12:12:06,50,40,50,40,90,,,題目在作答後修改過；作答當時記錄的分數為 0');
   } finally {
     cleanup(pdfId);
     await app.close();
@@ -253,7 +275,7 @@ test('scores.csv switches its headers to English with lang=en', async () => {
     });
     assert.equal(res.statusCode, 200);
     const [header, first] = res.body.slice(BOM.length).trim().split('\n');
-    assert.equal(header, 'Name,Code,Submitted at,Q1 (50 pts),Q2 (50 pts),Total,Practice answered,Practice ability level,Note');
+    assert.equal(header, 'Name,Code,Submitted at,Q1 (50 pts),Q2 (50 pts),Multiple choice (50 pts),Essay (50 pts),Total,Practice answered,Practice ability level,Note');
     // No tz → UTC.
     assert.match(first!, /2026-09-15 04:12:06/);
   } finally {
@@ -352,8 +374,8 @@ test('merge tutor practice stamps each signed-in attempt with its answered count
 
     const csv = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/scores.csv?tz=Asia/Taipei`, headers: { cookie: sessionCookie(OWNER) } });
     const lines = csv.body.slice(BOM.length).trim().split('\n');
-    assert.equal(lines[1], 'Yu-Chung Wang,d000018238,2026-09-15 12:12:06,50,40,90,12,3,');
-    assert.match(lines[2]!, /,0,,0,,,尚有問答題未評分$/);
+    assert.equal(lines[1], 'Yu-Chung Wang,d000018238,2026-09-15 12:12:06,50,40,50,40,90,12,3,');
+    assert.match(lines[2]!, /,0,,0,0,0,,,尚有問答題未評分$/);
 
     // It is a snapshot: more practice later does not change the record until merged again.
     seedTutorRound(pdfId, STUDENT, 'viewer-d', [[5, true]], '2026-09-20T01:00:00.000Z');

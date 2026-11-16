@@ -271,3 +271,26 @@ test('student-results groups every attempt by student id, newest first, with cho
     await app.close();
   }
 });
+
+test('a paper sheet with essays only leaves the choice part unscored instead of crediting blank answers', async () => {
+  const pdfId = 'pps-essay-only-01';
+  const quizId = seed(pdfId);
+  fakeModel({ student_name: '王五', student_id: 'E5', choice_answers: [], essays: [{ number: 3, score: 11 }, { number: 4, score: 3 }] }, []);
+  const app = await buildApp();
+  try {
+    const { payload, contentType } = await multipartPhotos(1);
+    const shot = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER, 'content-type': contentType }, payload });
+    const token = (shot.json() as { token: string }).token;
+    await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token}/confirm`, headers: { cookie: OWNER, 'content-type': 'application/json' }, payload: { student_id: 'E5', student_name: '王五' } });
+    assert.equal((db.prepare(`SELECT score FROM quiz_attempts WHERE quiz_id = ?`).get(quizId) as { score: number | null }).score, null);
+    const res = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/student-results`, headers: { cookie: OWNER } });
+    const body = res.json() as { choice_max: number; essay_max: number; students: Array<{ attempts: Array<{ choice_score: number | null; essay_score: number; total: number; question_scores: Array<number | null> }> }> };
+    assert.deepEqual([body.choice_max, body.essay_max], [20, 20]);
+    const a = body.students[0]!.attempts[0]!;
+    assert.deepEqual([a.choice_score, a.essay_score, a.total], [null, 14, 14], 'the blank multiple-choice question earns nothing');
+    assert.deepEqual(a.question_scores, [null, null, 11, 3]);
+  } finally {
+    await app.close();
+    setOpenAIClientForTest(null);
+  }
+});

@@ -740,6 +740,14 @@ function migrate(): void {
     db.exec(`ALTER TABLE quiz_essay_answers ADD COLUMN student_name TEXT`);
     logger.info('Added column quiz_essay_answers.student_name');
   }
+  // 選擇題與問答題分開計分（2026-11-16）：答卷照片上沒有選擇題的紙本作答，選擇題算未作答（NULL），
+  // 不再留著空白多選題靠逐選項給分拿到的分數。只動紙本場次、而且一題選擇題都沒作答的列；可重複執行。
+  {
+    const fixed = db
+      .prepare(`UPDATE quiz_attempts SET score = NULL WHERE session_id LIKE 'paper-%' AND answers_json = '{}' AND score IS NOT NULL`)
+      .run();
+    if (fixed.changes > 0) logger.info({ rows: fixed.changes }, 'Cleared choice scores of paper attempts with no choice answers');
+  }
   if (!columnExists('quiz_attempts', 'auto_submitted')) {
     db.exec(`ALTER TABLE quiz_attempts ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0`);
     logger.info('Added column quiz_attempts.auto_submitted');
