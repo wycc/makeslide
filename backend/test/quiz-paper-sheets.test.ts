@@ -294,3 +294,26 @@ test('a paper sheet with essays only leaves the choice part unscored instead of 
     setOpenAIClientForTest(null);
   }
 });
+
+test('the grading instruction is saved on its own, and the next photographed sheet is graded with it', async () => {
+  const pdfId = 'pps-instruction-01';
+  const quizId = seed(pdfId);
+  const app = await buildApp();
+  const calls: unknown[] = [];
+  fakeModel({ student_name: '', student_id: 'F6', choice_answers: [], essays: [] }, calls);
+  try {
+    const put = await app.inject({ method: 'PUT', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/grading-instruction`, headers: { cookie: OWNER, 'content-type': 'application/json' }, payload: { instruction: '  錯字不扣分  ' } });
+    assert.equal(put.statusCode, 200);
+    assert.equal((put.json() as { grading_instruction: string }).grading_instruction, '錯字不扣分');
+    const listed = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers`, headers: { cookie: OWNER } });
+    assert.equal((listed.json() as { grading_instruction: string }).grading_instruction, '錯字不扣分', 'it comes back when the panel is reopened');
+    const { payload, contentType } = await multipartPhotos(1);
+    await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER, 'content-type': contentType }, payload });
+    assert.ok(JSON.stringify(calls[0]).includes('錯字不扣分'), 'the saved instruction reaches the grader without a regrade');
+    const stranger = await app.inject({ method: 'PUT', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/grading-instruction`, headers: { cookie: sessionCookie('pps-other'), 'content-type': 'application/json' }, payload: { instruction: 'x' } });
+    assert.equal(stranger.statusCode, 403);
+  } finally {
+    await app.close();
+    setOpenAIClientForTest(null);
+  }
+});
