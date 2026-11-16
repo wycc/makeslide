@@ -1930,6 +1930,26 @@ export async function generateQuizSet(
   return (await resp.json()) as { title: string; questions: QuizQuestion[] };
 }
 
+export interface QuizFromPdfResult {
+  title: string;
+  questions: QuizQuestion[];
+  /** 試卷沒附答案、由 AI 自行作答的題目 id，老師要逐題確認。 */
+  ai_answered_ids: string[];
+  /** 試卷題目超過 50 題，後面的沒有匯入。 */
+  truncated: boolean;
+  page_count: number;
+}
+
+/** 上傳試卷 PDF，回傳依原卷分好的題目（不存檔，由編輯器附加後老師再儲存）。 */
+export async function importQuizFromPdf(id: string, file: File, instruction = ''): Promise<QuizFromPdfResult> {
+  const form = new FormData();
+  if (instruction.trim()) form.append('instruction', instruction.trim());
+  form.append('file', file);
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/import-pdf`, { method: 'POST', body: form });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as QuizFromPdfResult;
+}
+
 export async function editQuizQuestion(id: string, prompt: string, question: QuizQuestion): Promise<QuizQuestion> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/edit-question`, {
     method: 'POST',

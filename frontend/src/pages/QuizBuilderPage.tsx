@@ -48,6 +48,7 @@ import {
   generateAiQuizQuestion,
   editQuizQuestion,
   generateQuizSet,
+  importQuizFromPdf,
   joinPlaybackSync,
   joinSharedPlaybackSync,
   saveQuizDraft,
@@ -77,7 +78,8 @@ import type {
   SyncQuizProgress,
   SyncCameraError,
 } from '../types';
-import { scoreSumExceedingTotal, normalizeQuestionScores, calcQuestionScore, calcAttemptScore, maxAttemptScore, averageAttemptScore } from '../lib/quizScoring';
+import { appendImportedQuestions, applyImportedScoreMode, type ImportedScoreMode } from '../lib/quizPdfImport';
+import { quizFullMark, scoreSumExceedingTotal, normalizeQuestionScores, calcQuestionScore, calcAttemptScore, maxAttemptScore, averageAttemptScore } from '../lib/quizScoring';
 import { latestTutorMerge } from '../lib/quizTutorMerge';
 import { roundToTwoDecimals } from '../lib/roundTo';
 
@@ -233,6 +235,10 @@ export default function QuizBuilderPage() {
     setImportMsg(t('quiz.importDone').replace('{n}', String(outcome.value.questions.length)));
     window.setTimeout(() => setImportMsg(null), 2500);
   };
+  // 從試卷 PDF 匯入題目：依原卷分題後接在現有題目後面，配分方式由老師選（預設照原卷）。
+  const pdfImportFileRef = useRef<HTMLInputElement>(null);
+  const [pdfImportBusy, setPdfImportBusy] = useState(false);
+  const [pdfImportScoreMode, setPdfImportScoreMode] = useState<ImportedScoreMode>('original');
   const syncClientIdRef = useRef('');
   const lastReportedProgressRef = useRef<{ quizId: number; answeredCount: number; submitted: boolean } | null>(null);
   const submittedAttemptRef = useRef<string | null>(null);
@@ -1507,6 +1513,30 @@ export default function QuizBuilderPage() {
     }
   };
 
+  const handlePdfImport = async (file: File) => {
+    if (!pdfId) return;
+    setPdfImportBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await importQuizFromPdf(pdfId, file);
+      const merged = appendImportedQuestions(questions, applyImportedScoreMode(result.questions, pdfImportScoreMode));
+      setQuestions(merged);
+      if (!title.trim() || title === t('quiz.defaultTitle')) setTitle(result.title);
+      const aiAnswered = new Set(result.ai_answered_ids);
+      const aiNumbers = merged.flatMap((q, idx) => (aiAnswered.has(q.id) ? [idx + 1] : []));
+      const notes = [formatMessage('quiz.importPdfDone', { n: result.questions.length, pages: result.page_count })];
+      if (aiNumbers.length > 0) notes.push(formatMessage('quiz.importPdfAiAnswered', { numbers: aiNumbers.join('、') }));
+      if (result.truncated) notes.push(t('quiz.importPdfTruncated'));
+      if (merged.length > 50) notes.push(formatMessage('quiz.importPdfTooMany', { n: merged.length }));
+      setMessage(notes.join(' '));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : t('quiz.importPdfFailed'));
+    } finally {
+      setPdfImportBusy(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!pdfId || !canSave) return;
     setBusy(true);
@@ -1620,9 +1650,10 @@ export default function QuizBuilderPage() {
       {syncQuizShowAnswers ? (() => {
         const score = roundToTwoDecimals(calcAttemptScore(effectiveQuestions, studentAnswers));
         const max = maxAttemptScore(effectiveQuestions);
+        const fullMark = roundToTwoDecimals(quizFullMark(effectiveQuestions));
         return (
           <div className="mb-3 flex items-center justify-between gap-2 rounded border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
-            <span>{formatMessage('quiz.totalScore', { score })}</span>
+            <span>{formatMessage('quiz.totalScore', { score, total: fullMark })}</span>
             <button
               type="button"
               onClick={async () => {
@@ -2487,7 +2518,7 @@ export default function QuizBuilderPage() {
               </span>
             </label>
             <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" onClick={() => void handleGenerate()} disabled={busy || aiEditBusy || !prompt.trim()} className="rounded-md border border-fuchsia-500/50 bg-fuchsia-500/15 px-4 py-2 text-sm text-fuchsia-100 hover:bg-fuchsia-500/25 disabled:opacity-50">{busy ? t('quiz.busy') : t('quiz.generate')}</button>
+              <button type="button" onClick={() => void handleGenerate()} disabled={busy || aiEditBusy || pdfImportBusy || !prompt.trim()} className="rounded-md border border-fuchsia-500/50 bg-fuchsia-500/15 px-4 py-2 text-sm text-fuchsia-100 hover:bg-fuchsia-500/25 disabled:opacity-50">{busy ? t('quiz.busy') : t('quiz.generate')}</button>
               <button type="button" onClick={() => void handleSave()} disabled={busy || aiEditBusy || !canSave} className="rounded-md border border-emerald-500/50 bg-emerald-500/15 px-4 py-2 text-sm text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-50">{t('quiz.save')}</button>
               <button type="button" onClick={() => setQuestions((prev) => [...prev, emptyQuestion(prev.length)])} className="rounded-md border border-slate-700 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800">{t('quiz.addQuestion')}</button>
               {questions.length > 0 && (
@@ -2535,6 +2566,40 @@ export default function QuizBuilderPage() {
               >
                 {importMsg ?? t('quiz.importJson')}
               </button>
+              <input
+                ref={pdfImportFileRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handlePdfImport(file);
+                }}
+              />
+              <span className="inline-flex items-stretch overflow-hidden rounded-md border border-sky-500/50">
+                <button
+                  type="button"
+                  onClick={() => pdfImportFileRef.current?.click()}
+                  disabled={busy || aiEditBusy || pdfImportBusy}
+                  title={t('quiz.importPdfHint')}
+                  className="bg-sky-500/15 px-4 py-2 text-sm text-sky-100 hover:bg-sky-500/25 disabled:opacity-50"
+                >
+                  {pdfImportBusy ? t('quiz.importPdfBusy') : t('quiz.importPdf')}
+                </button>
+                <select
+                  value={pdfImportScoreMode}
+                  onChange={(e) => setPdfImportScoreMode(e.target.value as ImportedScoreMode)}
+                  disabled={pdfImportBusy}
+                  aria-label={t('quiz.importPdfScoreMode')}
+                  title={t('quiz.importPdfScoreMode')}
+                  className="border-l border-sky-500/50 bg-slate-900 px-2 text-sm text-slate-200"
+                >
+                  <option value="original">{t('quiz.importPdfScoreOriginal')}</option>
+                  <option value="scale">{t('quiz.importPdfScoreScale')}</option>
+                  <option value="even">{t('quiz.importPdfScoreEven')}</option>
+                </select>
+              </span>
               {questions.length > 0 && (
                 <button
                   type="button"

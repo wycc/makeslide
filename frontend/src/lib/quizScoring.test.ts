@@ -56,7 +56,10 @@ test('scoreSumExceedingTotal returns null at or below the total', () => {
 });
 
 test('scoreSumExceedingTotal reports the sum when it genuinely exceeds the total', () => {
-  assert.equal(scoreSumExceedingTotal([q(80), q(80)]), 160);
+  // A question left unscored shares the 100-point pool, so the explicit scores must fit in 100.
+  assert.equal(scoreSumExceedingTotal([q(80), q(80), q(null)]), 160);
+  // Every question scored: the full mark is their sum (an imported 115-point paper), not an overflow.
+  assert.equal(scoreSumExceedingTotal([q(80), q(80)]), null);
 });
 
 test('scoreSumExceedingTotal applies the same float tolerance as the backend', () => {
@@ -65,8 +68,8 @@ test('scoreSumExceedingTotal applies the same float tolerance as the backend', (
   // would accept. Just past the tolerance, it is reported as exceeding.
   const withinTolerance = QUIZ_TOTAL_SCORE + 5e-7;
   const pastTolerance = QUIZ_TOTAL_SCORE + 1.5e-6;
-  assert.equal(scoreSumExceedingTotal([q(withinTolerance)]), null);
-  assert.equal(scoreSumExceedingTotal([q(pastTolerance)]), pastTolerance);
+  assert.equal(scoreSumExceedingTotal([q(withinTolerance), q(null)]), null);
+  assert.equal(scoreSumExceedingTotal([q(pastTolerance), q(null)]), pastTolerance);
 });
 
 function mq(answer_indices: number[], optionCount: number, score: number | null = null): QuizQuestion {

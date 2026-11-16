@@ -1013,7 +1013,9 @@ test('PUT /quizzes/:quizId persists a custom per-question score that GET /quizze
   }
 });
 
-test('POST /quizzes rejects explicit per-question scores that sum to more than 100', async () => {
+// 每題都有分數時滿分就是加總、可以超過 100（從試卷 PDF 依原配分匯入，2026-11-16）；只有部分題目
+// 有分數時，其餘題目平分剩下的 100 分，這時加總仍不能超過 100。
+test('POST /quizzes rejects explicit scores above 100 when some questions are left to share the 100-point pool', async () => {
   seedQuizPdf('quiz-score-cap-create-01', 'public');
   const app = await buildApp();
   try {
@@ -1027,6 +1029,7 @@ test('POST /quizzes rejects explicit per-question scores that sum to more than 1
         questions: [
           { id: 'q1', type: 'single', question: 'Q1', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
           { id: 'q2', type: 'single', question: 'Q2', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
+          { id: 'q3', type: 'single', question: 'Q3', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '' },
         ],
       },
     });
@@ -1039,7 +1042,7 @@ test('POST /quizzes rejects explicit per-question scores that sum to more than 1
   }
 });
 
-test('PUT /quizzes/:quizId rejects explicit per-question scores that sum to more than 100 and leaves the stored quiz unchanged', async () => {
+test('PUT /quizzes/:quizId rejects explicit scores above 100 on a partly scored quiz and leaves the stored quiz unchanged', async () => {
   seedQuizPdf('quiz-score-cap-update-01', 'public');
   const app = await buildApp();
   try {
@@ -1061,6 +1064,7 @@ test('PUT /quizzes/:quizId rejects explicit per-question scores that sum to more
         questions: [
           { id: 'q1', type: 'single', question: 'Q1', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 60 },
           { id: 'q2', type: 'single', question: 'Q2', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 60 },
+          { id: 'q3', type: 'single', question: 'Q3', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '' },
         ],
       },
     });
@@ -1117,7 +1121,7 @@ test('POST /quizzes/:quizId/copy-to/:targetId copies quiz to target PDF (201), 4
   }
 });
 
-test('POST /quizzes/:quizId/attempts never awards more than 100 points even if a stored quiz predates the score-sum cap', async () => {
+test('POST /quizzes/:quizId/attempts never awards more than the full mark even if a stored quiz predates the score-sum cap', async () => {
   // A quiz_sets row can carry per-question scores summing above 100 if it was written before the
   // SaveQuizBodySchema sum validation existed (or edited directly in the database). Bypass the
   // (now-enforced) POST/PUT validation by inserting the row directly to simulate that legacy state,
@@ -1127,6 +1131,8 @@ test('POST /quizzes/:quizId/attempts never awards more than 100 points even if a
   const legacyQuestions = [
     { id: 'q1', type: 'single', question: 'Q1', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
     { id: 'q2', type: 'single', question: 'Q2', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
+    // Left unscored, so the full mark is the 100-point pool (not the 160 the two scores add up to).
+    { id: 'q3', type: 'single', question: 'Q3', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '' },
   ];
   const insertResult = db
     .prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
@@ -1139,7 +1145,7 @@ test('POST /quizzes/:quizId/attempts never awards more than 100 points even if a
       method: 'POST',
       url: `/api/pdfs/quiz-score-cap-legacy-01/quizzes/${quizId}/attempts`,
       headers: OTHER_HEADERS,
-      payload: { client_id: 'client-legacy-allcorrect', session_id: 'session-legacy', answers: { q1: [0], q2: [0] } },
+      payload: { client_id: 'client-legacy-allcorrect', session_id: 'session-legacy', answers: { q1: [0], q2: [0], q3: [0] } },
     });
     assert.equal(attemptResp.statusCode, 201);
     assert.equal((attemptResp.json() as { score: number }).score, 100, 'awarded score must be clamped to the 100-point total');

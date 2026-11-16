@@ -10,6 +10,20 @@ export const QUIZ_TOTAL_SCORE = 100;
 export const QUIZ_SCORE_SUM_EPSILON = 1e-6;
 
 /**
+ * True when every question has its own score — then the quiz's full mark is their sum, which may
+ * be above 100 (a paper imported from PDF with its original 115 points). Mirrors backend
+ * allQuestionsScored().
+ */
+export function allQuestionsScored(questions: QuizQuestion[]): boolean {
+  return questions.length > 0 && questions.every((q) => typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0);
+}
+
+/** The quiz's full mark: 100, or the sum of the scores when every question has one. */
+export function quizFullMark(questions: QuizQuestion[]): number {
+  return allQuestionsScored(questions) ? explicitScoreSum(questions) : QUIZ_TOTAL_SCORE;
+}
+
+/**
  * Sum of only the explicitly-set per-question scores (mirrors backend
  * explicitScoreSum()). Questions left blank are treated as 0 here.
  */
@@ -26,6 +40,8 @@ export function explicitScoreSum(questions: QuizQuestion[]): number {
  * block save) before the request reaches the server-side cap.
  */
 export function scoreSumExceedingTotal(questions: QuizQuestion[]): number | null {
+  // Every question scored: the full mark is their sum (mirrors backend allQuestionsScored()).
+  if (allQuestionsScored(questions)) return null;
   const sum = explicitScoreSum(questions);
   return sum > QUIZ_TOTAL_SCORE + QUIZ_SCORE_SUM_EPSILON ? sum : null;
 }

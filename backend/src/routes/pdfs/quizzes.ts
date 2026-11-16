@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { db } from '../../db';
 import { logger } from '../../logger';
 import { getAccountDisplayNames } from '../../services/accountProfiles';
-import { calcQuestionScore, normalizeQuestionScores } from '../../services/quizScoring';
+import { calcQuestionScore, normalizeQuestionScores, quizFullMark } from '../../services/quizScoring';
 import { shuffleChoices } from '../../services/quizShuffle';
 import { sessionSub } from '../auth';
 import { callChatJSON } from '../../services/openai';
@@ -88,6 +88,10 @@ const QUIZ_SCORE_SUM_EPSILON = 1e-6;
 // Max photos a student may upload for one essay (written) answer in a single request. The global
 // multipart limit is 1; this route raises it so a paper answer spanning several shots can be sent.
 const MAX_ESSAY_PHOTOS = 10;
+/** Every question carries its own score, so the quiz's full mark is their sum rather than 100. */
+export function allQuestionsScored(questions: Array<{ score?: number | null }>): boolean {
+  return questions.length > 0 && questions.every((q) => typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0);
+}
 export function explicitScoreSum(questions: Array<{ score?: number | null }>): number {
   return questions.reduce((acc, q) => acc + (typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0 ? q.score : 0), 0);
 }
@@ -125,7 +129,9 @@ const SaveQuizBodySchema = z
   })
   .superRefine((body, ctx) => {
     const sum = explicitScoreSum(body.questions);
-    if (sum > QUIZ_TOTAL_SCORE + QUIZ_SCORE_SUM_EPSILON) {
+    // 每題都有自訂分數時滿分就是加總（從試卷 PDF 依原配分匯入的 115 分試卷），只有部分題目
+    // 有分數時其餘題目平分剩下的 100 分，這時加總才不能超過 100。
+    if (!allQuestionsScored(body.questions) && sum > QUIZ_TOTAL_SCORE + QUIZ_SCORE_SUM_EPSILON) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['questions'],
@@ -390,9 +396,9 @@ function computeAttemptScore(questionsJson: string, answers: Record<string, numb
   // Defensive clamp: SaveQuizBodySchema now rejects explicit per-question scores summing above
   // QUIZ_TOTAL_SCORE at write time, but quiz_sets rows saved before that validation existed (or
   // edited directly) could still carry a stale questions_json whose scores add up to more than
-  // 100. Clamp here too so a fully-correct attempt can never be awarded more than the 100-point
-  // total the UI advertises ("X / 100"), regardless of how the underlying row was created.
-  return Math.min(QUIZ_TOTAL_SCORE, Math.round(total * 100) / 100);
+  // 100. Clamp here too so a fully-correct attempt can never be awarded more than the quiz's full
+  // mark (100, or the sum when every question is scored — quizFullMark), however the row was created.
+  return Math.min(quizFullMark(questions), Math.round(total * 100) / 100);
 }
 
 type GeneratedQuizQuestion = z.infer<typeof GeneratedQuizQuestionSchema>;
