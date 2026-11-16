@@ -3415,6 +3415,16 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `feat/paper-sheets-shared-review`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:18 自動重新載入並建立 `quiz_paper_sheets`。
 - **未做**：「歷史評分」解讀為每位學生在這份測驗的每一次作答（不同場次、線上與紙本）；同一份作答被重拍覆寫或重新閱卷時不保留舊分數的版本。即時同步用輪詢（5 秒／10 秒），不是推播。
 
+## 學生成績點開後逐題顯示答案與照片（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：點下學號後，要顯示每一題的答案和照片。
+
+- [x] `student-results` 每份作答多回 `answers`（學生選的選項）與 `question_scores`（依題目順序的每題得分，未評的問答題為 null）。
+- [x] 問答題閱卷面板點開學號後，每一次作答依測驗順序列出全部題目：題號、題型、題目（Markdown／LaTeX）、得分／該題滿分；選擇題顯示學生作答（✓／✗、未作答）與正解；問答題顯示 AI 分數、評語與老師評分欄（可改分）。紙本答卷的照片是整張答卷，改為在該次作答上方顯示一次，不在每題重複；線上作答的問答題照片仍附在各題。面板改收 `questions`（原 `questionIds`）。
+- [x] 測試：`quiz-paper-sheets.test.ts` 檢查 `answers`、`question_scores`（含未評問答題為 null）5/5；前端 i18n／quiz 169 項、前後端 tsc 通過。demo16 實測點開 B1428004：16 題依序列出、2 張答卷照片在上方、選擇題顯示作答與正解、問答題顯示分數評語。
+- 分支 `feat/student-results-per-question`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:29 自動重新載入。
+- **發現、待使用者決定**：B1428004 的紙本答卷上沒有選擇題答案（全部「未作答」），卻得到選擇題 21.75 分——多選題逐選項給分，空白時「不該選的沒選」也算對。對紙本答卷（卷上完全沒有選擇題答案）是否應改成選擇題不計分／計 0 分，等使用者決定。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4016,3 +4026,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者回報）試卷 PDF 匯入時問答題的 (a)(b) 小題被拆成多題。修正：小題整題保留成一題、配分加總、參考答案分小題。連帶修正漏標配分（期中考第 10 題）：AI 沿用同類題配分，前端列出仍沒配分的題號。相關測試、tsc 通過；demo16 實測 16 題、合計 115、可存檔 | fix/quiz-pdf-keep-subquestions → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）拍照批改紙本答卷：老師在問答題閱卷面板用手機拍答卷，AI 一次找姓名學號、讀卷上選擇題答案、逐題評問答題；老師確認／更正後才存——依學號併入線上作答（選擇題不動）或建立紙本作答（`paper-<quizId>` 場次），重拍覆寫。新增 `student_name` 欄位顯示手寫姓名。後端 65、前端 86 項相關測試與 tsc 通過；demo16 以模擬答卷實測辨識與評分正確，未存檔 | feat/paper-answer-sheet-grading → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）紙本答卷手機拍、電腦訂正：待確認答卷改存 `quiz_paper_sheets`，所有裝置每 5 秒同步顯示，可看照片、改學號姓名與各題分數（改過的存成老師分數）再存檔，放棄要按兩次；兩台同時存檔只算一次。問答題閱卷面板改成依學號分組的成績列表（學號、姓名、總分），點開看每一次作答明細（新增 `student-results`）。相關測試與 tsc 通過；demo16 兩分頁實測同步、改分、放棄、分組列表正常，未動使用者記錄 | feat/paper-sheets-shared-review → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）學生成績點開學號後逐題顯示：選擇題的作答／正解／得分、問答題的分數評語與改分，紙本答卷照片在作答上方顯示一次。`student-results` 多回 answers 與 question_scores。相關測試與 tsc 通過；demo16 實測正常。發現紙本答卷沒寫選擇題時空白多選題仍拿部分分數，待使用者決定 | feat/student-results-per-question → master／worktree/demo16 |
