@@ -1426,6 +1426,22 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
 
   // 老師設定「修正評分標準」（給 AI 的評分指示），並以此標準對本測驗所有問答題作答重新閱卷。
   // 指示會存到 quiz_sets.grading_instruction，之後學生新上傳的作答也會沿用同一標準。
+  // 只儲存評分標準、不重新閱卷（使用者需求，2026-11-16：「修正評分標準輸入後應該記下來」）——
+  // 以前只有按「以此標準重新閱卷」才會存，只打字就關掉面板會整段遺失，之後拍照批改的答卷也用不到它。
+  app.put('/api/pdfs/:id/quizzes/:quizId/grading-instruction', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const body = z.object({ instruction: z.string().trim().max(2000).default('') }).safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid body'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) return reply.code(403).send(errorResponse('FORBIDDEN', '無權限修改評分標準'));
+    // 不動 updated_at：自動儲存每打幾個字就存一次，不該讓這份測驗在列表裡跳到最上面。
+    const result = db.prepare(`UPDATE quiz_sets SET grading_instruction = ? WHERE id = ? AND pdf_id = ?`).run(body.data.instruction, parsed.data.quizId, parsed.data.id);
+    if (result.changes === 0) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
+    return reply.send({ grading_instruction: body.data.instruction });
+  });
+
   app.post('/api/pdfs/:id/quizzes/:quizId/essay-regrade', async (request, reply) => {
     const parsed = QuizParamSchema.safeParse(request.params);
     if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));

@@ -2821,6 +2821,17 @@ export async function regradeEssayAnswers(
   return { answers: data.answers, gradingInstruction: data.grading_instruction ?? '', regraded: data.regraded ?? 0 };
 }
 
+/** 只儲存問答題的評分標準（不重新閱卷）；之後的拍照批改與學生上傳都會沿用。 */
+export async function saveGradingInstruction(id: string, quizId: number, instruction: string): Promise<string> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/grading-instruction`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ instruction }),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { grading_instruction: string }).grading_instruction;
+}
+
 export function essayAnswerPhotoUrl(id: string, quizId: number, answerId: number, index: number): string {
   return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-answers/${answerId}/photo/${index}`;
 }

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
-import { fetchEssayAnswers, fetchStudentResults, regradeEssayAnswers, essayAnswerPhotoUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
+import { fetchEssayAnswers, fetchStudentResults, regradeEssayAnswers, saveGradingInstruction, essayAnswerPhotoUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
 import type { QuizEssayAnswer, StudentResult, StudentResultAttempt } from '../lib/api';
 import type { QuizQuestion } from '../types';
 import { normalizeQuestionScores } from '../lib/quizScoring';
@@ -28,6 +28,11 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [savingId, setSavingId] = useState<number | null>(null);
   const [instruction, setInstruction] = useState('');
+  // 評分標準按「儲存」就記下來，不必按「重新閱卷」；關閉面板時還沒存的也會存（以前只打字就關掉會整段遺失）。
+  const [savedInstruction, setSavedInstruction] = useState('');
+  const latestInstructionRef = useRef({ value: '', saved: '' });
+  const [instructionStatus, setInstructionStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const instructionDirty = instruction.trim() !== savedInstruction.trim();
   const [regrading, setRegrading] = useState(false);
   const [regradeMsg, setRegradeMsg] = useState<string | null>(null);
   // 拍照批改存檔後遞增，重新載入下面的成績。
@@ -47,7 +52,14 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
     setBusy(true);
     setError(null);
     fetchEssayAnswers(pdfId, quizId)
-      .then((res) => { if (alive) { setAnswers(res.answers); setInstruction((prev) => (reloadKey === 0 ? res.gradingInstruction : prev)); } })
+      .then((res) => {
+        if (!alive) return;
+        setAnswers(res.answers);
+        if (reloadKey === 0) {
+          setSavedInstruction(res.gradingInstruction);
+          setInstruction(res.gradingInstruction);
+        }
+      })
       .catch((err) => { if (alive) setError(err instanceof ApiError ? err.message : t('quiz.essay.loadFailed')); })
       .finally(() => { if (alive) setBusy(false); });
     return () => { alive = false; };
@@ -65,6 +77,24 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') load(); }, 10000);
     return () => { alive = false; window.clearInterval(timer); };
   }, [pdfId, quizId, reloadKey, resultsKey]);
+
+  const saveInstruction = useCallback(async (value: string) => {
+    setInstructionStatus('saving');
+    try {
+      const saved = await saveGradingInstruction(pdfId, quizId, value.trim());
+      setSavedInstruction(saved);
+      setInstructionStatus('saved');
+    } catch {
+      setInstructionStatus('error');
+    }
+  }, [pdfId, quizId]);
+
+  latestInstructionRef.current = { value: instruction, saved: savedInstruction };
+  // 關閉面板時還沒存的也存起來（不更新畫面，面板已經不在了）。
+  useEffect(() => () => {
+    const { value, saved } = latestInstructionRef.current;
+    if (value.trim() !== saved.trim()) void saveGradingInstruction(pdfId, quizId, value.trim()).catch(() => undefined);
+  }, [pdfId, quizId]);
 
   const answersByAttempt = useMemo(() => {
     const map = new Map<string, QuizEssayAnswer[]>();
@@ -84,6 +114,8 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
       const res = await regradeEssayAnswers(pdfId, quizId, instruction);
       setAnswers(res.answers);
       setInstruction(res.gradingInstruction);
+      setSavedInstruction(res.gradingInstruction);
+      setInstructionStatus('idle');
       setRegradeMsg(t('quiz.essay.regradeDone').replace('{n}', String(res.regraded)));
       setResultsKey((k) => k + 1);
     } catch (err) {
@@ -219,13 +251,21 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
         <label className="block text-xs font-medium text-slate-300">{t('quiz.essay.gradingInstructionLabel')}</label>
         <textarea
           value={instruction}
-          onChange={(e) => setInstruction(e.target.value)}
+          onChange={(e) => { setInstruction(e.target.value); setInstructionStatus('idle'); }}
           rows={2}
           maxLength={2000}
           placeholder={t('quiz.essay.gradingInstructionPlaceholder')}
           className="mt-1 w-full resize-none rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-500/60 focus:outline-none"
         />
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void saveInstruction(instruction)}
+            disabled={!instructionDirty || instructionStatus === 'saving' || regrading}
+            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs text-emerald-100 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {instructionStatus === 'saving' ? t('quiz.essay.instructionSaving') : t('quiz.essay.instructionSave')}
+          </button>
           <button
             type="button"
             onClick={() => void runRegrade()}
@@ -236,6 +276,9 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
           </button>
           <span className="text-[11px] text-slate-500">{t('quiz.essay.gradingInstructionHint')}</span>
           {regradeMsg ? <span className="text-[11px] text-emerald-300">{regradeMsg}</span> : null}
+          {instructionDirty && instructionStatus !== 'saving' ? <span className="text-[11px] text-amber-300">{t('quiz.essay.instructionUnsaved')}</span> : null}
+          {!instructionDirty && instructionStatus === 'saved' ? <span className="text-[11px] text-emerald-300">{t('quiz.essay.instructionSaved')}</span> : null}
+          {instructionStatus === 'error' ? <span className="text-[11px] text-rose-400">{t('quiz.essay.instructionSaveFailed')}</span> : null}
         </div>
       </div>
       {busy ? <p className="mt-1 text-xs text-slate-500">{t('quiz.essay.loading')}</p> : null}
