@@ -2814,6 +2814,7 @@ export const zhTW = {
   'quiz.importPdfScoreEven': '平均分配',
   'quiz.importPdfDone': '已從 PDF（{pages} 頁）匯入 {n} 題，接在現有題目後面，確認後請按儲存。',
   'quiz.importPdfAiAnswered': '第 {numbers} 題試卷沒附答案，答案由 AI 判斷，請逐題確認。',
+  'quiz.importPdfUnscored': '第 {numbers} 題原卷沒有標配分，請補上分數（有題目沒分數時滿分會變回 100 分）。',
   'quiz.importPdfTruncated': '試卷超過 50 題，後面的題目沒有匯入。',
   'quiz.importPdfTooMany': '目前共 {n} 題，超過一份測驗 50 題的上限，請刪減後再儲存。',
   'quiz.importPdfFailed': '從 PDF 匯入題目失敗，請稍後再試',

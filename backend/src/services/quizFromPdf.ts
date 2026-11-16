@@ -155,7 +155,7 @@ export function buildQuizFromPdfMessages(input: {
     '題目需要看圖才能作答時，盡量用文字描述圖的關鍵資訊，並在題目最後加註「（附圖見原試卷第 N 頁）」。' +
     '答案：試卷有附答案、解答或答案卷時照它填，answer_source 為 "key"；沒有時請你自行解題作答，answer_source 為 "ai"。' +
     'answer_indices 是 0-based 正確選項索引。問答題請在 reference_answer 寫參考答案或評分要點。' +
-    'explanation 寫簡短解析（試卷有詳解就照詳解精簡）。score 是原卷標示的該題配分，沒有標示就省略。' +
+    'explanation 寫簡短解析（試卷有詳解就照詳解精簡）。score 是原卷標示的該題配分；某題漏標但同類題目（例如同一部分的選擇題）都是同樣配分時，沿用那個配分；整份試卷都沒標配分才省略。' +
     '試卷封面、作答說明、學號姓名欄與答案填寫格都不是題目，不要輸出。' +
     `\n${QUIZ_MARKDOWN_PROMPT}`;
   const textBlock = input.pageTexts

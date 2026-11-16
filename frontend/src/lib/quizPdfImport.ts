@@ -39,3 +39,16 @@ export function appendImportedQuestions(current: QuizQuestion[], imported: QuizQ
   });
   return [...kept, ...renamed];
 }
+
+/**
+ * 依原卷配分時，原卷有標配分、卻有題目沒有配分的題號（1 起算，以合併後的題目列表為準）。
+ * 這時測驗算「部分題目有分數」，滿分回到 100、已標的分數加總常常超過 100 而存不了檔，
+ * 所以要請老師補上（2026-11-16：期中考第 10 題漏標 5%）。整份都沒標配分則不用提醒。
+ */
+export function unscoredImportedNumbers(merged: QuizQuestion[], importedIds: string[]): number[] {
+  const ids = new Set(importedIds);
+  const imported = merged.filter((q) => ids.has(q.id));
+  const hasScore = (q: QuizQuestion) => typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0;
+  if (!imported.some(hasScore)) return [];
+  return merged.flatMap((q, idx) => (ids.has(q.id) && !hasScore(q) ? [idx + 1] : []));
+}
