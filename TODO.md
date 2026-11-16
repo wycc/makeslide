@@ -3436,6 +3436,15 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 分支 `fix/separate-choice-essay-scores`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:35 重新載入並清掉 3 筆舊分數。
 - **未做**：線上作答若有作答但某些多選題空白，仍照原規則逐選項給部分分數（使用者只要求「沒有選擇題就不計分」）；「歷史紀錄」以外沒有另做合計總分顯示（兩部分並列，未加總）。
 
+## 問答題「修正評分標準」加儲存按鈕（使用者回報，2026-11-16）★ 使用者回報，不計入計數
+
+使用者回報：修正評分標準輸入後應該記下來；請加上一個儲存按鍵。
+
+- [x] **原因**：評分標準只有按「以此標準重新閱卷」才會寫進 `quiz_sets.grading_instruction`；只打字就關面板會遺失，之後拍照批改的答卷也讀不到。
+- [x] **修正**：新增 `PUT /quizzes/:quizId/grading-instruction`（只存、不重評，不動 `updated_at` 以免測驗列表跳動）。面板加「儲存評分標準」按鈕（內容沒變時停用），旁邊顯示「尚未儲存」／「已儲存，之後的評分都會沿用」／失敗訊息；關閉面板時若還有未存的內容也會存。說明文字改為說明儲存與重新閱卷的差別。
+- [x] 測試：`quiz-paper-sheets.test.ts` 新增「單獨儲存評分標準、重開面板讀得回、下一份拍照批改的提示詞帶著它、非老師 403」，7/7；前端 i18n 43 項、前後端 tsc 通過。demo16 實測：輸入後顯示「尚未儲存」→ 按儲存 → 資料庫寫入 → 重新整理後仍在；測完已清空並存回原本的空值。
+- 分支 `fix/save-grading-instruction`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端；tsx watch 又沒反應，確認沒有進行中的測驗後 kill MainPID 重啟（約 30 秒）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4039,3 +4048,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者需求）紙本答卷手機拍、電腦訂正：待確認答卷改存 `quiz_paper_sheets`，所有裝置每 5 秒同步顯示，可看照片、改學號姓名與各題分數（改過的存成老師分數）再存檔，放棄要按兩次；兩台同時存檔只算一次。問答題閱卷面板改成依學號分組的成績列表（學號、姓名、總分），點開看每一次作答明細（新增 `student-results`）。相關測試與 tsc 通過；demo16 兩分頁實測同步、改分、放棄、分組列表正常，未動使用者記錄 | feat/paper-sheets-shared-review → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）學生成績點開學號後逐題顯示：選擇題的作答／正解／得分、問答題的分數評語與改分，紙本答卷照片在作答上方顯示一次。`student-results` 多回 answers 與 question_scores。相關測試與 tsc 通過；demo16 實測正常。發現紙本答卷沒寫選擇題時空白多選題仍拿部分分數，待使用者決定 | feat/student-results-per-question → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）選擇題與問答題分別計分，照片中沒有選擇題則不計分：成績單／學生成績／紙本存檔一致——選擇題完全沒作答為「未作答」（null），不再讓空白多選題逐選項拿分；CSV 加兩個小計欄，列表並列「選擇題 x / 50　問答題 y / 65」。既有 3 筆紙本作答的 21.75 分清為未作答。相關測試與 tsc 通過；demo16 實測正確 | fix/separate-choice-essay-scores → master／worktree/demo16 |
+| 2026-11-16 | （使用者回報）問答題「修正評分標準」只有重新閱卷才會存。新增只儲存的 API 與「儲存評分標準」按鈕（顯示尚未儲存／已儲存），關閉面板時未存的也會存；之後拍照批改與學生上傳都沿用。測試與 tsc 通過；demo16 實測儲存後重新整理仍在，測完已還原 | fix/save-grading-instruction → master／worktree/demo16 |
