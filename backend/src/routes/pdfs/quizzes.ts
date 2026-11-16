@@ -616,6 +616,9 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
     return {
       id: r.id,
       question_id: r.question_id,
+      // 老師端依學生分組（student-results）時用這兩個把問答題對回同一份作答。
+      session_id: r.session_id,
+      client_id: r.client_id,
       code: r.code,
       display_name: (r.sub ? names.get(r.sub) : undefined) ?? r.student_name ?? null,
       photo_count: photoCount,
