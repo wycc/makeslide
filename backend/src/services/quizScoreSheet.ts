@@ -1,4 +1,4 @@
-import { calcQuestionScore, normalizeQuestionScores, QUIZ_TOTAL_SCORE, type ScorableQuestion } from './quizScoring';
+import { calcQuestionScore, normalizeQuestionScores, quizFullMark, type ScorableQuestion } from './quizScoring';
 
 /**
  * Per-student, per-question score sheet for one quiz — the rows behind the teacher's
@@ -107,7 +107,7 @@ export function buildQuizScoreSheet(input: {
       choiceRaw += earned;
       return round2(earned);
     });
-    const choiceTotal = Math.min(QUIZ_TOTAL_SCORE, round2(choiceRaw));
+    const choiceTotal = Math.min(quizFullMark(input.questions), round2(choiceRaw));
     const recorded = attempt.recorded_score;
     // The stored score never included essays, so it is compared with the choice part only.
     const recordedDiffers = typeof recorded === 'number' && Math.abs(recorded - choiceTotal) > 0.005;
