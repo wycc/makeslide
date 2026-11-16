@@ -261,6 +261,10 @@ test('student-results groups every attempt by student id, newest first, with cho
     assert.deepEqual([b1.attempts[0]!.choice_score, b1.attempts[0]!.essay_score, b1.attempts[0]!.total, b1.attempts[0]!.has_ungraded], [20, 19, 39, false], 'teacher score wins over the AI score');
     assert.equal(b1.latest_total, 39);
     assert.equal(b1.attempts[1]!.has_ungraded, true, 'the old attempt has no essays graded');
+    const detail = b1.attempts[0] as unknown as { answers: Record<string, number[]>; question_scores: Array<number | null> };
+    assert.deepEqual(detail.answers, { c1: [1], c2: [0, 2] }, 'the choices the student picked');
+    assert.deepEqual(detail.question_scores, [10, 10, 14, 5], 'one score per question, in quiz order');
+    assert.deepEqual((b1.attempts[1] as unknown as { question_scores: Array<number | null> }).question_scores, [0, 0, null, null], 'ungraded essays are null');
     assert.equal(body.students[1]!.attempts[0]!.source, 'paper');
     assert.equal((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/student-results`, headers: { cookie: sessionCookie('pps-other') } })).statusCode, 403);
   } finally {

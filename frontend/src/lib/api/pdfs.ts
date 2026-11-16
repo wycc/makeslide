@@ -2900,6 +2900,10 @@ export interface StudentResultAttempt {
   essay_score: number;
   total: number;
   has_ungraded: boolean;
+  /** 學生選的選項（question id → 0 起算的選項索引）。 */
+  answers: Record<string, number[]>;
+  /** 每題得分，依題目順序；未評的問答題為 null。 */
+  question_scores: Array<number | null>;
 }
 
 export interface StudentResult {
