@@ -3454,6 +3454,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] 測試：`quiz-paper-sheets.test.ts` 新增「更正學號姓名套用到作答與問答題、紙本 key 跟著換、非老師 403、新學號已有紙本作答時 409 且不變、student-results 回 has_account」，8/8；前後端 tsc、i18n 通過。demo16 實測：7 位學生每列都有「修改」，打開 B1228007 預填學號、姓名可輸入，按取消未改資料。
 - 分支 `feat/edit-student-id-name`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端自動重新載入。
 
+## 投影片管理「刪除」改為刪除所有選取的頁面（使用者回報，2026-11-29）★ 使用者回報，不計入計數
+
+- [x] 縮圖以 Ctrl/Shift 多選後，「刪除」改為刪除所有選取的頁面（沒選取時仍只刪目前頁），按鈕顯示選取頁數。確認框列出每一頁的頁碼與逐字稿前 40 字。由頁碼大到小逐頁刪除，避免重新編號刪錯頁；不能刪光所有頁；中途失敗會顯示已刪幾頁並重新載入。多選提示文字改為「重生或刪除」。
+- 前端 tsc 通過；未做瀏覽器實測。
+- 分支 `feat/delete-selected-slides`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4059,3 +4065,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者需求）選擇題與問答題分別計分，照片中沒有選擇題則不計分：成績單／學生成績／紙本存檔一致——選擇題完全沒作答為「未作答」（null），不再讓空白多選題逐選項拿分；CSV 加兩個小計欄，列表並列「選擇題 x / 50　問答題 y / 65」。既有 3 筆紙本作答的 21.75 分清為未作答。相關測試與 tsc 通過；demo16 實測正確 | fix/separate-choice-essay-scores → master／worktree/demo16 |
 | 2026-11-16 | （使用者回報）問答題「修正評分標準」只有重新閱卷才會存。新增只儲存的 API 與「儲存評分標準」按鈕（顯示尚未儲存／已儲存），關閉面板時未存的也會存；之後拍照批改與學生上傳都沿用。測試與 tsc 通過；demo16 實測儲存後重新整理仍在，測完已還原 | fix/save-grading-instruction → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）修改學號和姓名：學生成績每列加「修改」，更正後套用到這位學生每份作答與問答題（新增 `PATCH /students`）；紙本作答的 key 跟著換，新學號已有紙本作答時擋下；有帳號者只能改學號。測試與 tsc 通過；demo16 實測表單正常，未改使用者資料 | feat/edit-student-id-name → master／worktree/demo16 |
+| 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
