@@ -997,8 +997,10 @@ export function PlayPageSidebar() {
                 onClick={() => void handleDeleteCurrentSlide()}
                 disabled={isReadOnlyProcessing || slideBusy || !currentPage || totalPages <= 1}
                 className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700 hover:bg-rose-100 disabled:opacity-40 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200"
+                title={regenSelectedPages.size > 0 ? t('play.sidebar.deleteSelectedTitle').replace('{count}', String(regenSelectedPages.size)) : undefined}
               >
                 {t('play.sidebar.delete')}
+                {regenSelectedPages.size > 0 ? ` (${regenSelectedPages.size})` : ''}
               </button>
             </div>
           </div>

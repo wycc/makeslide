@@ -2550,7 +2550,6 @@ export default function PlayPage() {
   const slideState = useSlideManagement({
     pdfId,
     currentPage,
-    currentIdx,
     totalPages,
     isReadOnlyProcessing,
     deckTitle: detail?.title ?? null,
@@ -2558,6 +2557,9 @@ export default function PlayPage() {
     reloadDetail,
     setCurrentIdx,
     setRegenSelectedPages: regenState.setRegenSelectedPages,
+    selectedPages: regenState.regenSelectedPages,
+    deckPages,
+    scripts,
     // A split starts its own regenerate job on the server; adopting it here is what gives the user
     // the progress banner and the page refresh that any other regeneration would have.
     onRegenerateStarted: adoptRunningRegenerateJob,
