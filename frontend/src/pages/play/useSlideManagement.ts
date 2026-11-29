@@ -34,7 +34,6 @@ import { cleanTranscriptForReview } from '../../lib/transcriptReview';
 interface UseSlideManagementParams {
   pdfId: string | undefined;
   currentPage: PdfDetailPage | null;
-  currentIdx: number;
   totalPages: number;
   isReadOnlyProcessing: boolean;
   /** Deck title, used only to name the exported `.ipynb` file. */
@@ -46,6 +45,15 @@ interface UseSlideManagementParams {
   // 新增/刪除/搬移頁面都會讓既有頁碼重新編號，批次重生的頁碼選取集合（純粹存 page_number）
   // 若不清空，會在重新編號後悄悄指向不同的頁面，讓使用者誤以為自己選的頁面不變、實際卻重生了別的頁。
   setRegenSelectedPages: Dispatch<SetStateAction<Set<number>>>;
+  /**
+   * Pages picked with Ctrl/Shift-click in the thumbnail grid. When non-empty, Delete removes
+   * these pages instead of only the current one.
+   */
+  selectedPages: Set<number>;
+  /** Every page of the deck, used to describe the pages about to be deleted. */
+  deckPages: PdfDetailPage[];
+  /** Transcripts by page number, used for a short preview of each page in the delete confirmation. */
+  scripts: Record<number, string>;
   /** Called when an operation here starts a regenerate job the regeneration hook should adopt. */
   onRegenerateStarted?: () => void;
 }
@@ -81,7 +89,6 @@ export interface SlideManagementState {
 export function useSlideManagement({
   pdfId,
   currentPage,
-  currentIdx,
   totalPages,
   isReadOnlyProcessing,
   deckTitle,
@@ -89,6 +96,9 @@ export function useSlideManagement({
   reloadDetail,
   setCurrentIdx,
   setRegenSelectedPages,
+  selectedPages,
+  deckPages,
+  scripts,
   onRegenerateStarted,
 }: UseSlideManagementParams): SlideManagementState {
   const { t } = useI18n();
@@ -118,22 +128,57 @@ export function useSlideManagement({
   const handleDeleteCurrentSlide = useCallback(async () => {
     if (isReadOnlyProcessing) return;
     if (!pdfId || !currentPage) return;
-    if (!window.confirm(t('play.slideManagement.deleteConfirm').replace('{page}', String(currentPage.page_number)))) return;
+    // With a multi-selection the selection is what gets deleted; otherwise just the current page.
+    // Only page numbers that still exist count, so a stale selection never deletes the wrong page.
+    const existing = new Set(deckPages.map((p) => p.page_number));
+    const picked = [...selectedPages].filter((n) => existing.has(n));
+    const targets = (picked.length > 0 ? picked : [currentPage.page_number]).sort((a, b) => a - b);
+    // A deck must keep at least one page.
+    if (targets.length >= totalPages) {
+      window.alert(t('play.slideManagement.deleteAllRefused'));
+      return;
+    }
+    const lines = targets.map((n) => {
+      const preview = cleanTranscriptForReview(scripts[n]).replace(/\s+/g, ' ').trim();
+      const short = preview.length > 40 ? `${preview.slice(0, 40)}…` : preview;
+      const label = t('play.slideManagement.deleteConfirmLine').replace('{page}', String(n));
+      return short ? `• ${label} — ${short}` : `• ${label}`;
+    });
+    const message = targets.length === 1
+      ? t('play.slideManagement.deleteConfirm').replace('{page}', String(targets[0] ?? ''))
+      : t('play.slideManagement.deleteConfirmMany').replace('{count}', String(targets.length));
+    if (!window.confirm(`${message}\n\n${lines.join('\n')}`)) return;
     setSlideBusy(true);
     setSlideError(null);
-    const idxBeforeDelete = currentIdx;
-    const totalBeforeDelete = totalPages;
+    const firstDeletedIdx = (targets[0] ?? 1) - 1;
+    let deleted = 0;
     try {
-      await deleteSlide(pdfId, currentPage.page_number);
-      await reloadDetail();
-      setCurrentIdx(clamp(idxBeforeDelete, 0, totalBeforeDelete - 2));
-      setRegenSelectedPages(new Set());
+      // Highest page first: deleting renumbers the pages after it, never the ones before.
+      for (const n of [...targets].reverse()) {
+        await deleteSlide(pdfId, n);
+        deleted += 1;
+      }
     } catch (err) {
-      setSlideError(err instanceof ApiError ? err.message : t('play.slideManagement.deleteFailed'));
+      const reason = err instanceof ApiError ? err.message : t('play.slideManagement.deleteFailed');
+      setSlideError(
+        deleted > 0
+          ? `${reason} (${t('play.slideManagement.deletePartial').replace('{done}', String(deleted)).replace('{total}', String(targets.length))})`
+          : reason,
+      );
     } finally {
+      // Reload even after a partial failure: some pages may already be gone and renumbered.
+      try {
+        await reloadDetail();
+      } catch {
+        // reloadDetail reports its own errors
+      }
+      if (deleted > 0) {
+        setCurrentIdx(clamp(firstDeletedIdx, 0, Math.max(0, totalPages - deleted - 1)));
+        setRegenSelectedPages(new Set());
+      }
       setSlideBusy(false);
     }
-  }, [pdfId, currentPage, currentIdx, totalPages, isReadOnlyProcessing, reloadDetail, setCurrentIdx, setRegenSelectedPages, t]);
+  }, [pdfId, currentPage, deckPages, selectedPages, scripts, totalPages, isReadOnlyProcessing, reloadDetail, setCurrentIdx, setRegenSelectedPages, t]);
 
   const handleMoveSlide = useCallback(
     async (fromPageNumber: number, toPageNumber: number) => {

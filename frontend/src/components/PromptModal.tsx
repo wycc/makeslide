@@ -6,6 +6,7 @@ import {
   type TtsProvider,
 } from '../lib/ttsVoices';
 import { getImagePromptTemplates, getSystemAiSettings, type ImagePromptTemplate } from '../lib/api';
+import { isPageCountConfirmationRequired } from '../lib/api/common';
 import { listSkills, type Skill } from '../lib/api/skills';
 import { getStoredContentLanguage, useI18n, type AppLanguage, type TranslationKey } from '../i18n';
 import ContentLanguagePicker from './ContentLanguagePicker';
@@ -91,6 +92,8 @@ interface PromptModalProps {
       requireSplitConfirmation?: boolean;
       hostMode: 'solo' | 'dual';
       contentLanguage: AppLanguage;
+      /** Set on the resend after the user confirmed an over-threshold page count. */
+      confirmPageCount?: boolean;
     },
   ) => Promise<void>;
   /** Called when the user cancels / dismisses the modal. */
@@ -135,6 +138,9 @@ export default function PromptModal({
   const [selectedImageTemplateKey, setSelectedImageTemplateKey] = useState<string>('');
   const [imageStylePrompt, setImageStylePrompt] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  // The prompt the user submitted when /start asked to confirm an over-threshold page count; the
+  // confirm box resends exactly that (with confirmPageCount) so nothing is generated before it.
+  const [pageConfirm, setPageConfirm] = useState<{ prompt: string; message: string } | null>(null);
   const [llmModel, setLlmModel] = useState('gpt-5.6-luna');
   // LLM 停用時，這個對話框的兩顆送出鈕（用預設／開始生成）都會打 POST /api/pdfs/:id/start，
   // 後端會直接回 API_KEY_MISSING，所以先擋在這裡並說明原因。
@@ -223,7 +229,7 @@ export default function PromptModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, submitting]);
 
-  const handleSubmit = async (prompt: string) => {
+  const handleSubmit = async (prompt: string, confirmPageCount = false) => {
     if (submitting) return;
     if (prompt.length > MAX_PROMPT_CHARS) {
       setError(t('promptModal.errorPromptTooLong').replace('{max}', String(MAX_PROMPT_CHARS)));
@@ -231,6 +237,7 @@ export default function PromptModal({
     }
     setSubmitting(true);
     setError(null);
+    setPageConfirm(null);
     const normalizedTtsSpeed = Number.isFinite(ttsSpeed)
       ? Math.min(4, Math.max(0.25, ttsSpeed))
       : 1;
@@ -244,9 +251,17 @@ export default function PromptModal({
         tonePrompt: tonePrompt.trim() || undefined,
         imageStylePrompt: imageStylePrompt.trim() || undefined,
         requireSplitConfirmation,
+        confirmPageCount: confirmPageCount || undefined,
       });
       // Parent is responsible for closing the modal on success.
     } catch (err) {
+      if (isPageCountConfirmationRequired(err)) {
+        const message = pageCount != null && pageCount > 0
+          ? t('promptModal.pageConfirm.message').replace(/\{pages\}/g, String(pageCount))
+          : err.message;
+        setPageConfirm({ prompt, message });
+        return;
+      }
       const msg =
         err instanceof Error ? err.message : typeof err === 'string' ? err : t('promptModal.submitFailed');
       setError(msg);
@@ -290,9 +305,9 @@ export default function PromptModal({
         role="dialog"
         aria-modal="true"
         aria-label={t('promptModal.dialogLabel')}
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
       >
-        <div className="border-b border-slate-800 bg-slate-900/80 px-4 py-3">
+        <div className="shrink-0 border-b border-slate-800 bg-slate-900/80 px-4 py-3">
           <h2 className="text-base font-semibold text-slate-100">{t('promptModal.title')}</h2>
           <p className="mt-1 text-xs text-slate-400">
             {(pdfTitle ? t('promptModal.uploadCompleteNamed').replace('{title}', pdfTitle) : t('promptModal.uploadCompleteUnnamed'))}{' '}
@@ -300,7 +315,8 @@ export default function PromptModal({
           </p>
         </div>
 
-        <div className="px-4 py-3">
+        {/* 設定區自己捲動：標題與底部按鈕固定，視窗再矮也按得到「開始生成」。 */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3">
           <label
             htmlFor="prompt-textarea"
             className="mb-1 block text-xs font-medium text-slate-300"
@@ -313,7 +329,7 @@ export default function PromptModal({
             value={value}
             onChange={(ev) => setValue(ev.target.value)}
             disabled={submitting}
-            rows={4}
+            rows={3}
             maxLength={PROMPT_TO_OUTLINE_TEXTAREA_MAX_CHARS}
             placeholder={t('promptModal.promptPlaceholder')}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400 disabled:opacity-60"
@@ -330,7 +346,7 @@ export default function PromptModal({
           </div>
 
           {userSkills.length > 0 && (
-            <div className="mt-3 rounded-lg border border-violet-500/30 bg-violet-500/5 px-3 py-2">
+            <div className="mt-2 rounded-lg border border-violet-500/30 bg-violet-500/5 px-3 py-2">
               <p className="mb-2 text-xs font-medium text-violet-300">{t('promptModal.skillTemplate.title')}</p>
               <div className="flex flex-wrap gap-2">
                 {userSkills.map((skill) => (
@@ -355,7 +371,7 @@ export default function PromptModal({
             </div>
           )}
 
-          <div className="mt-3 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
+          <div className="mt-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
             <p className="mb-2 text-xs font-medium text-slate-300">{t('promptModal.presetsSection')}</p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
               <label className="text-xs text-slate-300">
@@ -382,7 +398,7 @@ export default function PromptModal({
             </div>
           </div>
 
-          <div className="mt-3">
+          <div className="mt-2">
             {showSplitConfirmation ? (
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="flex items-start gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200">
@@ -421,7 +437,7 @@ export default function PromptModal({
             )}
           </div>
 
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
             <div>
               <span className="block text-xs text-slate-300">{t('promptModal.hostMode')}</span>
               <span className="mt-0.5 block text-[11px] text-slate-500">{t('promptModal.hostModeHint')}</span>
@@ -449,7 +465,7 @@ export default function PromptModal({
             </div>
           </div>
 
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
             <div>
               <span className="block text-xs text-slate-300">{t('promptModal.contentLanguage')}</span>
               <span className="mt-0.5 block text-[11px] text-slate-500">{t('promptModal.contentLanguageHint')}</span>
@@ -464,7 +480,7 @@ export default function PromptModal({
             </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="text-xs text-slate-300">
               {t('promptModal.ttsVoice')}
               <select
@@ -535,7 +551,7 @@ export default function PromptModal({
             />
           </label>
 
-          <div className="mt-3 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
+          <div className="mt-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
             <p className="mb-2 text-xs font-medium text-slate-300">{t('promptModal.imageTemplateSection')}</p>
             <label className="text-xs text-slate-300">
               {t('promptModal.template')}
@@ -563,13 +579,13 @@ export default function PromptModal({
           </div>
 
           {error && (
-            <div className="mt-3 rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            <div className="mt-2 rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
               {error}
             </div>
           )}
 
           {pageCount != null && pageCount > 0 ? (
-            <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+            <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
               <p className="mb-2 text-xs font-medium text-amber-300">{t('promptModal.costEstimate.title')}</p>
               <div className="grid grid-cols-3 gap-1">
                 {COST_TIERS.map((tier) => {
@@ -593,22 +609,51 @@ export default function PromptModal({
               <p className="mt-1.5 text-xs text-amber-200/40">{t('promptModal.costEstimate.disclaimer')}</p>
             </div>
           ) : pageCount === 0 ? (
-            <p className="mt-3 text-xs text-slate-500">{t('promptModal.costEstimate.noPageCount')}</p>
+            <p className="mt-2 text-xs text-slate-500">{t('promptModal.costEstimate.noPageCount')}</p>
           ) : null}
         </div>
 
         {llmDisabled ? (
-          <div className="border-t border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+          <div className="shrink-0 border-t border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
             {t('providerDisabled.llmHint')}
           </div>
         ) : null}
 
-        <div className="flex flex-col-reverse gap-2 border-t border-slate-800 bg-slate-900/80 px-4 py-2.5 sm:flex-row sm:justify-end">
+        {pageConfirm ? (
+          <div
+            role="alertdialog"
+            aria-labelledby="page-confirm-title"
+            className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-4 py-3"
+          >
+            <p id="page-confirm-title" className="text-sm font-medium text-amber-200">{t('promptModal.pageConfirm.title')}</p>
+            <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-amber-100/90">{pageConfirm.message}</p>
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPageConfirm(null)}
+                disabled={submitting}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-60"
+              >
+                {t('promptModal.pageConfirm.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSubmit(pageConfirm.prompt, true)}
+                disabled={submitting}
+                className="rounded-lg bg-amber-400 px-3 py-1.5 text-sm font-medium text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+              >
+                {submitting ? t('promptModal.submitting') : t('promptModal.pageConfirm.confirm')}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex shrink-0 gap-2 border-t border-slate-800 bg-slate-900/80 px-4 py-2.5 sm:justify-end">
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-60"
+            className="flex-1 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-60 sm:flex-none sm:px-3"
           >
             {t('promptModal.setLater')}
           </button>
@@ -616,7 +661,7 @@ export default function PromptModal({
             type="button"
             onClick={handleSkip}
             disabled={submitting || maxChars.invalid || llmDisabled}
-            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-60"
+            className="flex-1 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-60 sm:flex-none sm:px-3"
           >
             {t('promptModal.useDefault')}
           </button>
@@ -624,7 +669,7 @@ export default function PromptModal({
             type="button"
             onClick={handleConfirm}
             disabled={submitting || maxChars.invalid || llmDisabled}
-            className="rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium text-white shadow transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-60"
+            className="flex-1 rounded-lg bg-indigo-500 px-2 py-2 text-sm font-medium text-white shadow transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none sm:px-4"
           >
             {submitting ? t('promptModal.submitting') : t('promptModal.startGeneration')}
           </button>

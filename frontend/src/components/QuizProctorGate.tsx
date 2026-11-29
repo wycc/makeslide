@@ -18,12 +18,16 @@ import {
   remainingGraceSeconds,
   shouldCountAfterReturn,
 } from '../lib/quizProctor';
+import { EXEMPTION_TAIL_MS, isProctorExempt, onProctorExemptionEnd } from '../lib/proctorExemption';
 
 /** 進入全螢幕或返回作答後的寬限期：此期間內的失焦/可見性事件不計為違規，
  *  避免把「切換全螢幕」這個轉場本身誤判成離開測驗。 */
 const GRACE_MS = 900;
 
-type Phase = 'rules' | 'testing' | 'locked' | 'completed';
+export type QuizProctorPhase = 'rules' | 'testing' | 'locked' | 'completed';
+type Phase = QuizProctorPhase;
+/** 鎖卷原因：violation＝離開太多次而自動交卷；reentry＝嚴格模式下重新整理／重新開啟測驗頁（沒有交卷）。 */
+type LockReason = 'violation' | 'reentry';
 
 function renderInline(inline: MdInline[]): ReactNode {
   return inline.map((seg, i) =>
@@ -87,6 +91,16 @@ export interface QuizProctorGateProps {
   strict?: boolean;
   /** 離開紀錄變動時回呼（離開當下新增一筆 away_ms 為 null 的紀錄，返回時補上離開毫秒數），給老師端顯示。 */
   onLeavesChange?: (leaves: SyncQuizLeave[]) => void;
+  /** 「已完成」與「已鎖定」畫面下方額外顯示的內容（例如重新下載作答證明 PDF 的按鈕）。 */
+  endedExtra?: ReactNode;
+  /** 固定顯示在監考區塊最上方的狀態列（例如離線、交卷等待上傳）；放在這裡全螢幕作答時才看得到。 */
+  statusBanner?: ReactNode;
+  /** 監考階段改變時回呼（規則、作答中、已完成、已鎖定）：測驗頁據此決定要不要鎖住導覽。 */
+  onPhaseChange?: (phase: QuizProctorPhase) => void;
+  /** 考場驗證碼：true 時規則頁要求輸入老師畫面上的六位數，驗證通過才能開始（防止遠端作答）。 */
+  accessCodeRequired?: boolean;
+  /** 驗證考場驗證碼；失敗時 reject 一個 Error，其 message 直接顯示給學生。 */
+  onVerifyAccessCode?: (code: string) => Promise<void>;
 }
 
 /**
@@ -98,10 +112,14 @@ export interface QuizProctorGateProps {
  * 全螢幕採 best-effort：在不支援 Element.requestFullscreen 的行動瀏覽器上，仍以
  * visibilitychange/blur 監控切換 App 的行為。
  */
-export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, takerCode, onSaveTakerCode }: QuizProctorGateProps) {
+export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, maxViolations = DEFAULT_MAX_VIOLATIONS, onBeforeStart, onEnd, finished = false, allowReentry = false, recording = false, strict = true, onLeavesChange, endedExtra, statusBanner, onPhaseChange, takerCode, onSaveTakerCode, accessCodeRequired = false, onVerifyAccessCode }: QuizProctorGateProps) {
   const { t, language } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>('rules');
+  const [lockReason, setLockReason] = useState<LockReason>('violation');
+  const onPhaseChangeRef = useRef(onPhaseChange);
+  onPhaseChangeRef.current = onPhaseChange;
+  useEffect(() => { onPhaseChangeRef.current?.(phase); }, [phase]);
   const [rulesBlocks, setRulesBlocks] = useState<MdBlock[] | null>(null);
   const [rulesFailed, setRulesFailed] = useState(false);
   const [showWarning, setShowWarning] = useState(false);
@@ -113,6 +131,9 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [accessCodeError, setAccessCodeError] = useState<string | null>(null);
+  const accessCodeReady = !accessCodeRequired || /^\d{6}$/.test(accessCodeInput);
   const needsCode = takerCode === '';
   const violationCountRef = useRef(0);
   const graceUntilRef = useRef(0);
@@ -154,14 +175,44 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       return;
     }
     // 非防弊模式不因「重整後重新進入」而鎖定；只有先前真的被鎖卷（例如老師中途改了設定）才擋。
-    setPhase(
-      isQuizFinished(sessionKey)
-        ? 'completed'
-        : isQuizLockedOut(sessionKey) || (strict && isQuizStarted(sessionKey))
-          ? 'locked'
-          : 'rules',
-    );
+    // 兩種鎖卷分開顯示（#11）：違規鎖卷是真的自動交卷了；重新進入而鎖定則沒有交卷，答案仍保留。
+    // 鎖卷優先於已完成：違規鎖卷會自動交卷，伺服器隨後也會回報「已交卷」而設上完成旗標。
+    if (isQuizLockedOut(sessionKey)) {
+      setLockReason('violation');
+      setPhase('locked');
+    } else if (isQuizFinished(sessionKey)) {
+      setPhase('completed');
+    } else if (strict && isQuizStarted(sessionKey)) {
+      setLockReason('reentry');
+      setPhase('locked');
+    } else {
+      setPhase('rules');
+    }
   }, [sessionKey, allowReentry, strict]);
+
+  // 同一位學生開了兩個分頁（docs/quiz-robustness-fixes.md #2）：另一個分頁交卷或被鎖卷時，localStorage
+  // 的 storage 事件會通知這個分頁，立刻切到已完成／鎖卷，不能停在規則畫面再按「開始測驗」重考一次。
+  useEffect(() => {
+    const onStorage = () => {
+      if (allowReentry) return;
+      const current = phaseRef.current;
+      if (current !== 'rules' && current !== 'testing') return;
+      if (isQuizLockedOut(sessionKey)) {
+        setShowWarning(false);
+        setLockReason('violation');
+        setPhase('locked');
+      } else if (isQuizFinished(sessionKey)) {
+        setShowWarning(false);
+        setPhase('completed');
+      } else {
+        return;
+      }
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      onEndRef.current?.();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [sessionKey, allowReentry]);
 
   // 載入可客製化的規則 markdown（相對 document.baseURI，兼容子路徑與 Electron file://）。
   // 主規則永遠載入；本測驗有開錄影時，額外載入並附加 quiz-rules-recording.md 的相機規則。
@@ -192,11 +243,18 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     return () => { alive = false; };
   }, [language, recording, strict]);
 
+  // 本次作答是否用了全螢幕（瀏覽器支援才會進入）；相機等預期中斷結束後據此決定要不要回到全螢幕。
+  const fullscreenWantedRef = useRef(false);
+  // 最近一次進入全螢幕是否成功；行動瀏覽器常拒絕，那時「沒有全螢幕」不代表學生離開了。
+  const fullscreenOkRef = useRef(false);
   const enterFullscreen = useCallback(() => {
     graceUntilRef.current = Date.now() + GRACE_MS;
     const el = containerRef.current;
     if (el && el.requestFullscreen) {
-      el.requestFullscreen().catch(() => { /* 行動瀏覽器可能拒絕：退回僅可見性監控 */ });
+      fullscreenWantedRef.current = true;
+      el.requestFullscreen()
+        .then(() => { fullscreenOkRef.current = true; })
+        .catch(() => { fullscreenOkRef.current = false; /* 行動瀏覽器可能拒絕：退回僅可見性監控 */ });
     }
   }, []);
 
@@ -218,6 +276,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (action === 'lock') {
       markQuizLockedOut(sessionKey);
       setShowWarning(false);
+      setLockReason('violation');
       setPhase('locked');
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       onForceSubmit();
@@ -236,23 +295,44 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   // 學生離開作答（切換視窗/分頁、失焦或離開全螢幕）：先不計違規，開始計時。桌機分頁被背景時
   // setTimeout 仍會（受限地）觸發，故一直沒回來也能在寬限後計入；手機被完全凍結時計時器不會跑，
   // 改由 handleReturn 於返回時用時間差補判。同一動作連帶觸發的多個事件由 awaySinceRef 併為一次。
-  const handleLeave = useCallback(() => {
+  // 寬限期內收到離開事件時排定的重新檢查（見 handleLeave）。
+  const graceRecheckRef = useRef<number | null>(null);
+  const handleLeaveRef = useRef<(leftAt?: number) => void>(() => {});
+  const handleLeave = useCallback((leftAt?: number) => {
     if (phaseRef.current !== 'testing') return;
     const now = Date.now();
-    if (now < graceUntilRef.current) return; // 全螢幕轉場等短暫寬限，不算離開
+    if (leftAt === undefined && now < graceUntilRef.current) {
+      // 全螢幕轉場的短暫寬限：轉場本身會觸發 blur／fullscreenchange，不能算離開。但原本這裡直接
+      // return，寬限內真的離開（例如按「返回全螢幕」後 0.9 秒內切走）之後離開多久都不會被記錄
+      //（docs/quiz-robustness-fixes.md #4）。改為寬限結束時再看一次：仍在外面，就從這一刻起算離開。
+      if (graceRecheckRef.current === null) {
+        const firstAt = now;
+        graceRecheckRef.current = window.setTimeout(() => {
+          graceRecheckRef.current = null;
+          if (phaseRef.current !== 'testing') return;
+          const stillAway = document.hidden
+            || !document.hasFocus()
+            || (fullscreenWantedRef.current && fullscreenOkRef.current && !document.fullscreenElement);
+          if (stillAway) handleLeaveRef.current(firstAt);
+        }, graceUntilRef.current - now + 50);
+      }
+      return;
+    }
+    const at = leftAt ?? now;
+    if (isProctorExempt(at)) return; // 作答頁自己發起的中斷（開相機的權限提示），學生沒有離開
     if (awaySinceRef.current !== null) return; // 已在離開狀態，忽略後續事件
-    awaySinceRef.current = now;
+    awaySinceRef.current = at;
     episodeCountedRef.current = false;
-    publishLeaves([...leavesRef.current, { left_at: new Date(now).toISOString(), away_ms: null }]);
+    publishLeaves([...leavesRef.current, { left_at: new Date(at).toISOString(), away_ms: null }]);
     // 非防弊模式：只警告、不倒數也不計違規，按返回即可繼續作答。
     if (!strict) { setShowWarning(true); return; }
     if (graceTimerRef.current) clearTimeout(graceTimerRef.current);
     graceTimerRef.current = window.setTimeout(() => {
       graceTimerRef.current = null;
       if (awaySinceRef.current !== null) countViolationNow();
-    }, RETURN_GRACE_MS);
+    }, Math.max(0, RETURN_GRACE_MS - (now - at)));
     // 倒數畫面：每 250ms 依離開時間重算剩餘秒數（用時間差而非遞減，分頁被節流也不會跑偏）。
-    setAwaySeconds(remainingGraceSeconds(now, now));
+    setAwaySeconds(remainingGraceSeconds(at, now));
     if (awayTickRef.current) clearInterval(awayTickRef.current);
     awayTickRef.current = window.setInterval(() => {
       const since = awaySinceRef.current;
@@ -260,6 +340,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       setAwaySeconds(remainingGraceSeconds(since, Date.now()));
     }, 250);
   }, [countViolationNow, publishLeaves, strict]);
+  handleLeaveRef.current = handleLeave;
 
   // 學生返回作答：若離開未達寬限（10 秒內回來）就不計違規；達到寬限才計入。
   const handleReturn = useCallback(() => {
@@ -274,13 +355,18 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (strict && shouldCountAfterReturn(awayMs)) countViolationNow();
   }, [countViolationNow, publishLeaves, stopAwayCountdown, strict]);
 
+  const handleReturnRef = useRef(handleReturn);
+  handleReturnRef.current = handleReturn;
   // 監控：僅在 testing 階段掛載事件。離開類事件 → handleLeave，返回類事件 → handleReturn。
+  // 透過 ref 呼叫、effect 只依 phase：handleLeave／handleReturn 會隨測驗頁傳入的 callback 變新，原本依它們
+  // 重掛事件時 cleanup 會把 awaySinceRef 清掉——學生離開期間頁面一重繪，回來時 handleReturn 就直接略過，
+  // 離開紀錄永遠是「尚未返回」，寬限計時器也被清掉而不計違規。
   useEffect(() => {
     if (phase !== 'testing') return;
-    const onVisibility = () => { if (document.hidden) handleLeave(); else handleReturn(); };
-    const onBlur = () => handleLeave();
-    const onFocus = () => handleReturn();
-    const onFsChange = () => { if (document.fullscreenElement) handleReturn(); else handleLeave(); };
+    const onVisibility = () => { if (document.hidden) handleLeaveRef.current(); else handleReturnRef.current(); };
+    const onBlur = () => handleLeaveRef.current();
+    const onFocus = () => handleReturnRef.current();
+    const onFsChange = () => { if (document.fullscreenElement) handleReturnRef.current(); else handleLeaveRef.current(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
@@ -292,10 +378,94 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       document.removeEventListener('fullscreenchange', onFsChange);
       if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
       if (awayTickRef.current) { clearInterval(awayTickRef.current); awayTickRef.current = null; }
-      awaySinceRef.current = null;
+      if (graceRecheckRef.current) { clearTimeout(graceRecheckRef.current); graceRecheckRef.current = null; }
       episodeCountedRef.current = false;
+      // 不清 awaySinceRef：離開期間被鎖卷時，學生回來仍要補上返回時間（見下一個 effect）。
     };
-  }, [phase, handleLeave, handleReturn]);
+  }, [phase]);
+
+  // 離開作答中途就結束作答階段（例如離開期間被鎖卷）：學生回到頁面時仍把那次離開補上返回時間，
+  // 老師端才不會一直顯示「尚未返回」。只記錄，不再計違規。
+  useEffect(() => {
+    if (phase === 'testing') return;
+    const close = () => {
+      if (awaySinceRef.current === null || document.hidden || !document.hasFocus()) return;
+      const awayMs = Date.now() - awaySinceRef.current;
+      awaySinceRef.current = null;
+      const leaves = leavesRef.current;
+      const last = leaves[leaves.length - 1];
+      if (last && last.away_ms === null) publishLeaves([...leaves.slice(0, -1), { ...last, away_ms: awayMs }]);
+    };
+    close();
+    document.addEventListener('visibilitychange', close);
+    window.addEventListener('focus', close);
+    return () => {
+      document.removeEventListener('visibilitychange', close);
+      window.removeEventListener('focus', close);
+    };
+  }, [phase, publishLeaves]);
+
+  // 預期中斷（開相機）結束後重新檢查：等提示關閉後的事件都到齊，頁面真的被切走就照常開始計算離開；
+  // 只是被退出全螢幕（Android Chrome 顯示權限提示時會這樣）就試著回到全螢幕——此時通常已沒有使用者
+  // 手勢而被拒，改在學生下一次點畫面（例如按「拍照」）時回去，不計為離開。
+  useEffect(() => {
+    if (phase !== 'testing') return;
+    let timer: number | null = null;
+    let restoreOnTap: (() => void) | null = null;
+    const clearRestore = () => {
+      if (restoreOnTap) document.removeEventListener('pointerdown', restoreOnTap, true);
+      restoreOnTap = null;
+    };
+    const recheck = () => {
+      timer = null;
+      if (phaseRef.current !== 'testing' || isProctorExempt()) return;
+      if (document.hidden || !document.hasFocus()) { handleLeave(); return; }
+      if (!fullscreenWantedRef.current || document.fullscreenElement) return;
+      const el = containerRef.current;
+      if (!el?.requestFullscreen) return;
+      graceUntilRef.current = Date.now() + GRACE_MS;
+      el.requestFullscreen().catch(() => {
+        clearRestore();
+        restoreOnTap = () => {
+          clearRestore();
+          if (phaseRef.current === 'testing' && !document.fullscreenElement) enterFullscreen();
+        };
+        document.addEventListener('pointerdown', restoreOnTap, true);
+      });
+    };
+    const unsubscribe = onProctorExemptionEnd(() => {
+      if (timer) clearTimeout(timer);
+      timer = window.setTimeout(recheck, EXEMPTION_TAIL_MS + 100);
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+      clearRestore();
+    };
+  }, [phase, handleLeave, enterFullscreen]);
+
+  // 作答期間的誤觸保護（docs/quiz-robustness-fixes.md #10）：
+  // - 關掉手機的「下拉重新整理」：重新載入在嚴格模式下會鎖卷，而這個手勢太容易在捲動到頂端時誤觸。
+  // - 重新整理／關閉分頁前讓瀏覽器跳出確認（桌機有效；手機瀏覽器多半不顯示，但不影響其他保護）。
+  useEffect(() => {
+    if (phase !== 'testing') return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtml = html.style.overscrollBehaviorY;
+    const prevBody = body.style.overscrollBehaviorY;
+    html.style.overscrollBehaviorY = 'contain';
+    body.style.overscrollBehaviorY = 'contain';
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      html.style.overscrollBehaviorY = prevHtml;
+      body.style.overscrollBehaviorY = prevBody;
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [phase]);
 
   // 作答期間保持螢幕常亮（Screen Wake Lock），避免螢幕逾時自動休眠→鎖屏，導致頁面被判 hidden
   // 而誤觸違規。這只降低「意外」離開，擋不了使用者主動切 App（純網頁無法阻止背景）。系統會在
@@ -349,7 +519,8 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   // testing 即卸載事件）、退出全螢幕、結束錄影上傳。之後老師若公布答案，active 轉 false 會直接
   // 顯示答案（見下方 !active 分支）。
   useEffect(() => {
-    if (finished && phaseRef.current !== 'completed') {
+    // 已鎖卷的不改成「已完成」：違規鎖卷時自動交卷，伺服器接著回報已交卷，測驗頁會傳 finished 進來。
+    if (finished && phaseRef.current !== 'completed' && phaseRef.current !== 'locked') {
       setShowWarning(false);
       setPhase('completed');
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -362,17 +533,20 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
 
   return (
     <div ref={containerRef} className="bg-slate-950 [&:fullscreen]:h-screen [&:fullscreen]:overflow-y-auto">
+      {statusBanner}
       {phase === 'completed' ? (
         <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-8 text-center">
           <div className="text-4xl">✅</div>
           <h2 className="text-lg font-bold text-emerald-100">{t('quiz.proctor.completedTitle')}</h2>
           <p className="max-w-md text-sm text-emerald-100/80">{t('quiz.proctor.completedBody')}</p>
+          {endedExtra}
         </div>
       ) : phase === 'locked' ? (
         <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-8 text-center">
           <div className="text-4xl">🔒</div>
           <h2 className="text-lg font-bold text-rose-100">{t('quiz.proctor.lockedTitle')}</h2>
-          <p className="max-w-md text-sm text-rose-100/80">{t('quiz.proctor.lockedBody')}</p>
+          <p className="max-w-md text-sm text-rose-100/80">{t(lockReason === 'reentry' ? 'quiz.proctor.lockedReentryBody' : 'quiz.proctor.lockedBody')}</p>
+          {endedExtra}
         </div>
       ) : phase === 'rules' ? (
         <div className="mx-auto max-w-2xl rounded-xl border border-fuchsia-500/30 bg-slate-900/80 p-6">
@@ -400,6 +574,22 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
               <span className="mt-1 block text-xs text-amber-200/80">{t('quiz.proctor.codeHint')}</span>
             </label>
           ) : null}
+          {accessCodeRequired ? (
+            <label className="mb-4 block text-sm text-fuchsia-100">
+              {t('quiz.proctor.accessCodeLabel')}
+              <input
+                value={accessCodeInput}
+                onChange={(e) => { setAccessCodeInput(e.target.value.replace(/\D+/g, '').slice(0, 6)); setAccessCodeError(null); }}
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={6}
+                placeholder="000000"
+                className="mt-1 block w-48 rounded border border-fuchsia-400/60 bg-slate-950/60 px-3 py-2 text-center font-mono text-3xl tracking-[0.3em] text-slate-100"
+              />
+              <span className="mt-1 block text-xs text-fuchsia-100/70">{t('quiz.proctor.accessCodeHint')}</span>
+              {accessCodeError ? <span className="mt-1 block text-sm text-rose-300" role="alert">{accessCodeError}</span> : null}
+            </label>
+          ) : null}
           {startError ? <p className="mb-2 text-sm text-rose-300">{t('quiz.proctor.cameraError')}</p> : null}
           <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-slate-400">{t('quiz.proctor.agreeHint')}</p>
@@ -407,8 +597,19 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
               type="button"
               onClick={async () => {
                 setStartError(null);
+                // 按下前再查一次：另一個分頁可能剛交卷或被鎖卷（storage 事件在部分瀏覽器會延遲）。
+                if (!allowReentry && isQuizFinished(sessionKey)) { setPhase('completed'); return; }
+                if (!allowReentry && isQuizLockedOut(sessionKey)) { setLockReason('violation'); setPhase('locked'); return; }
                 setStarting(true);
                 try {
+                  if (accessCodeRequired && onVerifyAccessCode) {
+                    try {
+                      await onVerifyAccessCode(accessCodeInput);
+                    } catch (err) {
+                      setAccessCodeError(err instanceof Error && err.message ? err.message : t('quiz.proctor.accessCodeInvalid'));
+                      return;
+                    }
+                  }
                   if (needsCode) await onSaveTakerCode(codeInput.trim());
                   if (onBeforeStart) await onBeforeStart();
                   markQuizStarted(sessionKey);
@@ -420,7 +621,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
                   setStarting(false);
                 }
               }}
-              disabled={rulesBlocks === null || starting || takerCode === null || (needsCode && !codeInput.trim())}
+              disabled={rulesBlocks === null || starting || takerCode === null || (needsCode && !codeInput.trim()) || !accessCodeReady}
               className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-500/20 px-5 py-2.5 text-sm font-semibold text-emerald-100 hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {starting ? t('quiz.proctor.starting') : t('quiz.proctor.agreeButton')}

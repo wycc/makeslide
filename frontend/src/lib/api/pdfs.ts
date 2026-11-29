@@ -21,6 +21,7 @@ import type {
   SyncFollowerQuestion,
   SyncJoinResponse,
   SyncQuizLeave,
+  SyncCameraError,
   SyncStateResponse,
   StartProcessingResponse,
   PdfSourceItem,
@@ -32,6 +33,7 @@ import type { SentenceTimelineItem } from '../subtitles';
 import type { PageElement } from '../pageElements';
 import { ApiError, isApiErrorBody, parseErrorBody } from './common';
 import { filenameFromContentDisposition } from '../contentDisposition';
+import { SHARE_TOKEN_HEADER, shareTokenForApiUrl } from '../shareTokenFetch';
 
 export async function fetchPdfs(): Promise<PdfListItem[]> {
   const resp = await fetch('api/pdfs');
@@ -1226,6 +1228,8 @@ export async function startProcessing(
     hostMode?: 'solo' | 'dual';
     /** 產生語言；省略則沿用簡報在上傳畫面就記下的語言。 */
     contentLanguage?: 'zh-TW' | 'en';
+    /** 使用者已確認要產生超過頁數門檻的 PDF（後端回 PAGE_COUNT_CONFIRMATION_REQUIRED 之後）。 */
+    confirmPageCount?: boolean;
   } = {},
 ): Promise<StartProcessingResponse> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/start`, {
@@ -1242,6 +1246,7 @@ export async function startProcessing(
       content_language: opts.contentLanguage,
       tone_prompt: opts.tonePrompt,
       image_style_prompt: opts.imageStylePrompt,
+      confirm_page_count: opts.confirmPageCount || undefined,
     }),
   });
   if (!resp.ok) {
@@ -1925,6 +1930,26 @@ export async function generateQuizSet(
   return (await resp.json()) as { title: string; questions: QuizQuestion[] };
 }
 
+export interface QuizFromPdfResult {
+  title: string;
+  questions: QuizQuestion[];
+  /** 試卷沒附答案、由 AI 自行作答的題目 id，老師要逐題確認。 */
+  ai_answered_ids: string[];
+  /** 試卷題目超過 50 題，後面的沒有匯入。 */
+  truncated: boolean;
+  page_count: number;
+}
+
+/** 上傳試卷 PDF，回傳依原卷分好的題目（不存檔，由編輯器附加後老師再儲存）。 */
+export async function importQuizFromPdf(id: string, file: File, instruction = ''): Promise<QuizFromPdfResult> {
+  const form = new FormData();
+  if (instruction.trim()) form.append('instruction', instruction.trim());
+  form.append('file', file);
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/import-pdf`, { method: 'POST', body: form });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as QuizFromPdfResult;
+}
+
 export async function editQuizQuestion(id: string, prompt: string, question: QuizQuestion): Promise<QuizQuestion> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/edit-question`, {
     method: 'POST',
@@ -1937,7 +1962,7 @@ export async function editQuizQuestion(id: string, prompt: string, question: Qui
 
 export async function saveQuizSet(
   id: string,
-  payload: { title: string; prompt: string; questions: QuizQuestion[]; quizId?: number | null; time_limit_seconds?: number; shuffle_questions?: boolean; is_public?: boolean; record_camera?: boolean; strict_proctor?: boolean },
+  payload: { title: string; prompt: string; questions: QuizQuestion[]; quizId?: number | null; time_limit_seconds?: number; exam_duration_minutes?: number; shuffle_questions?: boolean; is_public?: boolean; require_access_code?: boolean; record_camera?: boolean; strict_proctor?: boolean },
 ): Promise<QuizSet> {
   const url = payload.quizId
     ? `api/pdfs/${encodeURIComponent(id)}/quizzes/${encodeURIComponent(String(payload.quizId))}`
@@ -1945,7 +1970,7 @@ export async function saveQuizSet(
   const resp = await fetch(url, {
     method: payload.quizId ? 'PUT' : 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: payload.title, prompt: payload.prompt, questions: payload.questions, time_limit_seconds: payload.time_limit_seconds ?? 0, shuffle_questions: payload.shuffle_questions ?? false, is_public: payload.is_public ?? false, record_camera: payload.record_camera ?? true, strict_proctor: payload.strict_proctor ?? true }),
+    body: JSON.stringify({ title: payload.title, prompt: payload.prompt, questions: payload.questions, time_limit_seconds: payload.time_limit_seconds ?? 0, exam_duration_minutes: payload.exam_duration_minutes ?? 120, shuffle_questions: payload.shuffle_questions ?? false, is_public: payload.is_public ?? false, require_access_code: payload.require_access_code ?? true, record_camera: payload.record_camera ?? true, strict_proctor: payload.strict_proctor ?? true }),
   });
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as QuizSet;
@@ -2407,8 +2432,11 @@ export async function joinSharedPlaybackSync(
   return (await resp.json()) as SyncJoinResponse;
 }
 
-export async function fetchPlaybackSyncState(id: string, clientId?: string): Promise<SyncStateResponse> {
-  const q = clientId ? `?client_id=${encodeURIComponent(clientId)}` : '';
+export async function fetchPlaybackSyncState(id: string, clientId?: string, userCode?: string): Promise<SyncStateResponse> {
+  const params = new URLSearchParams();
+  if (clientId) params.set('client_id', clientId);
+  if (clientId && userCode) params.set('user_code', userCode);
+  const q = params.size > 0 ? `?${params.toString()}` : '';
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/state${q}`);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as SyncStateResponse;
@@ -2527,7 +2555,7 @@ export async function clearSyncFollowerQuestions(
 export async function submitSyncQuizProgress(
   id: string,
   clientId: string,
-  payload: { quiz_id: number; answered_count: number; total_questions: number; submitted?: boolean; reentry_allowed?: boolean; user_code?: string; leaves?: SyncQuizLeave[] },
+  payload: { quiz_id: number; answered_count: number; total_questions: number; submitted?: boolean; reentry_allowed?: boolean; user_code?: string; leaves?: SyncQuizLeave[]; camera_error?: SyncCameraError | null; page_loaded_at?: string },
 ): Promise<{ ok: boolean }> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/progress`, {
     method: 'POST',
@@ -2536,6 +2564,42 @@ export async function submitSyncQuizProgress(
   });
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean };
+}
+
+export interface QuizAccessCodeResponse {
+  required: boolean;
+  code: string;
+  expires_at: string;
+  window_ms: number;
+  server_time: string;
+}
+
+/** 老師（擁有者）取得目前的考場驗證碼（每 2 分鐘更換）。 */
+export async function fetchQuizAccessCode(id: string): Promise<QuizAccessCodeResponse> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/access-code`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as QuizAccessCodeResponse;
+}
+
+/** 老師延長考試時間（預設 30 分鐘），回傳新的結束時刻。 */
+export async function extendQuizExam(id: string, minutes = 30): Promise<{ quiz_ends_at: string }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/extend`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ minutes }),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { quiz_ends_at: string };
+}
+
+/** 學生輸入考場驗證碼；錯誤時丟 ApiError（403 QUIZ_ACCESS_CODE_INVALID、429 QUIZ_ACCESS_CODE_RATE_LIMITED）。 */
+export async function verifyQuizAccessCode(id: string, clientId: string, code: string, userCode?: string): Promise<void> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/sync/quiz/access-code/verify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_id: clientId, code, ...(userCode ? { user_code: userCode } : {}) }),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
 }
 
 export async function submitQuizAttempt(
@@ -2552,26 +2616,83 @@ export async function submitQuizAttempt(
   return (await resp.json()) as QuizAttempt;
 }
 
+/** 作答草稿存到伺服器（docs/quiz-robustness-fixes.md #16）：斷線、關分頁、被鎖卷時仍保有部份答案，
+ *  測驗結束時伺服器會把沒交卷學生的草稿自動提交。 */
+export async function saveQuizDraft(
+  id: string,
+  quizId: number,
+  payload: { client_id: string; session_id: string; code?: string | null; answers: Record<string, number[]> },
+): Promise<{ ok: boolean; updated_at: string }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/draft`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { ok: boolean; updated_at: string };
+}
+
+/** 取回自己在伺服器上的作答草稿；沒有回 null。 */
+export async function fetchQuizDraft(
+  id: string,
+  quizId: number,
+  clientId: string,
+  sessionId: string,
+): Promise<Record<string, number[]> | null> {
+  const params = new URLSearchParams({ client_id: clientId, session_id: sessionId });
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/draft?${params.toString()}`);
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw await parseErrorBody(resp);
+  const body = (await resp.json()) as { answers?: Record<string, number[]> };
+  return body.answers ?? null;
+}
+
 export async function fetchQuizAttempts(id: string, quizId: number): Promise<QuizAttemptsResponse> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/attempts`);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as QuizAttemptsResponse;
 }
 
+/**
+ * 送出 multipart 表單並回報上傳進度（0～1）。fetch 量不到上傳進度，所以有 onProgress 時改用
+ * XMLHttpRequest，回傳包成 Response，呼叫端照舊用 resp.ok／parseErrorBody。同源請求一樣會帶 cookie。
+ */
+export function postFormWithProgress(url: string, form: FormData, onProgress?: (fraction: number) => void): Promise<Response> {
+  if (!onProgress || typeof XMLHttpRequest === 'undefined') return fetch(url, { method: 'POST', body: form });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    // installShareTokenFetch 只包了 fetch；XHR 要自己帶分享 token，否則經分享連結進來的學生上傳會 403。
+    const shareToken = shareTokenForApiUrl(url);
+    if (shareToken) xhr.setRequestHeader(SHARE_TOKEN_HEADER, shareToken);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(Math.min(1, e.loaded / e.total)); };
+    xhr.upload.onload = () => onProgress(1);
+    xhr.onload = () => {
+      resolve(new Response(xhr.responseText, {
+        status: xhr.status,
+        statusText: xhr.statusText,
+        headers: { 'content-type': xhr.getResponseHeader('content-type') ?? 'application/json' },
+      }));
+    };
+    xhr.onerror = () => reject(new TypeError('Network request failed'));
+    xhr.ontimeout = () => reject(new TypeError('Network request timed out'));
+    xhr.onabort = () => reject(new TypeError('Network request aborted'));
+    xhr.send(form);
+  });
+}
+
 export async function uploadQuizRecording(
   id: string,
   quizId: number,
   payload: { client_id: string; session_id: string; code?: string | null; blob: Blob },
+  onProgress?: (fraction: number) => void,
 ): Promise<{ ok: boolean; size_bytes: number }> {
   const form = new FormData();
   form.append('session_id', payload.session_id);
   form.append('client_id', payload.client_id);
   if (payload.code) form.append('code', payload.code);
   form.append('recording', payload.blob, 'recording.webm');
-  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/recordings`, {
-    method: 'POST',
-    body: form,
-  });
+  const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/recordings`, form, onProgress);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean; size_bytes: number };
 }
@@ -2623,10 +2744,25 @@ export function quizScoresCsvUrl(id: string, quizId: number, lang: 'zh-TW' | 'en
   return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/scores.csv?${params.toString()}`;
 }
 
+/** 下載試卷（variant='paper'）或含答案的解答（variant='answers'）PDF；僅可編輯者。 */
+export async function downloadQuizPaperPdf(
+  id: string,
+  quizId: number,
+  variant: 'paper' | 'answers',
+  lang: 'zh-TW' | 'en',
+): Promise<{ blob: Blob; filename: string }> {
+  const params = new URLSearchParams({ variant, lang });
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper.pdf?${params.toString()}`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  const encoded = /filename\*=UTF-8''([^;]+)/.exec(resp.headers.get('content-disposition') ?? '')?.[1];
+  return { blob: await resp.blob(), filename: encoded ? decodeURIComponent(encoded) : `quiz-${quizId}-${variant}.pdf` };
+}
+
 export async function uploadEssayAnswer(
   id: string,
   quizId: number,
   payload: { client_id: string; session_id: string; code?: string | null; question_id: string; photos: Blob[] },
+  onProgress?: (fraction: number) => void,
 ): Promise<{ ok: boolean; photo_count: number; graded: boolean }> {
   const form = new FormData();
   form.append('session_id', payload.session_id);
@@ -2634,10 +2770,7 @@ export async function uploadEssayAnswer(
   form.append('question_id', payload.question_id);
   if (payload.code) form.append('code', payload.code);
   payload.photos.forEach((photo, i) => form.append('photo', photo, `answer-${i}.jpg`));
-  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-answers`, {
-    method: 'POST',
-    body: form,
-  });
+  const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-answers`, form, onProgress);
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean; photo_count: number; graded: boolean };
 }
@@ -2645,6 +2778,9 @@ export async function uploadEssayAnswer(
 export interface QuizEssayAnswer {
   id: number;
   question_id: string;
+  /** 對回同一份作答（依學生分組時用）。 */
+  session_id: string;
+  client_id: string;
   code: string | null;
   display_name: string | null;
   photo_count: number;
@@ -2685,6 +2821,17 @@ export async function regradeEssayAnswers(
   return { answers: data.answers, gradingInstruction: data.grading_instruction ?? '', regraded: data.regraded ?? 0 };
 }
 
+/** 只儲存問答題的評分標準（不重新閱卷）；之後的拍照批改與學生上傳都會沿用。 */
+export async function saveGradingInstruction(id: string, quizId: number, instruction: string): Promise<string> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/grading-instruction`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ instruction }),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { grading_instruction: string }).grading_instruction;
+}
+
 export function essayAnswerPhotoUrl(id: string, quizId: number, answerId: number, index: number): string {
   return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-answers/${answerId}/photo/${index}`;
 }
@@ -2702,6 +2849,129 @@ export async function updateEssayTeacherScore(
   });
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as { ok: boolean; teacher_score: number | null };
+}
+
+/** 紙本答卷的學號比對結果：併入既有線上作答、覆寫先前拍的紙本作答，或建立新的作答。 */
+export interface PaperSheetMatch {
+  kind: 'online' | 'paper' | 'new';
+  display_name: string | null;
+}
+
+/** 一份待確認的紙本答卷（AI 已評、老師還沒存檔），手機與電腦都看得到。 */
+export interface PaperSheetGradeResult {
+  token: string;
+  created_at: string;
+  photo_count: number;
+  student_name: string;
+  student_id: string;
+  match: PaperSheetMatch;
+  choice_answers: Array<{ number: number; letters: string }>;
+  essays: Array<{ question_id: string; number: number; max_score: number; score: number; feedback: string }>;
+}
+
+/** 拍照批改第一步：上傳一位學生的答卷照片，AI 辨識姓名學號並評分，成為一份待確認答卷（還不存檔）。 */
+export async function gradePaperSheet(
+  id: string,
+  quizId: number,
+  photos: Blob[],
+  onProgress?: (fraction: number) => void,
+): Promise<PaperSheetGradeResult> {
+  const form = new FormData();
+  photos.forEach((photo, i) => form.append('photos', photo, `sheet-${i}.jpg`));
+  const resp = await postFormWithProgress(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets`, form, onProgress);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as PaperSheetGradeResult;
+}
+
+/** 這份測驗所有待確認的紙本答卷（其他裝置拍的也在內）。 */
+export async function fetchPendingPaperSheets(id: string, quizId: number): Promise<PaperSheetGradeResult[]> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { sheets: PaperSheetGradeResult[] }).sheets;
+}
+
+export function paperSheetPhotoUrl(id: string, quizId: number, token: string, index: number): string {
+  return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/photo/${index}`;
+}
+
+/** 放棄一份待確認答卷（連照片一起刪掉）。 */
+export async function discardPaperSheet(id: string, quizId: number, token: string): Promise<void> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}`, { method: 'DELETE' });
+  if (!resp.ok) throw await parseErrorBody(resp);
+}
+
+export interface StudentResultAttempt {
+  /** null＝只有問答題、沒有選擇題作答列。 */
+  attempt_id: number | null;
+  session_id: string;
+  client_id: string;
+  source: 'online' | 'paper';
+  submitted_at: string;
+  /** 選擇題分數；這份作答一題選擇題都沒答時（例如答卷照片上沒有選擇題）為 null＝未作答，不計分。 */
+  choice_score: number | null;
+  essay_score: number;
+  total: number;
+  has_ungraded: boolean;
+  /** 學生選的選項（question id → 0 起算的選項索引）。 */
+  answers: Record<string, number[]>;
+  /** 每題得分，依題目順序；未評的問答題為 null。 */
+  question_scores: Array<number | null>;
+}
+
+export interface StudentResult {
+  key: string;
+  student_id: string;
+  name: string;
+  /** 有登入帳號的學生顯示帳號名稱，姓名不能在成績列表改。 */
+  has_account: boolean;
+  latest_total: number;
+  /** 新到舊。 */
+  attempts: StudentResultAttempt[];
+}
+
+/** 更正學生的學號與姓名，套用到這位學生的每一份作答。 */
+export async function updateStudentIdentity(
+  id: string,
+  quizId: number,
+  payload: { student_id: string; student_name: string; attempts: Array<{ session_id: string; client_id: string }> },
+): Promise<{ student_id: string; student_name: string }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/students`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { student_id: string; student_name: string };
+}
+
+/** 這份測驗的成績，依學號分組（每位學生的每一份作答都在內）。 */
+export async function fetchStudentResults(id: string, quizId: number): Promise<{ full_mark: number; choice_max: number; essay_max: number; students: StudentResult[] }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/student-results`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { full_mark: number; choice_max: number; essay_max: number; students: StudentResult[] };
+}
+
+/** 老師改了學號時重新查比對結果。 */
+export async function matchPaperSheetStudent(id: string, quizId: number, studentId: string): Promise<PaperSheetMatch> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/match?student_id=${encodeURIComponent(studentId)}`);
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { match: PaperSheetMatch }).match;
+}
+
+/** 拍照批改第二步：老師確認（可更正）姓名學號後寫入作答記錄。 */
+export async function confirmPaperSheet(
+  id: string,
+  quizId: number,
+  token: string,
+  student: { student_id: string; student_name: string; essay_scores?: Record<string, number> },
+): Promise<{ attempt_id: number; merged_with_online: boolean; essay_total: number }> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/confirm`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(student),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { attempt_id: number; merged_with_online: boolean; essay_total: number };
 }
 
 export async function answerSyncFollowerQuestionsWithAi(

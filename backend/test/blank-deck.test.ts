@@ -110,3 +110,25 @@ test('a blank deck defaults its title when none is given', async () => {
     await app.close();
   }
 });
+
+test('a blank page has no audio_url until its narration file exists', async () => {
+  // 2026-11-12, deck XWa9U7auJD: the blank page's pre-assigned `pages/<uid>.m4a` was advertised
+  // as audio, the player fetched a 404 every ~0.8 s, and each retry dragged the page's custom
+  // animation back to its first frame.
+  const app = await buildApp();
+  try {
+    const created = await app.inject({ method: 'POST', url: '/api/pdfs/blank', headers: HEADERS, payload: {} });
+    const { id } = created.json() as { id: string };
+    const detailOf = async () =>
+      ((await app.inject({ method: 'GET', url: `/api/pdfs/${id}`, headers: HEADERS })).json() as {
+        pages: Array<{ audio_url: string | null }>;
+      }).pages[0]!;
+    assert.equal((await detailOf()).audio_url, null);
+
+    const page = db.prepare('SELECT page_uid FROM pages WHERE pdf_id = ?').get(id) as { page_uid: string };
+    fs.writeFileSync(`${pdfDir(id)}/${blankPageRowPaths(page.page_uid).audio_path}`, Buffer.from('fake-m4a'));
+    assert.equal((await detailOf()).audio_url, `api/pdfs/${id}/pages/1/audio`);
+  } finally {
+    await app.close();
+  }
+});

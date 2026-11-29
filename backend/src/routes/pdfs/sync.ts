@@ -9,6 +9,9 @@ import { getAccountDisplayNames } from '../../services/accountProfiles';
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema, nowIso } from './shared';
 import { callChatJSON } from '../../services/openai';
+import { hasSubmittedAttempt, reopenStudentAttempts } from '../../services/quizAttemptIdentity';
+import crypto from 'node:crypto';
+import { config } from '../../config';
 
 type SyncRole = 'master' | 'follower';
 
@@ -29,11 +32,16 @@ interface SyncSessionState {
   quizMode: boolean;
   activeQuizId: number | null;
   quizSessionId: string | null;
+  /** 進行中測驗的自動結束時間（epoch ms，依該測驗的考試時間）；null 表示不會自動結束。 */
+  quizEndsAt: number | null;
   quizShowAnswers: boolean;
   quizAllowReentry: boolean;
   quizReentryAllowedClients: Set<string>;
-  /** 同上，但以學員代碼為鍵：client_id 存在 sessionStorage，學生關掉分頁再開就換一個，
-   *  老師在列表上按的是舊的 client_id，學生永遠拿不到允許重進。代碼跨分頁不變，故一併記。 */
+  /**
+   * 以學生代碼發放的重進許可（使用者回報，2026-10-20）。client_id 存在學生分頁的 sessionStorage，
+   * 關掉瀏覽器、從 LINE 重開連結、分頁被系統回收後就是新的 client_id，只記 client_id 的許可永遠
+   * 送不到；代碼跨分頁不變，所以老師按下許可時連同該列的代碼一起記，狀態回應時代碼相符也算許可。
+   */
   quizReentryAllowedCodes: Set<string>;
   followerQuestions: SyncFollowerQuestion[];
   displayedQuestionId: string | null;
@@ -90,8 +98,12 @@ interface SyncQuizProgress {
   reentryAllowed: boolean;
   /** 作答中離開測驗畫面的紀錄（依 leftAt 合併；awayMs 為 null 表示尚未返回）。 */
   leaves: SyncQuizLeave[];
+  /** 問答題的 App 內相機打不開（瀏覽器不支援／被拒），老師名單上標出來，課堂上就能處理；null 為正常。 */
+  cameraError: SyncCameraError | null;
   updatedAt: string;
 }
+
+type SyncCameraError = 'unsupported' | 'denied';
 
 interface SyncQuizLeave {
   leftAt: string;
@@ -103,6 +115,31 @@ const MAX_QUIZ_LEAVES = 100;
 
 /** 以 leftAt 為鍵合併離開紀錄：同一次離開後續回報（補上 awayMs）覆寫舊值；依時間排序、保留最新的上限筆數。
  *  用戶端重整後只帶得出本頁記下的紀錄，合併而非取代才不會把先前的離開洗掉。 */
+/** 學生離開後重新載入或關掉重開：舊頁面記下的「尚未返回」離開永遠不會被補上返回時間，老師端就一直
+ *  顯示未返回（使用者回報，2026-11-15）。新頁面打開＝人回來了：把打開前就開始、仍未返回的離開，以頁面
+ *  打開的時刻補上離開時間。新頁面自己的離開都在打開之後，不受影響。 */
+/** 收到正式作答時，老師名單上這位學生立刻標成已交卷（不必等學生端最後一筆進度回報，分頁可能已關）。 */
+export function markQuizProgressSubmitted(pdfId: string, quizId: number, clientId: string, answeredCount: number): void {
+  const session = getSession(pdfId);
+  const progress = session.quizProgress.get(clientId);
+  if (!progress || progress.quizId !== quizId) return;
+  const now = nowIso();
+  session.quizProgress.set(clientId, { ...progress, submitted: true, answeredCount: Math.max(progress.answeredCount, answeredCount), updatedAt: now });
+  session.updatedAt = now;
+}
+
+export function closeLeavesBeforePageLoad(leaves: SyncQuizLeave[], pageLoadedAt: string | undefined, nowMs: number): SyncQuizLeave[] {
+  if (!pageLoadedAt) return leaves;
+  const loadedMs = Math.min(Date.parse(pageLoadedAt), nowMs);
+  if (!Number.isFinite(loadedMs)) return leaves;
+  return leaves.map((leave) => {
+    if (leave.awayMs !== null) return leave;
+    const leftMs = Date.parse(leave.leftAt);
+    if (!Number.isFinite(leftMs) || leftMs >= loadedMs) return leave;
+    return { leftAt: leave.leftAt, awayMs: Math.max(0, Math.round(loadedMs - leftMs)) };
+  });
+}
+
 export function mergeQuizLeaves(existing: SyncQuizLeave[], incoming: SyncQuizLeave[]): SyncQuizLeave[] {
   const byTime = new Map<string, SyncQuizLeave>();
   for (const leave of existing) byTime.set(leave.leftAt, leave);
@@ -131,7 +168,29 @@ interface SyncAiAnswer {
 }
 
 const sessions = new Map<string, SyncSessionState>();
-const MASTER_TTL_MS = 10 * 60 * 1000;
+/** 考試時間（分鐘）預設值與上限：老師按「開始測驗」起算，到時伺服器自動結束測驗。 */
+export const DEFAULT_EXAM_DURATION_MINUTES = 120;
+export const MAX_EXAM_DURATION_MINUTES = 24 * 60;
+/**
+ * 考場驗證碼每隔多久換一次。`QUIZ_ACCESS_CODE_WINDOW_MS` 只給測試用（e2e 不必等 2 分鐘）。
+ */
+export const QUIZ_ACCESS_CODE_WINDOW_MS = (() => {
+  const fromEnv = Number(process.env.QUIZ_ACCESS_CODE_WINDOW_MS);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 2 * 60_000;
+})();
+/** 同一位學生（帳號或 client）在一個驗證碼時段內最多可以輸錯幾次；同一個 IP 的上限。 */
+const QUIZ_ACCESS_MAX_FAILURES = 8;
+const QUIZ_ACCESS_MAX_FAILURES_PER_IP = 40;
+/** 多久檢查一次有沒有測驗已超過考試時間（沒有人輪詢時也要結束）。 */
+const QUIZ_EXPIRY_SWEEP_MS = 15_000;
+/**
+ * 老師（master）主控權的租約長度。`SYNC_MASTER_TTL_MS` 只給測試用：e2e 要驗證「老師離開超過租約」
+ * 的情境，不必真的等 10 分鐘（e2e/specs/quiz-teacher-away.spec.ts）。
+ */
+const MASTER_TTL_MS = (() => {
+  const fromEnv = Number(process.env.SYNC_MASTER_TTL_MS);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 10 * 60 * 1000;
+})();
 const CLIENT_TTL_MS = 30_000;
 
 /** Call when a PDF is deleted so its in-memory sync session state doesn't leak forever. */
@@ -178,6 +237,7 @@ interface SyncSessionRow {
   active_quiz_id: number | null;
   quiz_show_answers: 0 | 1;
   quiz_session_id: string | null;
+  quiz_ends_at: string | null;
   updated_at: string;
 }
 
@@ -196,6 +256,11 @@ function rowToExpiresAt(row: SyncSessionRow): number {
 
 function clearPersistedMasterIfExpired(row: SyncSessionRow): SyncSessionRow {
   const expiresAt = rowToExpiresAt(row);
+  // 測驗進行中不清：後端重啟後第一次從 DB 還原場次時，老師的主控權租約若已過期（老師離開超過 10 分鐘），
+  // 原本會連 quiz_mode／active_quiz_id 一起清掉——測驗直接消失、學生 share-join 吃 409、草稿也沒有自動
+  // 提交（部署重啟時在 demo16 實際發生）。與 getSession() 一樣，測驗期間保留整個場次，只讓 master 維持
+  // 逾期，等老師下一次輪詢或推狀態再取回主控權。
+  if (row.quiz_mode && row.active_quiz_id !== null) return row;
   if (row.master_client_id && expiresAt <= nowMs()) {
     const updatedAt = nowIso();
     db.prepare(
@@ -247,6 +312,8 @@ function quizInProgress(session: SyncSessionState): boolean {
 }
 
 function resetSyncMode(session: SyncSessionState): void {
+  const endedQuizId = session.activeQuizId;
+  const endedSessionId = session.quizSessionId;
   session.masterClientId = null;
   session.masterExpiresAt = 0;
   session.lastUpdateSeq = 0;
@@ -265,8 +332,10 @@ function resetSyncMode(session: SyncSessionState): void {
   session.followerQuestions = [];
   session.quizProgress.clear();
   session.quizSessionId = null;
+  session.quizEndsAt = null;
   session.followerAccess.clear();
   session.updatedAt = nowIso();
+  emitQuizSessionEnded(session.pdfId, endedQuizId, endedSessionId);
 }
 
 function revokePdfShares(pdfId: string): void {
@@ -285,8 +354,8 @@ function upsertPersistedSession(session: SyncSessionState): void {
     `INSERT INTO pdf_sync_sessions (
        pdf_id, master_client_id, master_expires_at, page_number, is_playing, current_time,
        follower_audio_unlocked, realtime_poll_started, quiz_mode, active_quiz_id, quiz_show_answers,
-       quiz_session_id, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       quiz_session_id, quiz_ends_at, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(pdf_id) DO UPDATE SET
        master_client_id = excluded.master_client_id,
        master_expires_at = excluded.master_expires_at,
@@ -299,6 +368,7 @@ function upsertPersistedSession(session: SyncSessionState): void {
        active_quiz_id = excluded.active_quiz_id,
        quiz_show_answers = excluded.quiz_show_answers,
        quiz_session_id = excluded.quiz_session_id,
+       quiz_ends_at = excluded.quiz_ends_at,
        updated_at = excluded.updated_at`,
   ).run(
     session.pdfId,
@@ -313,6 +383,7 @@ function upsertPersistedSession(session: SyncSessionState): void {
     session.activeQuizId,
     session.quizShowAnswers ? 1 : 0,
     session.quizSessionId,
+    session.quizEndsAt === null ? null : new Date(session.quizEndsAt).toISOString(),
     now,
     session.updatedAt,
   );
@@ -347,6 +418,7 @@ function toQuizProgressResponse(progress: SyncQuizProgress, displayName?: string
   submitted: boolean;
   reentry_allowed: boolean;
   leaves: Array<{ left_at: string; away_ms: number | null }>;
+  camera_error: SyncCameraError | null;
   updated_at: string;
 } {
   return {
@@ -359,6 +431,7 @@ function toQuizProgressResponse(progress: SyncQuizProgress, displayName?: string
     submitted: progress.submitted,
     reentry_allowed: progress.reentryAllowed,
     leaves: progress.leaves.map((leave) => ({ left_at: leave.leftAt, away_ms: leave.awayMs })),
+    camera_error: progress.cameraError,
     updated_at: progress.updatedAt,
   };
 }
@@ -372,7 +445,21 @@ function toAiAnswerResponse(answer: SyncAiAnswer | null): (SyncAiAnswer & { ques
   };
 }
 
-function buildStateResponse(session: SyncSessionState, pdfId: string, role: SyncRole, clientId?: string) {
+/**
+ * 這個 follower 在進行中的場次是否已經交卷（伺服器上有未被重開的正式作答）。清掉 localStorage、
+ * 換瀏覽器或開第二個分頁的學生，本機沒有完成旗標，靠這個欄位顯示已交卷而不是再考一次。
+ */
+function attemptSubmittedFor(session: SyncSessionState, role: SyncRole, clientId: string | undefined, sub: string | null): boolean {
+  if (role !== 'follower' || !clientId || !session.quizMode || !session.quizSessionId) return false;
+  if (isReentryAllowedFor(session, clientId)) return false;
+  return hasSubmittedAttempt(session.quizSessionId, {
+    clientId,
+    sub,
+    code: session.userCodes.get(clientId) ?? null,
+  });
+}
+
+function buildStateResponse(session: SyncSessionState, pdfId: string, role: SyncRole, clientId?: string, sub: string | null = null) {
   // Resolve askers' Google `sub` to account display names in one batch (name → email fallback);
   // anonymous askers stay null and the client falls back to their manual code / 「匿名」.
   const questionNames = getAccountDisplayNames(session.followerQuestions.map((q) => q.sub));
@@ -392,14 +479,12 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
     quiz_mode: session.quizMode,
     active_quiz_id: session.activeQuizId,
     quiz_session_id: session.quizSessionId,
+    quiz_ends_at: session.quizEndsAt === null ? null : new Date(session.quizEndsAt).toISOString(),
     quiz_show_answers: session.quizShowAnswers,
-    quiz_allow_reentry: clientId
-      ? session.quizReentryAllowedClients.has(clientId)
-        || (() => {
-          const code = session.userCodes.get(clientId);
-          return code ? session.quizReentryAllowedCodes.has(code) : false;
-        })()
-      : false,
+    quiz_allow_reentry: clientId ? isReentryAllowedFor(session, clientId) : false,
+    quiz_attempt_submitted: attemptSubmittedFor(session, role, clientId, sub),
+    quiz_access_required: quizAccessRequired(session),
+    quiz_access_verified: clientId ? quizAccessVerified(session.quizSessionId, clientId, sub) : false,
     follower_questions: followerQuestions,
     questions: followerQuestions,
     displayed_question_id: session.displayedQuestionId,
@@ -419,10 +504,68 @@ function buildStateResponse(session: SyncSessionState, pdfId: string, role: Sync
   };
 }
 
+/**
+ * 目前「正在進行」的測驗 id（測驗模式中的 active_quiz_id；非測驗時則要 master 在線），給測驗清單判斷唯讀學生能否看到
+ * 不公開的測驗。必須看記憶體中的 session：master 靠輪詢 GET /sync/state 續租只更新記憶體，資料庫
+ * 的 master_expires_at 停在最後一次寫入（join／換頁）後 10 分鐘。老師開測驗後不換頁，十分鐘後
+ * 資料庫就顯示「已過期」，學生一重新抓清單，作答中的測驗就從清單消失、被踢出作答畫面
+ *（使用者回報，2026-10-21，`_X77oTTrEG` 測驗 33）。
+ */
+export function getLiveActiveQuizId(pdfId: string): number | null {
+  const session = getSession(pdfId);
+  // 測驗進行中不看主控權：老師關掉分頁、切去別份簡報或裝置休眠超過租約，測驗並沒有結束（getSession
+  // 也刻意保留場次）。原本這裡要求 master 未逾期，老師離開 10 分鐘後非公開的測驗就從學生清單消失，
+  // 學生切回分頁、重整、重開或晚到時題目全不見、也無法交卷（e2e/specs/quiz-teacher-away.spec.ts）。
+  if (quizInProgress(session)) return session.activeQuizId;
+  if (!session.masterClientId || session.masterExpiresAt <= nowMs()) return null;
+  return session.activeQuizId ?? null;
+}
+
+/** 目前進行中的測驗場次（測驗 id＋場次 id）；沒有就回 null。草稿 API 只接受進行中場次的草稿。 */
+export function getLiveQuizSession(pdfId: string): { quizId: number; sessionId: string } | null {
+  const session = getSession(pdfId);
+  if (!session.quizMode || session.activeQuizId === null || !session.quizSessionId) return null;
+  return { quizId: session.activeQuizId, sessionId: session.quizSessionId };
+}
+
+export interface QuizSessionEnded {
+  pdfId: string;
+  quizId: number;
+  sessionId: string;
+}
+
+type QuizSessionEndedListener = (ended: QuizSessionEnded) => void;
+const quizSessionEndedListeners: QuizSessionEndedListener[] = [];
+
+/**
+ * 測驗場次結束（老師結束測驗、換一份測驗、重新開始同一份、或整個同步被重設）時通知。測驗路由用它
+ * 把該場次沒有正式作答的草稿自動提交（docs/quiz-robustness-fixes.md #16）。以註冊的方式而不是直接
+ * import，是因為測驗路由本來就 import 這支檔案，反過來 import 會形成循環。
+ */
+export function onQuizSessionEnded(listener: QuizSessionEndedListener): () => void {
+  quizSessionEndedListeners.push(listener);
+  return () => {
+    const idx = quizSessionEndedListeners.indexOf(listener);
+    if (idx >= 0) quizSessionEndedListeners.splice(idx, 1);
+  };
+}
+
+function emitQuizSessionEnded(pdfId: string, quizId: number | null, sessionId: string | null): void {
+  if (quizId === null || !sessionId) return;
+  for (const listener of quizSessionEndedListeners) {
+    try {
+      listener({ pdfId, quizId, sessionId });
+    } catch {
+      // 自動提交失敗不能擋住老師結束測驗；學生端仍會在結束時自己送出作答。
+    }
+  }
+}
+
 function getSession(pdfId: string): SyncSessionState {
   const hit = sessions.get(pdfId);
   if (hit) {
     pruneExpiredClients(hit);
+    endQuizIfOverTime(hit);
     const now = nowMs();
     // master 逾期通常只代表老師那個分頁暫時沒在推狀態（被瀏覽器凍結、切到別份簡報、裝置休眠）。
     // 測驗進行中不能因此 resetSyncMode——那會把 quiz_mode/active_quiz_id/quiz_session_id 與
@@ -453,6 +596,7 @@ function getSession(pdfId: string): SyncSessionState {
     // 從 DB 還原場次 id：重啟後 quiz_mode／active_quiz_id 會還原，場次 id 若歸零，學生的
     // sessionKey 就從 `<quizId>:qs-…` 退化成 `<quizId>:`，與舊場次的 proctor 旗標撞鍵。
     quizSessionId: persisted?.quiz_session_id ?? null,
+    quizEndsAt: persisted?.quiz_ends_at ? Date.parse(persisted.quiz_ends_at) : null,
     quizShowAnswers: Boolean(persisted?.quiz_show_answers),
     quizAllowReentry: false,
     quizReentryAllowedClients: new Set<string>(),
@@ -469,7 +613,107 @@ function getSession(pdfId: string): SyncSessionState {
     lastUpdateSeq: 0,
   };
   sessions.set(pdfId, created);
+  // 伺服器重啟期間超過考試時間的測驗，第一次被讀到時就結束。
+  endQuizIfOverTime(created);
   return created;
+}
+
+/**
+ * 測驗超過考試時間就由伺服器結束，效果與老師按「結束」相同：清掉測驗欄位與進度、通知測驗路由把
+ * 沒交卷的草稿自動提交；學生端看到 active_quiz_id 變 null 會自己交卷並回到播放頁。老師不在（關掉
+ * 分頁、休眠）時測驗原本永遠不會結束，這是它的終點。
+ */
+function endQuizIfOverTime(session: SyncSessionState): boolean {
+  if (!quizInProgress(session) || session.quizEndsAt === null || session.quizEndsAt > nowMs()) return false;
+  const endedQuizId = session.activeQuizId;
+  const endedSessionId = session.quizSessionId;
+  session.quizMode = false;
+  session.activeQuizId = null;
+  session.quizShowAnswers = false;
+  session.quizAllowReentry = false;
+  session.quizReentryAllowedClients.clear();
+  session.quizReentryAllowedCodes.clear();
+  session.quizProgress.clear();
+  session.quizSessionId = null;
+  session.quizEndsAt = null;
+  session.updatedAt = nowIso();
+  upsertPersistedSession(session);
+  emitQuizSessionEnded(session.pdfId, endedQuizId, endedSessionId);
+  return true;
+}
+
+/** 結束所有已超過考試時間的測驗（含還沒載入記憶體的）；回傳結束的簡報 id。測試也直接呼叫。 */
+export function endOverTimeQuizzes(): string[] {
+  const rows = db
+    .prepare(`SELECT pdf_id FROM pdf_sync_sessions WHERE quiz_mode = 1 AND quiz_ends_at IS NOT NULL AND quiz_ends_at <= ?`)
+    .all(new Date(nowMs()).toISOString()) as Array<{ pdf_id: string }>;
+  const ended: string[] = [];
+  for (const { pdf_id: pdfId } of rows) {
+    // getSession 會先結束超時的測驗（不論是否已在記憶體中）。
+    if (!quizInProgress(getSession(pdfId))) ended.push(pdfId);
+  }
+  return ended;
+}
+
+// ─── 考場驗證碼 ──────────────────────────────────────────────────────────────
+// 開考後老師畫面顯示一組每 2 分鐘換一次的六位數，學生輸入正確才能開始作答，防止不在考場的人
+// 從遠端進來考試。碼由伺服器金鑰＋場次 id＋時段算出（HMAC），不用另外存、重啟後不變；
+// 驗證通過的學生記在 quiz_access_grants，草稿與交卷都要求已驗證（quizAccessDenied）。
+
+/** 某場次在第 `windowIndex` 個時段的驗證碼（六位數字字串）。 */
+export function quizAccessCodeFor(sessionId: string, windowIndex: number): string {
+  const digest = crypto.createHmac('sha256', config.authSessionSecret).update(`quiz-access:${sessionId}:${windowIndex}`).digest();
+  return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, '0');
+}
+
+export function quizAccessWindowIndex(at = nowMs()): number {
+  return Math.floor(at / QUIZ_ACCESS_CODE_WINDOW_MS);
+}
+
+function sessionRequiresAccessCode(sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  return Boolean(db.prepare(`SELECT 1 FROM quiz_access_sessions WHERE session_id = ?`).get(sessionId));
+}
+
+function quizAccessRequired(session: SyncSessionState): boolean {
+  return quizInProgress(session) && sessionRequiresAccessCode(session.quizSessionId);
+}
+
+function quizAccessVerified(sessionId: string | null, clientId: string, sub: string | null): boolean {
+  if (!sessionId) return false;
+  return Boolean(
+    db.prepare(`SELECT 1 FROM quiz_access_grants WHERE session_id = ? AND (client_id = ? OR (? IS NOT NULL AND sub = ?)) LIMIT 1`)
+      .get(sessionId, clientId, sub, sub),
+  );
+}
+
+/**
+ * 這個場次要求考場驗證碼、而這位學生（client 或登入帳號）還沒驗證過：草稿與交卷都要擋。
+ * 不要求驗證碼的場次（含沒有經過同步開考的舊資料）一律放行。
+ */
+export function quizAccessDenied(sessionId: string, clientId: string, sub: string | null): boolean {
+  return sessionRequiresAccessCode(sessionId) && !quizAccessVerified(sessionId, clientId, sub);
+}
+
+/** 錯誤次數：key → { window, count }，換時段自動歸零。 */
+const quizAccessFailures = new Map<string, { window: number; count: number }>();
+
+function failuresFor(key: string, window: number): number {
+  const hit = quizAccessFailures.get(key);
+  return hit && hit.window === window ? hit.count : 0;
+}
+
+function recordFailure(key: string, window: number): void {
+  quizAccessFailures.set(key, { window, count: failuresFor(key, window) + 1 });
+  if (quizAccessFailures.size > 10_000) {
+    for (const [k, v] of quizAccessFailures) if (v.window < window) quizAccessFailures.delete(k);
+  }
+}
+
+function examDurationMs(quizId: number): number {
+  const row = db.prepare(`SELECT exam_duration_minutes FROM quiz_sets WHERE id = ?`).get(quizId) as { exam_duration_minutes: number | null } | undefined;
+  const minutes = row?.exam_duration_minutes && row.exam_duration_minutes > 0 ? row.exam_duration_minutes : DEFAULT_EXAM_DURATION_MINUTES;
+  return Math.min(minutes, MAX_EXAM_DURATION_MINUTES) * 60_000;
 }
 
 function roleFor(session: SyncSessionState, clientId: string, isOwner = false): SyncRole {
@@ -509,6 +753,35 @@ function pruneExpiredClients(session: SyncSessionState): void {
   }
 }
 
+/** 這個 client 是否獲准重新進入：直接點名的 client_id，或它目前登記的代碼被點名。 */
+function isReentryAllowedFor(session: SyncSessionState, clientId: string): boolean {
+  if (session.quizReentryAllowedClients.has(clientId)) return true;
+  const code = session.userCodes.get(clientId);
+  return Boolean(code) && session.quizReentryAllowedCodes.has(code as string);
+}
+
+/**
+ * 同一代碼換了 client（關掉瀏覽器、從 LINE 重開連結、分頁被回收）時，把舊 client 的那一列併進新的：
+ * 離開紀錄合併、重進許可延續，老師名單上同一個學生只有一列，按「允許重新進入」也按得到現在這個 client。
+ */
+function adoptProgressFromSameCode(
+  session: SyncSessionState,
+  clientId: string,
+  code: string,
+  quizId: number,
+): { leaves: SyncQuizLeave[]; reentryAllowed: boolean } {
+  let leaves: SyncQuizLeave[] = [];
+  let reentryAllowed = false;
+  for (const [otherId, other] of session.quizProgress.entries()) {
+    if (otherId === clientId || other.quizId !== quizId || other.code !== code) continue;
+    leaves = mergeQuizLeaves(leaves, other.leaves);
+    reentryAllowed = reentryAllowed || other.reentryAllowed;
+    if (session.quizReentryAllowedClients.has(otherId)) session.quizReentryAllowedClients.add(clientId);
+    session.quizProgress.delete(otherId);
+  }
+  return { leaves, reentryAllowed };
+}
+
 function touchClient(session: SyncSessionState, clientId: string): void {
   pruneExpiredClients(session);
   session.clients.set(clientId, nowMs() + CLIENT_TTL_MS);
@@ -520,6 +793,15 @@ function onlineClientCount(session: SyncSessionState): number {
 }
 
 export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
+  const overTimeSweep = setInterval(() => {
+    try {
+      endOverTimeQuizzes();
+    } catch {
+      // 下一輪再試；學生或老師輪詢時 getSession 也會結束超時的測驗。
+    }
+  }, QUIZ_EXPIRY_SWEEP_MS);
+  overTimeSweep.unref();
+  app.addHook('onClose', async () => clearInterval(overTimeSweep));
   const ClientBodySchema = z.object({
     client_id: z.string().trim().min(1).max(128),
     user_code: z.string().trim().min(1).max(128).optional(),
@@ -551,6 +833,11 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       .array(z.object({ left_at: z.string().datetime(), away_ms: z.number().int().min(0).nullable() }))
       .max(MAX_QUIZ_LEAVES)
       .optional(),
+    // 問答題相機失敗時回報原因；之後照片上傳成功就回報 null 清掉。沒帶就維持原狀。
+    camera_error: z.enum(['unsupported', 'denied']).nullable().optional(),
+    // 回報這筆的作答頁是何時打開的。比它更早、仍「尚未返回」的離開是舊頁面（離開後重新載入／關掉重開）
+    // 留下的，舊頁面不會再補返回時間，伺服器以這個時刻當作回來（見 closeLeavesBeforePageLoad）。
+    page_loaded_at: z.string().datetime().optional(),
   });
   const AiAnswerSchema = z.object({ answer: z.string().min(1).max(2000) });
   const UpdateBodySchema = z.object({
@@ -574,7 +861,11 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     // Monotonically increasing per-client push counter; see SyncSessionState.lastUpdateSeq.
     seq: z.number().int().min(0).optional(),
   });
-  const StateQuerySchema = z.object({ client_id: z.string().trim().min(1).max(128).optional() });
+  const StateQuerySchema = z.object({
+    client_id: z.string().trim().min(1).max(128).optional(),
+    // 學生端輪詢時帶上代碼：已結束畫面的新 client 沒有其他機會登記代碼，而重進許可要靠代碼比對。
+    user_code: z.string().trim().max(128).optional(),
+  });
 
   app.post('/api/pdfs/:id/sync/join', async (request, reply) => {
     const parsedParams = IdParamSchema.safeParse(request.params);
@@ -640,7 +931,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(409).send(errorResponse('SYNC_NOT_ACTIVE', '原使用者尚未開啟定步模式'));
     }
     if (session.masterClientId === clientId) {
-      return reply.send(buildStateResponse(session, id, roleFor(session, clientId), clientId));
+      return reply.send(buildStateResponse(session, id, roleFor(session, clientId), clientId, sessionSub(request)));
     }
     session.followerAccess.set(clientId, 'share');
     session.updatedAt = nowIso();
@@ -648,7 +939,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       db.prepare(`INSERT INTO sync_attendees (pdf_id, client_id, user_code, joined_at) VALUES (?, ?, ?, ?)`)
         .run(id, clientId, null, nowIso());
     }
-    return reply.send(buildStateResponse(session, id, 'follower', clientId));
+    return reply.send(buildStateResponse(session, id, 'follower', clientId, sessionSub(request)));
   });
 
   app.post('/api/pdfs/:id/sync/state', async (request, reply) => {
@@ -711,6 +1002,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     if (typeof followerAudioUnlocked === 'boolean') session.followerAudioUnlocked = followerAudioUnlocked;
     if (typeof realtimePollStarted === 'boolean') session.realtimePollStarted = realtimePollStarted;
     const previousActiveQuizId = session.activeQuizId;
+    const previousQuizSessionId = session.quizSessionId;
     // 即時投票（PlayPage）借用同一組欄位：active_quiz_id 載「正在顯示的投票 id」、
     // quiz_show_answers 載「是否公布投票結果」，而它從不送 quiz_mode。老師同時開著投影頁與測驗頁
     // 時兩個分頁會互相搶 master（擁有者可直接 claimMaster），投影頁的心跳就把 active_quiz_id 推成
@@ -743,7 +1035,20 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       session.quizSessionId = session.activeQuizId
         ? `qs-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
         : null;
+      // 新的一場測驗從現在起算考試時間；即時投票（不帶 quiz_mode）不會自動結束。
+      session.quizEndsAt = quizInProgress(session) && session.activeQuizId !== null
+        ? nowMs() + examDurationMs(session.activeQuizId)
+        : null;
+      if (quizInProgress(session) && session.activeQuizId !== null && session.quizSessionId) {
+        const quizRow = db.prepare(`SELECT require_access_code FROM quiz_sets WHERE id = ?`).get(session.activeQuizId) as { require_access_code: number | null } | undefined;
+        if (quizRow && quizRow.require_access_code !== 0) {
+          db.prepare(`INSERT OR IGNORE INTO quiz_access_sessions (session_id, pdf_id, quiz_id, created_at) VALUES (?, ?, ?, ?)`)
+            .run(session.quizSessionId, id, session.activeQuizId, nowIso());
+        }
+      }
+      emitQuizSessionEnded(id, previousActiveQuizId, previousQuizSessionId);
     }
+    if (!quizInProgress(session)) session.quizEndsAt = null;
     if (typeof cursorX !== 'undefined') session.cursorX = cursorX;
     if (typeof cursorY !== 'undefined') session.cursorY = cursorY;
     if (typeof drawingPageNumber !== 'undefined') session.drawingPageNumber = drawingPageNumber;
@@ -769,6 +1074,7 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     const ownerAccess = hasOwnerAccess(request, id, pdfRow);
     if (clientId) {
       touchClient(session, clientId);
+      if (parsedQuery.data.user_code) session.userCodes.set(clientId, parsedQuery.data.user_code);
       // Keep-alive: renew master TTL while master is actively polling so the
       // role does not expire during an idle-but-watching session (no page changes).
       // 擁有者的輪詢連「已經逾期」的租約也能續回去：原本的 `> nowMs()` 讓逾期變成不可逆，老師
@@ -778,7 +1084,96 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     const role = clientId ? roleFor(session, clientId, ownerAccess) : 'follower';
-    return reply.send(buildStateResponse(session, id, role, clientId));
+    return reply.send(buildStateResponse(session, id, role, clientId, sessionSub(request)));
+  });
+
+  // 老師（擁有者）取得目前的考場驗證碼，投影在測驗頁右側。
+  app.get('/api/pdfs/:id/sync/quiz/access-code', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    if (!parsedParams.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid pdf id'));
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    if (!hasOwnerAccess(request, id, pdfRow)) return reply.code(403).send(errorResponse('FORBIDDEN', '只有簡報擁有者可以查看考場驗證碼'));
+    const session = getSession(id);
+    if (!quizInProgress(session) || !session.quizSessionId) {
+      return reply.code(409).send(errorResponse('QUIZ_NOT_ACTIVE', '目前沒有進行中的測驗'));
+    }
+    const now = nowMs();
+    const window = quizAccessWindowIndex(now);
+    return reply.send({
+      required: quizAccessRequired(session),
+      code: quizAccessCodeFor(session.quizSessionId, window),
+      expires_at: new Date((window + 1) * QUIZ_ACCESS_CODE_WINDOW_MS).toISOString(),
+      window_ms: QUIZ_ACCESS_CODE_WINDOW_MS,
+      server_time: new Date(now).toISOString(),
+    });
+  });
+
+  // 老師延長考試時間（預設 30 分鐘）：從目前的結束時刻往後延；已過時刻（伺服器還沒來得及結束）就從現在起算。
+  app.post('/api/pdfs/:id/sync/quiz/extend', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    const parsedBody = z.object({ minutes: z.number().int().min(1).max(MAX_EXAM_DURATION_MINUTES).default(30) }).safeParse(request.body ?? {});
+    if (!parsedParams.success || !parsedBody.success) {
+      return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid extend request'));
+    }
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    if (!hasOwnerAccess(request, id, pdfRow)) return reply.code(403).send(errorResponse('FORBIDDEN', '只有簡報擁有者可以延長考試時間'));
+    const session = getSession(id);
+    if (!quizInProgress(session)) return reply.code(409).send(errorResponse('QUIZ_NOT_ACTIVE', '目前沒有進行中的測驗'));
+    const now = nowMs();
+    // 上限：從現在起最多 MAX_EXAM_DURATION_MINUTES，避免連按把考試延到好幾天後。
+    const extended = Math.max(session.quizEndsAt ?? now, now) + parsedBody.data.minutes * 60_000;
+    session.quizEndsAt = Math.min(extended, now + MAX_EXAM_DURATION_MINUTES * 60_000);
+    session.updatedAt = nowIso();
+    upsertPersistedSession(session);
+    return reply.send({ quiz_ends_at: new Date(session.quizEndsAt).toISOString() });
+  });
+
+  // 學生輸入考場驗證碼。接受目前與上一個時段的碼（剛好在輸入時換碼也不會失敗）。
+  app.post('/api/pdfs/:id/sync/quiz/access-code/verify', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    const parsedBody = z.object({
+      client_id: z.string().trim().min(1).max(200),
+      code: z.string().trim().max(20),
+      user_code: z.string().trim().max(128).optional(),
+    }).safeParse(request.body);
+    if (!parsedParams.success || !parsedBody.success) {
+      return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid access code request'));
+    }
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    const sub = sessionSub(request);
+    if (!hasValidShareTokenForPdf(id, shareTokenFromRequest(request)) && !canReadPdf(sub, pdfRow, aclCtx(request, id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限參加此簡報的測驗'));
+    }
+    const session = getSession(id);
+    if (!quizInProgress(session) || !session.quizSessionId) {
+      return reply.code(409).send(errorResponse('QUIZ_NOT_ACTIVE', '目前沒有進行中的測驗'));
+    }
+    const sessionId = session.quizSessionId;
+    const { client_id: clientId, code, user_code: userCode } = parsedBody.data;
+    if (!quizAccessRequired(session) || quizAccessVerified(sessionId, clientId, sub)) return reply.send({ ok: true });
+    const window = quizAccessWindowIndex();
+    const who = `${sessionId}:${sub ?? `client:${clientId}`}`;
+    const ipKey = `${sessionId}:ip:${request.ip}`;
+    if (failuresFor(who, window) >= QUIZ_ACCESS_MAX_FAILURES || failuresFor(ipKey, window) >= QUIZ_ACCESS_MAX_FAILURES_PER_IP) {
+      return reply.code(429).send(errorResponse('QUIZ_ACCESS_CODE_RATE_LIMITED', '輸入錯誤太多次，請等驗證碼更換後再試'));
+    }
+    const digits = code.replace(/\s+/g, '');
+    const valid = /^\d{6}$/.test(digits)
+      && [window, window - 1].some((w) => crypto.timingSafeEqual(Buffer.from(quizAccessCodeFor(sessionId, w)), Buffer.from(digits)));
+    if (!valid) {
+      recordFailure(who, window);
+      recordFailure(ipKey, window);
+      return reply.code(403).send(errorResponse('QUIZ_ACCESS_CODE_INVALID', '驗證碼不正確'));
+    }
+    db.prepare(`INSERT OR REPLACE INTO quiz_access_grants (session_id, client_id, sub, user_code, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(sessionId, clientId, sub, userCode || session.userCodes.get(clientId) || null, nowIso());
+    return reply.send({ ok: true });
   });
 
   app.post('/api/pdfs/:id/sync/leave', async (request, reply) => {
@@ -809,16 +1204,50 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid sync quiz progress request'));
     }
     const { id } = parsedParams.data;
-    if (!ensurePdfExists(id)) {
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) {
       return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
     }
-    const { client_id: clientId, user_code: userCode, quiz_id: quizId, answered_count: answeredCount, total_questions: totalQuestions, submitted, reentry_allowed: reentryAllowed, leaves } = parsedBody.data;
+    const { client_id: clientId, user_code: userCode, quiz_id: quizId, answered_count: answeredCount, total_questions: totalQuestions, submitted, reentry_allowed: reentryAllowed, leaves, camera_error: cameraError, page_loaded_at: pageLoadedAt } = parsedBody.data;
     const session = getSession(id);
     if (roleFor(session, clientId) !== 'follower') {
       return reply.code(403).send(errorResponse('SYNC_NOT_FOLLOWER', 'Only followers can report quiz progress'));
     }
     if (!session.quizMode || session.activeQuizId !== quizId) {
       return reply.code(409).send(errorResponse('SYNC_QUIZ_NOT_ACTIVE', 'No matching active quiz to report progress for'));
+    }
+    // 「允許重新進入」只有老師（簡報擁有者）能給。原本只檢查 client_id 是 follower，學生用自己的登入
+    // 送 reentry_allowed:true 就能替自己解鎖（docs/quiz-robustness-fixes.md #1）。學生自己送 false
+    //（用掉許可）仍然允許。
+    const grantedByOwner = hasOwnerAccess(request, id, pdfRow);
+    if (reentryAllowed === true && !grantedByOwner) {
+      return reply.code(403).send(errorResponse('SYNC_REENTRY_OWNER_ONLY', 'Only the presentation owner can allow quiz re-entry'));
+    }
+    if (reentryAllowed === true) {
+      // 老師的瀏覽器代學生送的這一筆只動許可：不更新學生的線上狀態、不把老師的帳號與代碼寫進學生那一列。
+      const now = nowIso();
+      const existing = session.quizProgress.get(clientId);
+      const code = existing?.code ?? session.userCodes.get(clientId) ?? null;
+      session.quizReentryAllowedClients.add(clientId);
+      if (code) session.quizReentryAllowedCodes.add(code);
+      if (session.quizSessionId) {
+        reopenStudentAttempts(session.quizSessionId, { clientId, sub: existing?.sub ?? null, code }, now);
+      }
+      session.quizProgress.set(clientId, {
+        clientId,
+        code,
+        sub: existing?.sub ?? null,
+        quizId,
+        answeredCount: existing?.quizId === quizId ? existing.answeredCount : answeredCount,
+        totalQuestions: existing?.quizId === quizId ? existing.totalQuestions : totalQuestions,
+        submitted: false,
+        reentryAllowed: true,
+        leaves: existing?.quizId === quizId ? existing.leaves : [],
+        cameraError: existing?.quizId === quizId ? existing.cameraError : null,
+        updatedAt: now,
+      });
+      session.updatedAt = now;
+      return reply.send({ ok: true });
     }
     touchClient(session, clientId);
     if (userCode) {
@@ -829,30 +1258,36 @@ export async function registerSyncRoutes(app: FastifyInstance): Promise<void> {
     }
     const now = nowIso();
     const existing = session.quizProgress.get(clientId);
-    // 老師按的是列表上那一筆的 client_id。該學生若已經關掉分頁重開，client_id 已經換了一個，
-    // 所以連他的學員代碼一起記（代碼跨分頁不變），讓新分頁也收得到允許重進。
-    const reentryCode = session.quizProgress.get(clientId)?.code ?? session.userCodes.get(clientId) ?? null;
-    if (reentryAllowed === true) {
-      session.quizReentryAllowedClients.add(clientId);
-      if (reentryCode) session.quizReentryAllowedCodes.add(reentryCode);
-    }
+    // 老師按的是列表上那一筆的 client_id，學生若已離線，userCodes 早被清掉，代碼只剩進度列上有。
+    const code = session.userCodes.get(clientId) ?? existing?.code ?? null;
+    const adopted = code ? adoptProgressFromSameCode(session, clientId, code, quizId) : { leaves: [], reentryAllowed: false };
     if (reentryAllowed === false) {
       session.quizReentryAllowedClients.delete(clientId);
-      if (reentryCode) session.quizReentryAllowedCodes.delete(reentryCode);
+      if (code) session.quizReentryAllowedCodes.delete(code);
     }
+    // 伺服器上已有這位學生本場的正式作答（沒被老師重開）＝已交卷。學生端的進度回報可能亂序到達，
+    // 交卷前那一筆「答 3 題、未交卷」晚到時不能把老師名單翻回作答中（60 人同時作答模擬抓到）。
+    const sub = sessionSub(request);
+    const alreadySubmitted = Boolean(session.quizSessionId && hasSubmittedAttempt(session.quizSessionId, { clientId, sub, code }));
+    const keepCount = alreadySubmitted && existing?.quizId === quizId;
     session.quizProgress.set(clientId, {
       clientId,
-      code: session.userCodes.get(clientId) ?? null,
-      sub: sessionSub(request),
+      code,
+      sub,
       quizId,
-      answeredCount,
+      answeredCount: keepCount ? Math.max(answeredCount, existing.answeredCount) : answeredCount,
       totalQuestions,
-      submitted: submitted ?? false,
-      reentryAllowed: reentryAllowed ?? existing?.reentryAllowed ?? false,
-      leaves: mergeQuizLeaves(
-        existing?.quizId === quizId ? existing.leaves : [],
-        (leaves ?? []).map((leave) => ({ leftAt: leave.left_at, awayMs: leave.away_ms })),
+      submitted: (submitted ?? false) || alreadySubmitted,
+      reentryAllowed: reentryAllowed ?? existing?.reentryAllowed ?? adopted.reentryAllowed,
+      leaves: closeLeavesBeforePageLoad(
+        mergeQuizLeaves(
+          mergeQuizLeaves(existing?.quizId === quizId ? existing.leaves : [], adopted.leaves),
+          (leaves ?? []).map((leave) => ({ leftAt: leave.left_at, awayMs: leave.away_ms })),
+        ),
+        pageLoadedAt,
+        Date.now(),
       ),
+      cameraError: cameraError !== undefined ? cameraError : existing?.quizId === quizId ? existing.cameraError : null,
       updatedAt: now,
     });
     session.updatedAt = now;

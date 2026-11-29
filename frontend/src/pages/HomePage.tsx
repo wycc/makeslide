@@ -866,6 +866,7 @@ export default function HomePage() {
         tonePrompt?: string;
         hostMode: 'solo' | 'dual';
         contentLanguage: AppLanguage;
+        confirmPageCount?: boolean;
       },
     ) => {
       if (!promptTarget) return;

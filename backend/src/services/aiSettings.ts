@@ -38,7 +38,18 @@ export type TtsProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'audi
  * the LLM provider: 'gemini' (Nano Banana, generateContent) and 'qwen' (Qwen-Image on DashScope)
  * are reached through adapters that present the OpenAI Images API shape (services/imageAdapters.ts).
  */
-export type ImageProvider = 'openai' | 'gemini' | 'qwen';
+export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter';
+export const IMAGE_PROVIDERS: readonly ImageProvider[] = ['openai', 'gemini', 'qwen', 'openrouter'];
+/**
+ * Where images go when they would otherwise follow the LLM to CGU Air (no image provider pinned).
+ *
+ * CGU Air no longer serves gpt-image, so following the LLM there failed every slide image and only
+ * a configured secondary LLM provider rescued the run. '' = automatic: the first of OpenRouter
+ * (which serves openai/gpt-image-2), OpenAI, Gemini that has a key; CGU Air itself when none does.
+ * 'cgu-air' keeps sending images to CGU Air (for when it serves images again).
+ */
+export type CguAirImageFallback = '' | 'cgu-air' | ImageProvider;
+export const CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER: readonly ImageProvider[] = ['openrouter', 'openai', 'gemini'];
 /** Nano Banana 2. */
 export const GEMINI_DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-image';
 export const QWEN_DEFAULT_IMAGE_MODEL = 'qwen-image-2.1';
@@ -133,6 +144,8 @@ export interface PerAccountAiSettings {
   openrouterImageModel: string;
   /** '' = follow the LLM provider (see ImageProvider). */
   imageProvider: ImageProvider | '';
+  /** Image provider used instead of CGU Air when images would follow the LLM there (see CguAirImageFallback). */
+  cguAirImageFallback: CguAirImageFallback;
   /** Per-account OpenAI image model; '' = OPENAI_IMAGE_MODEL from the environment (gpt-image-2.5-flare). */
   openaiImageModel: string;
   /** '' = GEMINI_DEFAULT_IMAGE_MODEL. */
@@ -288,7 +301,14 @@ function asOptionalImageProvider(value: string | undefined): ImageProvider | '' 
   if (value === undefined) return undefined;
   const v = value.trim();
   if (v === '') return '';
-  return v === 'openai' || v === 'gemini' || v === 'qwen' ? v : undefined;
+  return (IMAGE_PROVIDERS as readonly string[]).includes(v) ? (v as ImageProvider) : undefined;
+}
+
+function asCguAirImageFallback(value: string | undefined): CguAirImageFallback | undefined {
+  if (value === undefined) return undefined;
+  const v = value.trim();
+  if (v === '' || v === 'cgu-air') return v;
+  return (IMAGE_PROVIDERS as readonly string[]).includes(v) ? (v as ImageProvider) : undefined;
 }
 
 function asOptionalLlmProvider(value: string | undefined): LlmProvider | '' | undefined {
@@ -358,6 +378,7 @@ function basePerAccountSettings(): PerAccountAiSettings {
     cguAirImageModel: process.env.CGU_AIR_IMAGE_MODEL?.trim() || '',
     openrouterImageModel: process.env.OPENROUTER_IMAGE_MODEL?.trim() || '',
     imageProvider: asOptionalImageProvider(process.env.IMAGE_PROVIDER) ?? '',
+    cguAirImageFallback: asCguAirImageFallback(process.env.CGU_AIR_IMAGE_FALLBACK) ?? '',
     openaiImageModel: '',
     geminiImageModel: process.env.GEMINI_IMAGE_MODEL?.trim() || '',
     qwenImageBackend: asQwenImageBackend(process.env.QWEN_IMAGE_BACKEND?.trim()) ?? 'local',
@@ -438,6 +459,7 @@ function loadPerAccountOverrides(accountId: string): Partial<PerAccountAiSetting
     cguAirImageModel: values.CGU_AIR_IMAGE_MODEL,
     openrouterImageModel: values.OPENROUTER_IMAGE_MODEL,
     imageProvider: asOptionalImageProvider(values.IMAGE_PROVIDER),
+    cguAirImageFallback: asCguAirImageFallback(values.CGU_AIR_IMAGE_FALLBACK),
     openaiImageModel: values.OPENAI_IMAGE_MODEL,
     geminiImageModel: values.GEMINI_IMAGE_MODEL,
     qwenImageBackend: asQwenImageBackend(values.QWEN_IMAGE_BACKEND),
@@ -536,6 +558,7 @@ const PER_ACCOUNT_ENV_PAIRS: Array<[string, keyof PerAccountAiSettings]> = [
   ['CGU_AIR_IMAGE_MODEL', 'cguAirImageModel'],
   ['OPENROUTER_IMAGE_MODEL', 'openrouterImageModel'],
   ['IMAGE_PROVIDER', 'imageProvider'],
+  ['CGU_AIR_IMAGE_FALLBACK', 'cguAirImageFallback'],
   ['OPENAI_IMAGE_MODEL', 'openaiImageModel'],
   ['GEMINI_IMAGE_MODEL', 'geminiImageModel'],
   ['QWEN_IMAGE_BACKEND', 'qwenImageBackend'],
@@ -677,6 +700,23 @@ export function speakerPersonasFor(
     };
   }
   return { speaker1Persona: settings.openaiTtsSpeaker1, speaker2Persona: settings.openaiTtsSpeaker2 };
+}
+
+/** The provider API-key fields of an account's settings. */
+const API_KEY_FIELDS = ['openaiApiKey', 'geminiApiKey', 'cguAirApiKey', 'openrouterApiKey', 'qwenApiKey'] as const;
+type ApiKeyField = (typeof API_KEY_FIELDS)[number];
+
+/**
+ * The API keys this account saved itself — never the server's defaults.
+ *
+ * The settings page shows and edits these. It used to get the merged runtime values instead, so an
+ * account without its own key was shown (and sent to its browser) the operator's system key — and
+ * since that looked like the account's own key, there was no way to tell "my key" from "the
+ * shared one", nor to drop one's own key and go back to the shared, quota-limited one.
+ */
+export function getAccountOwnApiKeys(accountId: string = currentAccountId()): Record<ApiKeyField, string> {
+  const overrides = loadPerAccountOverrides(sanitizeAccountId(accountId));
+  return Object.fromEntries(API_KEY_FIELDS.map((field) => [field, (overrides[field] ?? '').trim()])) as Record<ApiKeyField, string>;
 }
 
 export function accountHasOwnProviderKey(accountId: string, provider: LlmProvider | TtsProvider | ImageProvider): boolean {
@@ -867,6 +907,14 @@ export function setRuntimeAiSettings(
     setSystemAuthSettings(systemPart);
   }
   if (Object.keys(accountPart).length > 0) {
+    // A blank API key means "no key of my own": fall back to the server default, exactly as a
+    // reload from disk would (loadPerAccountOverrides drops blank values). Caching the blank
+    // instead hid the system key from this account until the next restart.
+    const base = basePerAccountSettings();
+    for (const field of API_KEY_FIELDS) {
+      const value = accountPart[field];
+      if (typeof value === 'string' && !value.trim()) accountPart[field] = base[field];
+    }
     const current = loadPerAccountSettings(safeAccountId);
     perAccountCache.set(safeAccountId, { ...current, ...accountPart });
   }

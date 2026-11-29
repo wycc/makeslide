@@ -636,9 +636,13 @@ export interface QuizSet {
   prompt: string;
   questions: QuizQuestion[];
   time_limit_seconds: number;
+  /** 考試時間（分鐘，預設 120）：老師按「開始測驗」起算，時間到伺服器自動結束測驗（老師不在也會結束）。 */
+  exam_duration_minutes?: number;
   shuffle_questions?: boolean;
   /** 是否公開：唯讀學生只看得到 public 的（或正在進行的）測驗。預設 false，老師可預先備題。 */
   is_public?: boolean;
+  /** 考場驗證碼（預設 true）：開考後學生要輸入老師畫面上每 2 分鐘更換的六位數才能開始作答。 */
+  require_access_code?: boolean;
   /** 作答時是否開相機錄影監考。預設 true；關閉則不請求相機、不錄影、不顯示錄影指示。 */
   record_camera?: boolean;
   /** 防弊鎖卷。預設 true；關閉時學生離開作答只警告、不自動交卷，老師端列出離開次數與時間。 */
@@ -802,8 +806,12 @@ export interface SyncQuizProgress {
   reentry_allowed?: boolean;
   /** 作答中離開測驗畫面的紀錄；away_ms 為 null 表示尚未返回。舊後端不帶此欄。 */
   leaves?: SyncQuizLeave[];
+  /** 問答題的 App 內相機打不開（瀏覽器不支援／被拒）；null 或未帶為正常。 */
+  camera_error?: SyncCameraError | null;
   updated_at: string;
 }
+
+export type SyncCameraError = 'unsupported' | 'denied';
 
 export interface SyncQuizLeave {
   left_at: string;
@@ -823,6 +831,8 @@ export interface QuizAttempt {
   submitted_at: string;
   created_at: string;
   updated_at: string;
+  /** 測驗結束時由伺服器把作答草稿自動提交（學生沒有自己交卷）。 */
+  auto_submitted?: boolean;
   /**
    * 「合併課後輔導」當下的快照。三者皆 null＝沒合併過（或未登入、無從比對）；
    * `tutor_answered` 為 0＝合併時查過但沒做過課後輔導。
@@ -864,8 +874,15 @@ export interface SyncJoinResponse {
   quiz_mode: boolean;
   active_quiz_id: number | null;
   quiz_session_id?: string | null;
+  /** 進行中測驗的自動結束時間（ISO，依考試時間）；null 表示沒有進行中的測驗。 */
+  quiz_ends_at?: string | null;
+  /** 這場測驗要求考場驗證碼；quiz_access_verified 表示這位學生（client 或帳號）已驗證過。 */
+  quiz_access_required?: boolean;
+  quiz_access_verified?: boolean;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
+  /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */
+  quiz_attempt_submitted?: boolean;
   follower_questions: SyncFollowerQuestion[];
   questions: SyncFollowerQuestion[];
   displayed_question_id: string | null;
@@ -893,8 +910,15 @@ export interface SyncStateResponse {
   quiz_mode: boolean;
   active_quiz_id: number | null;
   quiz_session_id?: string | null;
+  /** 進行中測驗的自動結束時間（ISO，依考試時間）；null 表示沒有進行中的測驗。 */
+  quiz_ends_at?: string | null;
+  /** 這場測驗要求考場驗證碼；quiz_access_verified 表示這位學生（client 或帳號）已驗證過。 */
+  quiz_access_required?: boolean;
+  quiz_access_verified?: boolean;
   quiz_show_answers: boolean;
   quiz_allow_reentry?: boolean;
+  /** 伺服器上這位學生在進行中的場次已有有效的正式作答（換分頁、換瀏覽器也認得）。 */
+  quiz_attempt_submitted?: boolean;
   follower_questions: SyncFollowerQuestion[];
   displayed_question_id: string | null;
   quiz_progress?: SyncQuizProgress[];

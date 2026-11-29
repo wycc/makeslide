@@ -4,6 +4,7 @@ import { GroupsManager } from '../components/GroupsManager';
 import { AudioCppVoiceField } from './settings/AudioCppVoiceField';
 import { AudioCppModelField } from './settings/AudioCppModelField';
 import { ChatGptLoginField } from './settings/ChatGptLoginField';
+import { CguAirModelField } from './settings/CguAirModelField';
 import { providerFieldVisibility } from './settings/providerFieldVisibility';
 import {
   ApiError,
@@ -28,6 +29,8 @@ import {
   type AudioCppMode,
   type AudioCppBackendSetting,
   type LlmProvider,
+  type ImageProvider,
+  type CguAirImageFallback,
   type SubtitleSyncMode,
   type SystemAiSettings,
   type TtsProvider,
@@ -83,6 +86,14 @@ type SettingsCategory = 'account' | 'ai' | 'sync' | 'skills' | 'groups' | 'admin
 const MCP_SERVER_SOURCE_URL = 'https://raw.githubusercontent.com/wycc/makeslide/master/backend/src/mcp-server.ts';
 const MCP_SERVER_LOCAL_PATH = '/tmp/makeslide-mcp-server.ts';
 
+/** Display names for the image providers in the「CGU Air 圖片替代」automatic option. */
+const IMAGE_PROVIDER_NAMES: Record<ImageProvider, string> = {
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+  qwen: 'Qwen-Image',
+  openrouter: 'OpenRouter',
+};
+
 export default function SettingsPage() {
   const navigate = useNavigate();
   const { t } = useI18n();
@@ -123,9 +134,19 @@ export default function SettingsPage() {
   const [openaiLlmModel, setOpenaiLlmModel] = useState('gpt-5.6-luna');
   const [geminiLlmModel, setGeminiLlmModel] = useState('gemini-2.0-flash');
   const [cguAirLlmModel, setCguAirLlmModel] = useState('gpt-5.6-luna');
+  // 存檔後（可能剛換了 CGU Air 金鑰）重新讀一次 CGU Air 的模型清單。
+  const [cguAirModelsReload, setCguAirModelsReload] = useState(0);
   const [cguAirImageModel, setCguAirImageModel] = useState('');
   // 圖片供應商：'' = 跟著 LLM 供應商走（原本的行為）；否則固定用該服務產圖。
-  const [imageProvider, setImageProvider] = useState<'' | 'openai' | 'gemini' | 'qwen'>('');
+  const [imageProvider, setImageProvider] = useState<'' | ImageProvider>('');
+  // 選 CGU Air 當 LLM 時圖片改走哪裡（CGU Air 已沒有 gpt-image）；'' = 自動，'cgu-air' = 仍用 CGU Air。
+  const [cguAirImageFallback, setCguAirImageFallback] = useState<CguAirImageFallback>('');
+  // 自動模式目前實際選到的供應商（後端依已儲存的金鑰算出）；null＝仍走 CGU Air。
+  const [cguAirImageFallbackEffective, setCguAirImageFallbackEffective] = useState<ImageProvider | null>(null);
+  // 存下來的 TTS 供應商與它沒有金鑰時自動改用的那一家（只在選單仍是存下來的值時顯示）。
+  const [ttsFallback, setTtsFallback] = useState<{ selected: TtsProvider; fallback: TtsProvider } | null>(null);
+  const [openrouterImageModel, setOpenrouterImageModel] = useState('');
+  const [openrouterImageModelDefault, setOpenrouterImageModelDefault] = useState('openai/gpt-image-2');
   const [openaiImageModel, setOpenaiImageModel] = useState('');
   const [geminiImageModel, setGeminiImageModel] = useState('');
   const [qwenImageBackend, setQwenImageBackend] = useState<'local' | 'dashscope'>('local');
@@ -247,6 +268,11 @@ export default function SettingsPage() {
       setCguAirLlmModel(s.cgu_air_llm_model ?? 'gpt-5.6-luna');
       setCguAirImageModel(s.cgu_air_image_model ?? '');
       setImageProvider(s.image_provider ?? '');
+      setCguAirImageFallback(s.cgu_air_image_fallback ?? '');
+      setCguAirImageFallbackEffective(s.cgu_air_image_fallback_effective ?? null);
+      setTtsFallback(s.tts_provider_fallback ? { selected: s.tts_provider, fallback: s.tts_provider_fallback } : null);
+      setOpenrouterImageModel(s.openrouter_image_model ?? '');
+      if (s.openrouter_image_model_default) setOpenrouterImageModelDefault(s.openrouter_image_model_default);
       setOpenaiImageModel(s.openai_image_model ?? '');
       setGeminiImageModel(s.gemini_image_model ?? '');
       setQwenImageBackend(s.qwen_image_backend ?? 'local');
@@ -359,17 +385,19 @@ export default function SettingsPage() {
     setErr(null);
     setMsg(null);
     // 不再因「選定的 provider 對應 API key 未填」而擋下儲存：尚未設定任何金鑰的帳號
-    // 也應該能存 user_code／語言等其他欄位，而且金鑰輸入框在每次儲存後會被清空，重存
-    // 時這種檢查會誤判成缺金鑰。缺金鑰留待實際呼叫 AI 時再回報即可。
+    // 也應該能存 user_code／語言等其他欄位，也可能正在用系統預設金鑰。缺金鑰留待實際
+    // 呼叫 AI 時再回報即可。
     setSaving(true);
     try {
       const updated = await updateSystemAiSettings({
-        openai_api_key: openaiApiKey.trim() || undefined,
+        // 金鑰欄位顯示的就是帳號自己存的金鑰（不含系統預設），所以照實送出：
+        // 清空＝移除自己的金鑰、改回系統預設。以前空白會變成 undefined（不更動），清不掉。
+        openai_api_key: openaiApiKey.trim(),
         openai_base_url: '',
-        gemini_api_key: geminiApiKey.trim() || undefined,
-        cgu_air_api_key: cguAirApiKey.trim() || undefined,
+        gemini_api_key: geminiApiKey.trim(),
+        cgu_air_api_key: cguAirApiKey.trim(),
         cgu_air_base_url: cguAirBaseUrl.trim() || DEFAULT_CGU_AIR_BASE_URL,
-        openrouter_api_key: openrouterApiKey.trim() || undefined,
+        openrouter_api_key: openrouterApiKey.trim(),
         openrouter_base_url: openrouterBaseUrl.trim() || DEFAULT_OPENROUTER_BASE_URL,
         llm_provider: llmProvider,
         tts_provider: ttsProvider,
@@ -380,6 +408,8 @@ export default function SettingsPage() {
         cgu_air_llm_model: cguAirLlmModel.trim(),
         cgu_air_image_model: cguAirImageModel.trim(),
         image_provider: imageProvider,
+        cgu_air_image_fallback: cguAirImageFallback,
+        openrouter_image_model: openrouterImageModel.trim(),
         openai_image_model: openaiImageModel.trim(),
         gemini_image_model: geminiImageModel.trim(),
         qwen_image_backend: qwenImageBackend,
@@ -458,10 +488,14 @@ export default function SettingsPage() {
       // 剛補上（或清掉）key，其他畫面上被停用的 AI 按鈕要立刻跟著解鎖／鎖上。
       void refreshProviderStatus();
       setMsg(t('settings.saved'));
-      setOpenaiApiKey('');
-      setGeminiApiKey('');
-      setCguAirApiKey('');
-      setOpenrouterApiKey('');
+      // 欄位要反映存下來的狀態；以前存完一律清空，畫面上看不出金鑰到底還在不在。
+      setOpenaiApiKey(updated.openai_api_key ?? '');
+      setGeminiApiKey(updated.gemini_api_key ?? '');
+      setCguAirApiKey(updated.cgu_air_api_key ?? '');
+      setOpenrouterApiKey(updated.openrouter_api_key ?? '');
+      setQwenApiKey(updated.qwen_api_key ?? '');
+      setCguAirModelsReload((n) => n + 1);
+      setTtsFallback(updated.tts_provider_fallback ? { selected: updated.tts_provider, fallback: updated.tts_provider_fallback } : null);
       window.setTimeout(() => navigate('/'), 300);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t('settings.saveError'));
@@ -628,6 +662,9 @@ export default function SettingsPage() {
     openrouter: openrouterApiKey,
     qwen: qwenApiKey,
   };
+  // 欄位空白但這家仍可用＝目前走系統預設金鑰；講清楚，免得使用者以為沒有金鑰。
+  const apiKeyPlaceholder = (provider: string, example: string) =>
+    !(providerKeyByName[provider] ?? '').trim() && savedProviderKeys[provider] ? t('settings.apiKeyUsingSystemDefault') : example;
   // Labels for the audio.cpp voice picker; the notes are the model's own language/dialect tags.
   const audiocppVoiceLabels = {
     inherit: t('settings.audiocppSpeakerVoiceInherit'),
@@ -686,6 +723,7 @@ export default function SettingsPage() {
     secondaryLlmProvider,
     secondaryTtsProvider,
     imageProvider,
+    cguAirImageSubstitute: cguAirImageFallback === 'cgu-air' ? '' : cguAirImageFallback || cguAirImageFallbackEffective || '',
     showAll: showAllProviderFields,
   });
 
@@ -1076,6 +1114,13 @@ export default function SettingsPage() {
                       <option value="openrouter">{providerOptionLabel('openrouter', 'OpenRouter（Gemini TTS）')}</option>
                       <option value="audiocpp">{providerOptionLabel('audiocpp', t('settings.audiocppProviderLabel'))}</option>
                     </select>
+                    {ttsFallback && ttsFallback.selected === ttsProvider ? (
+                      <span className="mt-1 block text-xs text-amber-600 dark:text-amber-300">
+                        {t('settings.ttsProviderAutoFallback')
+                          .replace('{selected}', ttsFallback.selected)
+                          .replace('{fallback}', ttsFallback.fallback)}
+                      </span>
+                    ) : null}
                   </label>
                   <label className="block text-sm text-text">
                     {t('settings.secondaryLlmProvider')}
@@ -1103,14 +1148,34 @@ export default function SettingsPage() {
                   </label>
                   <label className="block text-sm text-text">
                     {t('settings.imageProvider')}
-                    <select value={imageProvider} onChange={(e) => setImageProvider(e.target.value as '' | 'openai' | 'gemini' | 'qwen')} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted">
+                    <select value={imageProvider} onChange={(e) => setImageProvider(e.target.value as '' | ImageProvider)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted">
                       <option value="">{t('settings.imageProviderAuto')}</option>
                       <option value="openai">{providerOptionLabel('openai', 'OpenAI（gpt-image-2.5）')}</option>
                       <option value="gemini">{providerOptionLabel('gemini', 'Gemini（Nano Banana 2）')}</option>
                       <option value="qwen">{providerOptionLabel('qwen', 'Qwen-Image 2.1')}</option>
+                      <option value="openrouter">{providerOptionLabel('openrouter', `OpenRouter（${openrouterImageModel.trim() || openrouterImageModelDefault}）`)}</option>
                     </select>
                     <span className="mt-1 block text-xs text-muted">{t('settings.imageProviderHint')}</span>
                   </label>
+                  {imageProvider === '' && (llmProvider === 'cgu-air' || secondaryLlmProvider === 'cgu-air') ? (
+                    <label className="block text-sm text-text">
+                      {t('settings.cguAirImageFallback')}
+                      <select value={cguAirImageFallback} onChange={(e) => setCguAirImageFallback(e.target.value as CguAirImageFallback)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted">
+                        <option value="">
+                          {t('settings.cguAirImageFallbackAuto').replace(
+                            '{current}',
+                            cguAirImageFallbackEffective ? IMAGE_PROVIDER_NAMES[cguAirImageFallbackEffective] : 'CGU Air',
+                          )}
+                        </option>
+                        <option value="openrouter">{providerOptionLabel('openrouter', `OpenRouter（${openrouterImageModel.trim() || openrouterImageModelDefault}）`)}</option>
+                        <option value="openai">{providerOptionLabel('openai', 'OpenAI')}</option>
+                        <option value="gemini">{providerOptionLabel('gemini', 'Gemini（Nano Banana 2）')}</option>
+                        <option value="qwen">{providerOptionLabel('qwen', 'Qwen-Image 2.1')}</option>
+                        <option value="cgu-air">{t('settings.cguAirImageFallbackKeep')}</option>
+                      </select>
+                      <span className="mt-1 block text-xs text-muted">{t('settings.cguAirImageFallbackHint')}</span>
+                    </label>
+                  ) : null}
                   <label className="block text-sm text-text sm:col-span-2">
                     <span className="inline-flex items-center gap-2">
                       <input type="checkbox" checked={showAllProviderFields} onChange={(e) => setShowAllProviderFields(e.target.checked)} />
@@ -1123,8 +1188,15 @@ export default function SettingsPage() {
                       <div className="font-medium">{t('settings.defaultSourceQuotaTitle')}</div>
                       <div className="mt-1 text-xs text-muted">
                         {t('settings.defaultSourceQuotaRemaining')
+                          .replace('{used}', defaultSourceUsage.costUsd.toFixed(2))
                           .replace('{remaining}', defaultSourceUsage.remainingUsd.toFixed(2))
                           .replace('{quota}', defaultSourceUsage.quotaUsd.toFixed(2))}
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-border">
+                        <div
+                          className={`h-full ${defaultSourceUsage.remainingUsd <= 0 ? 'bg-rose-500' : 'bg-primary'}`}
+                          style={{ width: `${defaultSourceUsage.quotaUsd > 0 ? Math.min(100, (defaultSourceUsage.costUsd / defaultSourceUsage.quotaUsd) * 100) : 100}%` }}
+                        />
                       </div>
                       <div className="mt-0.5 text-xs text-muted">
                         {t('settings.defaultSourceQuotaReset').replace('{date}', defaultSourceUsage.nextReset)}
@@ -1218,7 +1290,7 @@ export default function SettingsPage() {
                             <span className="text-xs text-amber-400" title={t('settings.apiKeyInvalid')}>?</span>
                           )}
                         </span>
-                        <input type="password" value={openaiApiKey} onChange={(e) => setOpenaiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="sk-..." />
+                        <input type="password" value={openaiApiKey} onChange={(e) => setOpenaiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('openai', "sk-...")} />
                       </label>
                     </>
                   ) : null}
@@ -1235,13 +1307,13 @@ export default function SettingsPage() {
                             <span className="text-xs text-amber-400" title={t('settings.apiKeyInvalid')}>?</span>
                           )}
                         </span>
-                        <input type="password" value={geminiApiKey} onChange={(e) => setGeminiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="AIza..." />
+                        <input type="password" value={geminiApiKey} onChange={(e) => setGeminiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('gemini', "AIza...")} />
                       </label>
                     </>
                   ) : null}
                   {visibleFields.credentials('cgu-air') ? (
                     <>
-                      <label className="block text-sm text-text sm:col-span-2">CGU_AIR_API_KEY<input type="password" value={cguAirApiKey} onChange={(e) => setCguAirApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="cgusk-..." /></label>
+                      <label className="block text-sm text-text sm:col-span-2">CGU_AIR_API_KEY<input type="password" value={cguAirApiKey} onChange={(e) => setCguAirApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('cgu-air', "cgusk-...")} /></label>
                       <label className="block text-sm text-text sm:col-span-2">CGU_AIR_BASE_URL<input value={cguAirBaseUrl} onChange={(e) => setCguAirBaseUrl(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" placeholder={DEFAULT_CGU_AIR_BASE_URL} /></label>
                     </>
                   ) : null}
@@ -1261,7 +1333,7 @@ export default function SettingsPage() {
                   ) : null}
                   {visibleFields.credentials('openrouter') ? (
                     <>
-                      <label className="block text-sm text-text sm:col-span-2">OPENROUTER_API_KEY<input type="password" value={openrouterApiKey} onChange={(e) => setOpenrouterApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder="sk-or-..." /></label>
+                      <label className="block text-sm text-text sm:col-span-2">OPENROUTER_API_KEY<input type="password" value={openrouterApiKey} onChange={(e) => setOpenrouterApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('openrouter', "sk-or-...")} /></label>
                       <label className="block text-sm text-text sm:col-span-2">OPENROUTER_BASE_URL<input value={openrouterBaseUrl} onChange={(e) => setOpenrouterBaseUrl(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" placeholder={DEFAULT_OPENROUTER_BASE_URL} /></label>
                     </>
                   ) : null}
@@ -1286,7 +1358,18 @@ export default function SettingsPage() {
                   ) : null}
                   {visibleFields.llm('cgu-air') ? (
                     <>
-                      <label className="block text-sm text-text">CGU Air LLM Model<input value={cguAirLlmModel} onChange={(e) => setCguAirLlmModel(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /></label>
+                      <CguAirModelField
+                        value={cguAirLlmModel}
+                        onChange={setCguAirLlmModel}
+                        reloadKey={cguAirModelsReload}
+                        labels={{
+                          groupOpenai: t('settings.cguAirModelGroupOpenai'),
+                          groupLocal: t('settings.cguAirModelGroupLocal'),
+                          missing: t('settings.cguAirModelMissing'),
+                          loading: t('settings.cguAirModelLoading'),
+                          fallback: t('settings.cguAirModelFallback'),
+                        }}
+                      />
                       <label className="block text-sm text-text">{t('settings.cguAirImageModelLabel')}<input value={cguAirImageModel} onChange={(e) => setCguAirImageModel(e.target.value)} placeholder={t('settings.cguAirImageModelPlaceholder')} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.cguAirImageModelHint')}</span></label>
                     </>
                   ) : null}
@@ -1300,6 +1383,9 @@ export default function SettingsPage() {
                     <>
                       <label className="block text-sm text-text">OpenRouter LLM Model<input value={openrouterLlmModel} onChange={(e) => setOpenrouterLlmModel(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /></label>
                     </>
+                  ) : null}
+                  {visibleFields.image('openrouter') && (imageProvider === 'openrouter' || (imageProvider === '' && (cguAirImageFallback === 'openrouter' || (cguAirImageFallback === '' && cguAirImageFallbackEffective === 'openrouter')))) ? (
+                    <label className="block text-sm text-text">{t('settings.openrouterImageModelLabel')}<input value={openrouterImageModel} onChange={(e) => setOpenrouterImageModel(e.target.value)} placeholder={openrouterImageModelDefault} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.openrouterImageModelHint')}</span></label>
                   ) : null}
                   {visibleFields.tts('gemini') ? (
                     <>

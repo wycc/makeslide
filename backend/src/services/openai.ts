@@ -1,10 +1,11 @@
-import OpenAI, { APIError } from 'openai';
+import OpenAI, { APIError, APIUserAbortError } from 'openai';
 import { toFile } from 'openai/uploads';
 import { brotliDecompress as brotliDecompressRaw } from 'node:zlib';
 import { promisify } from 'node:util';
 
 const brotliDecompressAsync = promisify(brotliDecompressRaw);
 import type { ChatCompletion, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type { ImagesResponse } from 'openai/resources/images';
 import {
   toOpenAiTools,
   executeAiTool,
@@ -16,13 +17,13 @@ import { z } from 'zod';
 import { config } from '../config';
 import { logger } from '../logger';
 import { callGeminiJson, callGeminiTextStream } from './gemini';
-import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
-import { geminiImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
+import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER, type ImageProvider, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
+import { geminiImageClient, openRouterImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
 export type { ImageApiClient, ImageRequestOptions } from './imageAdapters';
 import { currentAccountId, sanitizeAccountId } from './accountContext';
 import { createChatGptCodexFetch, CHATGPT_CODEX_BASE_URL } from './chatgptCodex';
 import { hasChatGptCredential, CHATGPT_PROVIDER_LABEL } from './chatgptOAuth';
-import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, estimateLlmCostUsd } from './llmUsage';
+import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, getStickyImageProvider, setStickyImageProvider, estimateImageCostForQuotaUsd, estimateLlmCostForQuotaUsd } from './llmUsage';
 import { redactLogObject, redactTextForLog } from './logSanitizer';
 import { ApiKeyMissingError, isApiKeyMissingError } from './apiKeyErrors';
 import {
@@ -249,7 +250,8 @@ export function getOpenAIClient(accountId: string = currentAccountId(), provider
 
 export function setOpenAIApiKeyRuntime(accountId: string, apiKey: string): void {
   const state = getAccountState(accountId, 'openai');
-  state.apiKeyOverride = apiKey.trim();
+  // Blank = the account dropped its own key: back to the configured (system) key, not "no key".
+  state.apiKeyOverride = apiKey.trim() || null;
   state.client = null;
 }
 
@@ -321,8 +323,18 @@ function providerImageModel(
   // known to serve; OpenRouter falls back to the OpenAI image model (lets it work out of the box
   // if the provider happens to accept it).
   if (provider === 'cgu-air') return settings.cguAirImageModel.trim() || CGU_AIR_DEFAULT_IMAGE_MODEL;
-  if (provider === 'openrouter') return settings.openrouterImageModel.trim() || config.openaiImageModel;
+  if (provider === 'openrouter') return settings.openrouterImageModel.trim() || openRouterDefaultImageModel();
   return settings.openaiImageModel.trim() || config.openaiImageModel;
+}
+
+/**
+ * OpenRouter's name for the OpenAI image model this app is configured with (`gpt-image-2` →
+ * `openai/gpt-image-2`): the same model the prompts were written for, served through OpenRouter's
+ * Images API. Already-qualified names are left alone.
+ */
+export function openRouterDefaultImageModel(openaiModel: string = config.openaiImageModel): string {
+  const m = openaiModel.trim() || 'gpt-image-2';
+  return m.includes('/') ? m : `openai/${m}`;
 }
 
 /** Every service getImageClient can hand back: the OpenAI-compatible ones plus the two adapters. */
@@ -377,10 +389,117 @@ function openAiImagesClient(client: OpenAI): ImageApiClient {
  */
 export function getImageClient(accountId: string = currentAccountId()): ImageGenerationTarget {
   const settings = getRuntimeAiSettings(accountId);
+  // A run whose images already failed over automatically (failOverImageTarget) stays there.
+  const sticky = getStickyImageProvider();
+  const target = sticky ? imageTargetFor(sticky, settings, accountId) : resolveImageTarget(settings, accountId);
+  return withImageQuota(target, accountId, settings);
+}
+
+function resolveImageTarget(
+  settings: RuntimeAiSettings,
+  accountId: string,
+  selected: LlmProvider = effectiveLlmProvider(settings),
+): ImageGenerationTarget {
   // An explicit image provider (settings page "圖片供應商") pins images to that service; it does
-  // not follow the LLM provider or its sticky failover (see resolveImageProviderFailover).
-  const pinned = settings.imageProvider;
-  if (pinned === 'gemini') {
+  // not follow the LLM provider or its sticky failover (see failOverImageTarget).
+  if (settings.imageProvider) return imageTargetFor(settings.imageProvider, settings, accountId);
+  // CGU Air no longer serves gpt-image: images that would follow the LLM there go to the
+  // configured (or first usable) substitute instead — see resolveCguAirImageFallback.
+  if (selected === 'cgu-air') {
+    const substitute = resolveCguAirImageFallback(settings, (p) => accountHasOwnProviderKey(accountId, p));
+    if (substitute) return imageTargetFor(substitute, settings, accountId);
+  }
+  const provider: OpenAiCompatibleProvider = selected === 'openai' || selected === 'cgu-air' ? selected : 'openai';
+  // Gemini / OpenRouter text has always drawn with OpenAI. With no OpenAI key anywhere that cannot
+  // work, so draw with OpenRouter (it serves the same openai/gpt-image-2) when it has a key.
+  // 2026-11-12: CGU Air was down, the run's LLM failed over to the system OpenRouter key, and the
+  // images that followed it were sent to OpenAI — ApiKeyMissingError, and the upload (qaRqxrGaaF)
+  // failed right after its outline had been written.
+  if (provider === 'openai' && selected !== 'openai' && !settings.openaiApiKey.trim() && settings.openrouterApiKey.trim()) {
+    return imageTargetFor('openrouter', settings, accountId);
+  }
+  return {
+    client: openAiImagesClient(getOpenAIClient(accountId, provider)),
+    model: providerImageModel(settings, provider),
+    provider,
+  };
+}
+
+/**
+ * The image provider to use instead of CGU Air, or null to keep CGU Air.
+ *
+ * An explicit CGU_AIR_IMAGE_FALLBACK wins (its missing key then surfaces as that provider's
+ * ApiKeyMissingError, which names what to fix). Automatic picks the first of
+ * CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER with a key — OpenRouter first because it serves the very model
+ * (openai/gpt-image-2) the prompts are tuned for — and keeps CGU Air when none has one, i.e. exactly
+ * the old behaviour for accounts that only ever configured CGU Air.
+ */
+export function resolveCguAirImageFallback(
+  settings: Pick<RuntimeAiSettings, 'cguAirImageFallback' | 'openrouterApiKey' | 'openaiApiKey' | 'geminiApiKey'>,
+  ownsKey: (provider: ImageProvider) => boolean = () => true,
+): ImageProvider | null {
+  const choice = settings.cguAirImageFallback;
+  if (choice === 'cgu-air') return null;
+  if (choice) return choice;
+  const hasKey: Record<string, string> = {
+    openrouter: settings.openrouterApiKey,
+    openai: settings.openaiApiKey,
+    gemini: settings.geminiApiKey,
+  };
+  const usable = CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER.filter((p) => (hasKey[p] ?? '').trim());
+  // The account's own keys first; only then a server default — in practice the system OpenRouter
+  // key, which counts against the account's shared weekly quota (see meteredDefaultSourceImages).
+  return usable.find((p) => ownsKey(p)) ?? usable[0] ?? null;
+}
+
+/**
+ * Wraps an image client that runs on a *system* key with the shared weekly quota — the same budget
+ * LLM and TTS use on system keys (defaultSourceQuota.ts): refuses up front once the week is spent,
+ * and charges each image afterwards. The charge is the cost the service reports when it reports one
+ * (OpenRouter's `usage.cost`), else estimateImageCostForQuotaUsd. Failed calls are not charged.
+ *
+ * Before this, images were the one kind of system-key use the quota never saw — and the costliest.
+ */
+export function meteredDefaultSourceImages(client: ImageApiClient, accountId: string): ImageApiClient {
+  const guard = () => {
+    const usage = getAccountWeeklyUsage(accountId);
+    if (usage.remainingUsd <= 0) throw new DefaultSourceQuotaExceededError(defaultSourceQuotaExceededMessage(usage));
+  };
+  const charge = (res: ImagesResponse, params: { quality?: string | null; size?: string | null; n?: number | null }) => {
+    const reported = Number((res.usage as { cost?: unknown } | undefined)?.cost);
+    const images = Math.max(1, res.data?.length ?? params.n ?? 1);
+    recordDefaultSourceCost(
+      accountId,
+      Number.isFinite(reported) && reported > 0 ? reported : images * estimateImageCostForQuotaUsd(params),
+    );
+    return res;
+  };
+  return {
+    images: {
+      generate: async (params, options) => { guard(); return charge(await client.images.generate(params, options), params); },
+      edit: async (params, options) => { guard(); return charge(await client.images.edit(params, options), params); },
+    },
+  };
+}
+
+/**
+ * Whether image calls to `provider` run on a system key for this account (and so count against the
+ * shared quota). A local Qwen-Image service has no key and costs nothing to the operator's budget.
+ */
+function imagesUseSystemKey(accountId: string, provider: ImageTargetProvider, settings: RuntimeAiSettings): boolean {
+  if (provider === 'qwen' && settings.qwenImageBackend !== 'dashscope') return false;
+  return !accountHasOwnProviderKey(accountId, provider);
+}
+
+/** `target` with its client metered when it runs on a system key. */
+function withImageQuota(target: ImageGenerationTarget, accountId: string, settings: RuntimeAiSettings): ImageGenerationTarget {
+  if (!imagesUseSystemKey(accountId, target.provider, settings)) return target;
+  return { ...target, client: meteredDefaultSourceImages(target.client, accountId) };
+}
+
+/** The client + model for one explicitly chosen image provider. */
+function imageTargetFor(provider: ImageProvider, settings: RuntimeAiSettings, accountId: string): ImageGenerationTarget {
+  if (provider === 'gemini') {
     const apiKey = settings.geminiApiKey.trim();
     if (!apiKey) throw new ApiKeyMissingError('Gemini', 'GEMINI_API_KEY is not set — cannot generate images with Gemini. Update settings and retry.');
     return {
@@ -389,7 +508,7 @@ export function getImageClient(accountId: string = currentAccountId()): ImageGen
       provider: 'gemini',
     };
   }
-  if (pinned === 'qwen') {
+  if (provider === 'qwen') {
     const apiKey = settings.qwenApiKey.trim();
     const model = settings.qwenImageModel.trim() || QWEN_DEFAULT_IMAGE_MODEL;
     if (settings.qwenImageBackend === 'dashscope') {
@@ -407,16 +526,17 @@ export function getImageClient(accountId: string = currentAccountId()): ImageGen
       provider: 'qwen',
     };
   }
-  if (pinned === 'openai') {
-    return { client: openAiImagesClient(getOpenAIClient(accountId, 'openai')), model: providerImageModel(settings, 'openai'), provider: 'openai' };
+  if (provider === 'openrouter') {
+    const apiKey = settings.openrouterApiKey.trim();
+    if (!apiKey) throw new ApiKeyMissingError('OpenRouter', 'OPENROUTER_API_KEY is not set — cannot generate images with OpenRouter. Update settings and retry.');
+    const client = openRouterImageClient({ apiKey, baseUrl: settings.openrouterBaseUrl, timeoutMs: config.openaiRequestTimeoutMs });
+    return {
+      client,
+      model: providerImageModel(settings, 'openrouter'),
+      provider: 'openrouter',
+    };
   }
-  const selected = effectiveLlmProvider(settings);
-  const provider: OpenAiCompatibleProvider = selected === 'openai' || selected === 'cgu-air' ? selected : 'openai';
-  return {
-    client: openAiImagesClient(getOpenAIClient(accountId, provider)),
-    model: providerImageModel(settings, provider),
-    provider,
-  };
+  return { client: openAiImagesClient(getOpenAIClient(accountId, 'openai')), model: providerImageModel(settings, 'openai'), provider: 'openai' };
 }
 
 export function providerLabel(provider: ImageTargetProvider): string {
@@ -509,6 +629,28 @@ export interface TokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** What the service itself says the call cost, in USD — OpenRouter reports it as `usage.cost`. */
+  cost_usd?: number;
+}
+
+/**
+ * The USD cost a response reports for itself (OpenRouter's `usage.cost`, in both plain and
+ * streamed responses), or undefined when there is none. Only a positive finite number counts.
+ */
+export function reportedUsageCostUsd(usage: unknown): number | undefined {
+  const cost = Number((usage as { cost?: unknown } | null | undefined)?.cost);
+  return Number.isFinite(cost) && cost > 0 ? cost : undefined;
+}
+
+/** TokenUsage from an OpenAI-compatible `usage` object, keeping a reported cost when present. */
+function tokenUsageOf(usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null | undefined): TokenUsage {
+  const cost = reportedUsageCostUsd(usage);
+  return {
+    prompt_tokens: usage?.prompt_tokens ?? 0,
+    completion_tokens: usage?.completion_tokens ?? 0,
+    total_tokens: usage?.total_tokens ?? 0,
+    ...(cost !== undefined ? { cost_usd: cost } : {}),
+  };
 }
 
 export interface ChatJSONResult<T> {
@@ -654,6 +796,162 @@ export function isPermanentProviderError(err: unknown): boolean {
 }
 
 /**
+ * Errors that mean "this provider is not answering right now" (as opposed to "this request is
+ * wrong"): 5xx and 429 left over after the SDK's own retries, connection failures and timeouts,
+ * and a model the provider no longer serves. 2026-11-12: CGU Air's gateway answered every model
+ * with `503 Service Unavailable` and the prompt outline chat just stopped, although the system
+ * OpenRouter key was there to take over. A cancelled request (the caller aborted) is not one.
+ *
+ * Exported for unit testing only.
+ */
+export function isProviderUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  if (err instanceof APIUserAbortError || name === 'AbortError') return false;
+  if (err instanceof APIError) {
+    const status = err.status;
+    if (status === undefined) return true; // APIConnectionError / APIConnectionTimeoutError
+    if (status === 429 || (status >= 500 && status < 600)) return true;
+    if (status === 404 && /model/i.test(err.message ?? '')) return true;
+    return false;
+  }
+  const message = err instanceof Error ? err.message : '';
+  return /HTTP\s*(?:429|5\d\d)\b|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|socket hang up|timed? ?out/i.test(message);
+}
+
+/**
+ * Whether a failed LLM call should be retried with the next provider in the failover chain: any
+ * error the provider itself returned (2026-11-13: fail over after every provider failure, not only
+ * bad keys and outages — a 400/404 from one gateway says nothing about the next), plus connection
+ * failures. Not a cancel, and not our own output validation (that is not the provider failing).
+ */
+export function shouldFailOverLlm(err: unknown): boolean {
+  if (err instanceof APIUserAbortError) return false;
+  if (err instanceof APIError) return true;
+  return isPermanentProviderError(err) || isProviderUnavailableError(err);
+}
+
+/**
+ * The last resort after the selected provider and the configured secondary: OpenRouter, which the
+ * system provides by default under the shared weekly quota (assertDefaultSourceQuotaAvailable
+ * meters it; when the quota is spent the call fails with DEFAULT_SOURCE_QUOTA_EXCEEDED). Other
+ * providers are never picked automatically — only the ones the account chose. This is what lets an
+ * account that never set a secondary provider keep working when its provider goes down.
+ */
+export const LLM_AUTO_FALLBACK_PROVIDER: LlmProvider = 'openrouter';
+
+/** How long a provider that just failed is tried last instead of first (per account). */
+const LLM_PROVIDER_COOLDOWN_MS = 2 * 60 * 1000;
+const llmProviderCooldown = new Map<string, number>();
+
+function markLlmProviderFailed(accountId: string, provider: LlmProvider): void {
+  llmProviderCooldown.set(`${accountId}:${provider}`, Date.now() + LLM_PROVIDER_COOLDOWN_MS);
+}
+
+function isLlmProviderCoolingDown(accountId: string, provider: LlmProvider): boolean {
+  const until = llmProviderCooldown.get(`${accountId}:${provider}`);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  llmProviderCooldown.delete(`${accountId}:${provider}`);
+  return false;
+}
+
+/** Test seam: forget which providers recently failed. */
+export function resetLlmProviderCooldownForTest(): void {
+  llmProviderCooldown.clear();
+}
+
+function llmProviderHasKey(settings: RuntimeAiSettings, provider: LlmProvider): boolean {
+  if (provider === 'gemini') return settings.geminiApiKey.trim().length > 0;
+  return providerApiKey(settings, provider).trim().length > 0;
+}
+
+/**
+ * The providers an LLM call tries, in order: `first` (the run's sticky choice or the selected
+ * provider), the configured secondary, then LLM_AUTO_FALLBACK_PROVIDER (OpenRouter) when it has a
+ * key. A provider that failed within the last two minutes moves to the back, so while CGU Air is
+ * down each request does not wait for it to fail again before reaching the one that works. With a
+ * test stub client injected only `first` and the secondary are tried — the stub stands for every
+ * provider, so an automatic chain would just call it again.
+ *
+ * Exported for unit testing only.
+ */
+export function llmFailoverChain(
+  settings: RuntimeAiSettings,
+  first: LlmProvider,
+  accountId: string = currentAccountId(),
+): LlmProvider[] {
+  const chain: LlmProvider[] = [first];
+  const add = (p: LlmProvider | '' | undefined) => {
+    if (p && !chain.includes(p)) chain.push(p);
+  };
+  add(settings.secondaryLlmProvider);
+  if (!hasTestOpenAIClient() && llmProviderHasKey(settings, LLM_AUTO_FALLBACK_PROVIDER)) {
+    add(LLM_AUTO_FALLBACK_PROVIDER);
+  }
+  const ready = chain.filter((p) => !isLlmProviderCoolingDown(accountId, p));
+  const cooling = chain.filter((p) => isLlmProviderCoolingDown(accountId, p));
+  return [...ready, ...cooling];
+}
+
+/**
+ * Runs `attempt` with each provider of llmFailoverChain until one succeeds. A provider is left
+ * for the next only on shouldFailOverLlm errors (and when `canFailOver` still allows it, e.g. a
+ * stream that has not emitted anything yet); the provider that works becomes the run's sticky
+ * choice. If every provider fails, the error lists each attempt so the user can see the fallback
+ * really happened.
+ */
+async function withLlmFailover<R>(
+  label: string | undefined,
+  attempt: (provider: LlmProvider, isFallback: boolean) => Promise<R>,
+  canFailOver: () => boolean = () => true,
+): Promise<R> {
+  const runtime = getRuntimeAiSettings();
+  const accountId = currentAccountId();
+  const first = effectiveLlmProvider(runtime);
+  const chain = llmFailoverChain(runtime, first, accountId);
+  const failures: Array<{ provider: LlmProvider; err: unknown }> = [];
+  for (let i = 0; i < chain.length; i += 1) {
+    const provider = chain[i]!;
+    try {
+      const result = await attempt(provider, i > 0);
+      // Also when the cooldown put another provider first: once it answered, later calls of this
+      // run (the next page's script) should not wait on the failing one again.
+      if (provider !== first) setStickyLlmProvider(provider);
+      return result;
+    } catch (err) {
+      const next = chain[i + 1];
+      if (!shouldFailOverLlm(err) || !canFailOver()) {
+        if (failures.length === 0) throw err;
+        failures.push({ provider, err });
+        throw describeFailoverChainExhausted(failures);
+      }
+      markLlmProviderFailed(accountId, provider);
+      failures.push({ provider, err });
+      if (!next) break;
+      logger.warn(
+        { label, from: provider, to: next, err: errorMessageOf(err) },
+        'LLM provider failed — failing over to the next provider for the rest of this run',
+      );
+    }
+  }
+  if (failures.length === 1) throw failures[0]!.err;
+  throw describeFailoverChainExhausted(failures);
+}
+
+export function describeFailoverChainExhausted(failures: ReadonlyArray<{ provider: string; err: unknown }>): Error {
+  if (failures.length === 2) {
+    return describeFailoverExhausted(failures[0]!.provider, failures[0]!.err, failures[1]!.provider, failures[1]!.err);
+  }
+  const [first, ...rest] = failures;
+  return new Error(
+    `主要供應商（${first!.provider}）失敗：${errorMessageOf(first!.err)}；已依序自動切換至 ${rest
+      .map((f) => `${f.provider}（${errorMessageOf(f.err)}）`)
+      .join('、')}，但都失敗了`,
+  );
+}
+
+/**
  * Which LLM provider a call should actually use: the run's sticky failover choice if this run
  * already failed over (see setStickyLlmProvider), otherwise the account's configured primary.
  */
@@ -662,24 +960,60 @@ function effectiveLlmProvider(runtime: RuntimeAiSettings): LlmProvider {
 }
 
 /**
- * Whether — and to what provider — image generation (renderTextPagesWithLlm.ts, page-operations.ts,
- * regenerate.ts) should fail over after `err`, using the same sticky mechanism/config as
- * callChatJSON/streamChatText (getImageClient is routed by the same llmProvider/secondaryLlmProvider
- * setting). Image generation has its own retry loop per call site for transient errors — callers
- * should only reach for this once that loop is about to give up. Returns null when there's nothing
- * to fail over to (no secondary configured, already on it, or `err` isn't a permanent provider
- * error), in which case the caller should just propagate the original error.
+ * Whether a failed image call should move to another provider: every failure except a cancel. A
+ * student who left the default OpenAI provider with a CGU Air key (or an MCP URL) in the OpenAI box
+ * got `401 Incorrect API key` and the whole deck failed (2026-11-13: M99utPJbLn, JKJlqSzKF5 and a
+ * dozen more), and an OpenAI account out of credits answers `429 You have no credits remaining`,
+ * which no amount of waiting fixes — while the system OpenRouter key was there all along.
  */
-export function resolveImageProviderFailover(accountId: string, err: unknown): LlmProvider | null {
-  if (!isPermanentProviderError(err)) return null;
-  const runtime = getRuntimeAiSettings(accountId);
-  // A pinned image provider is a deliberate choice of *where images come from*; the LLM's
-  // secondary provider says nothing about images, so there is nothing sensible to fail over to.
-  if (runtime.imageProvider) return null;
-  const secondary = runtime.secondaryLlmProvider;
-  const current = effectiveLlmProvider(runtime);
-  if (!secondary || secondary === current || getStickyLlmProvider() === secondary) return null;
-  return secondary;
+export function shouldFailOverImage(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown };
+  if (err instanceof APIUserAbortError || e.name === 'AbortError' || e.code === 'CANCELLED') return false;
+  return true;
+}
+
+/**
+ * The image target to retry with after `failed` (the providers already tried) and `err`, or null
+ * when there is nothing left — the caller then propagates the error. Image generation has its own
+ * retry loop per call site for transient errors; callers reach for this once that loop gives up.
+ *
+ * In order: the account's secondary LLM provider, as images follow it (not when an image provider
+ * is pinned; becomes the run's sticky LLM choice too, as before), then the first of
+ * CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER with a key that has not been tried — the account's own keys
+ * first, then a system key metered by the shared weekly quota. That one becomes the run's sticky
+ * image provider, so later pages do not wait on the failing one again.
+ */
+export function failOverImageTarget(
+  accountId: string,
+  err: unknown,
+  failed: readonly ImageTargetProvider[],
+): ImageGenerationTarget | null {
+  if (!shouldFailOverImage(err)) return null;
+  const settings = getRuntimeAiSettings(accountId);
+  const secondary = settings.secondaryLlmProvider;
+  if (!settings.imageProvider && secondary && secondary !== effectiveLlmProvider(settings) && getStickyLlmProvider() !== secondary) {
+    try {
+      const target = resolveImageTarget(settings, accountId, secondary);
+      if (!failed.includes(target.provider)) {
+        setStickyLlmProvider(secondary);
+        return withImageQuota(target, accountId, settings);
+      }
+    } catch {
+      // The secondary cannot draw (no key) — fall through to the automatic substitutes.
+    }
+  }
+  if (hasTestOpenAIClient()) return null;
+  const hasKey: Record<string, string> = {
+    openrouter: settings.openrouterApiKey,
+    openai: settings.openaiApiKey,
+    gemini: settings.geminiApiKey,
+  };
+  const usable = CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER.filter((p) => !failed.includes(p) && (hasKey[p] ?? '').trim());
+  const next = usable.find((p) => accountHasOwnProviderKey(accountId, p)) ?? usable[0];
+  if (!next) return null;
+  setStickyImageProvider(next);
+  return withImageQuota(imageTargetFor(next, settings, accountId), accountId, settings);
 }
 
 function errorMessageOf(err: unknown): string {
@@ -722,11 +1056,22 @@ function assertDefaultSourceQuotaAvailable(accountId: string, provider: LlmProvi
   }
 }
 
-/** Records this call's estimated cost against the account's weekly quota, only when it actually used the shared default key for `provider` (own-key usage is never metered). */
+/**
+ * Records this call's cost against the account's weekly quota, only when it actually used the
+ * shared default key for `provider` (own-key usage is never metered). The cost the service reported
+ * (OpenRouter's `usage.cost`) wins over the token estimate: models missing from the price table
+ * are estimated at a flagship-class fallback rate, which charged OpenRouter `openai/gpt-5.6-luna`
+ * ($0.20/$1.20 per 1M) about seven times what it cost (2026-11-12, deck BGwrwes5_N).
+ *
+ * Exported for unit testing only.
+ */
+export function defaultSourceLlmCostUsd(model: string, usage: TokenUsage): number {
+  return usage.cost_usd !== undefined && usage.cost_usd > 0 ? usage.cost_usd : estimateLlmCostForQuotaUsd(model, usage);
+}
+
 function recordDefaultSourceLlmUsage(accountId: string, provider: LlmProvider, model: string, usage: TokenUsage): void {
   if (accountHasOwnProviderKey(accountId, provider)) return;
-  const cost = estimateLlmCostUsd(model, usage);
-  if (cost !== undefined) recordDefaultSourceCost(accountId, cost);
+  recordDefaultSourceCost(accountId, defaultSourceLlmCostUsd(model, usage));
 }
 
 // ── AI tool-calling (function-calling) support ──────────────────────────────────
@@ -872,25 +1217,10 @@ export async function callChatJSON<T>(
   params: ChatJSONParams<T>,
 ): Promise<ChatJSONResult<T>> {
   const runtime = getRuntimeAiSettings();
-  const provider = effectiveLlmProvider(runtime);
-  try {
-    return await callChatJSONWithProvider(params, runtime, provider);
-  } catch (err) {
-    const secondary = runtime.secondaryLlmProvider;
-    if (secondary && secondary !== provider && getStickyLlmProvider() !== secondary && isPermanentProviderError(err)) {
-      logger.warn(
-        { label: params.label, from: provider, to: secondary, err: err instanceof Error ? err.message : String(err) },
-        'LLM primary provider failed permanently — failing over to secondary provider for the rest of this run',
-      );
-      setStickyLlmProvider(secondary);
-      try {
-        return await callChatJSONWithProvider(params, runtime, secondary);
-      } catch (secondaryErr) {
-        throw describeFailoverExhausted(provider, err, secondary, secondaryErr);
-      }
-    }
-    throw err;
-  }
+  // A model named by the caller belongs to the first provider; the others use their own.
+  return withLlmFailover(params.label, (provider, isFallback) =>
+    callChatJSONWithProvider(isFallback ? { ...params, model: undefined } : params, runtime, provider),
+  );
 }
 
 async function callChatJSONWithProvider<T>(
@@ -1060,11 +1390,7 @@ async function callChatJSONWithProvider<T>(
     const latencyMs = Date.now() - startedAt;
     const rawContent = completion.choices[0]?.message?.content ?? '';
     const finishReason = completion.choices[0]?.finish_reason ?? null;
-    const usage: TokenUsage = {
-      prompt_tokens: completion.usage?.prompt_tokens ?? 0,
-      completion_tokens: completion.usage?.completion_tokens ?? 0,
-      total_tokens: completion.usage?.total_tokens ?? 0,
-    };
+    const usage: TokenUsage = tokenUsageOf(completion.usage);
     logger.debug(
       {
         label: params.label,
@@ -1193,7 +1519,6 @@ export interface ChatTextStreamParams {
  */
 export async function streamChatText(params: ChatTextStreamParams): Promise<ChatTextStreamResult> {
   const runtime = getRuntimeAiSettings();
-  const provider = effectiveLlmProvider(runtime);
   let emittedAny = false;
   const trackedParams: ChatTextStreamParams = {
     ...params,
@@ -1202,29 +1527,13 @@ export async function streamChatText(params: ChatTextStreamParams): Promise<Chat
       params.onDelta(delta);
     },
   };
-  try {
-    return await streamChatTextWithProvider(trackedParams, runtime, provider);
-  } catch (err) {
-    const secondary = runtime.secondaryLlmProvider;
-    if (
-      !emittedAny
-      && secondary && secondary !== provider
-      && getStickyLlmProvider() !== secondary
-      && isPermanentProviderError(err)
-    ) {
-      logger.warn(
-        { label: params.label, from: provider, to: secondary, err: err instanceof Error ? err.message : String(err) },
-        'LLM primary provider failed permanently — failing over to secondary provider for the rest of this run',
-      );
-      setStickyLlmProvider(secondary);
-      try {
-        return await streamChatTextWithProvider(trackedParams, runtime, secondary);
-      } catch (secondaryErr) {
-        throw describeFailoverExhausted(provider, err, secondary, secondaryErr);
-      }
-    }
-    throw err;
-  }
+  return withLlmFailover(
+    params.label,
+    (provider, isFallback) =>
+      streamChatTextWithProvider(isFallback ? { ...trackedParams, model: undefined } : trackedParams, runtime, provider),
+    // Once text has reached the caller, a second provider would append a different answer to it.
+    () => !emittedAny && !params.signal?.aborted,
+  );
 }
 
 async function streamChatTextWithProvider(
@@ -1357,13 +1666,7 @@ async function streamChatTextWithProvider(
         }
       }
       if (choice?.finish_reason) finish = choice.finish_reason;
-      if (chunk.usage) {
-        usage = {
-          prompt_tokens: chunk.usage.prompt_tokens ?? 0,
-          completion_tokens: chunk.usage.completion_tokens ?? 0,
-          total_tokens: chunk.usage.total_tokens ?? 0,
-        };
-      }
+      if (chunk.usage) usage = tokenUsageOf(chunk.usage);
     }
     return { content, toolCalls: [...calls.values()], finishReason: finish };
   };

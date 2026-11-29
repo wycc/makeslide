@@ -330,6 +330,26 @@ function migrate(): void {
 
     CREATE INDEX IF NOT EXISTS idx_quiz_attempts_quiz_session ON quiz_attempts(quiz_id, session_id, submitted_at DESC);
 
+    -- 學生作答中的草稿（每改一次答案就存一份）：沒交卷就斷線、關分頁、被鎖卷時仍保有部份答案，
+    -- 測驗結束時由伺服器把「沒有正式作答」的草稿自動轉成正式作答（docs/quiz-robustness-fixes.md #16）。
+    CREATE TABLE IF NOT EXISTS quiz_attempt_drafts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      code TEXT,
+      sub TEXT,
+      answers_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (pdf_id) REFERENCES pdfs(id) ON DELETE CASCADE,
+      FOREIGN KEY (quiz_id) REFERENCES quiz_sets(id) ON DELETE CASCADE,
+      UNIQUE (session_id, client_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_quiz_attempt_drafts_session ON quiz_attempt_drafts(quiz_id, session_id, updated_at DESC);
+
     CREATE TABLE IF NOT EXISTS quiz_recordings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       pdf_id TEXT NOT NULL,
@@ -372,6 +392,26 @@ function migrate(): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_quiz_essay_answers_quiz ON quiz_essay_answers(quiz_id, updated_at DESC);
+
+    -- 拍照批改的紙本答卷（routes/pdfs/quiz-paper-sheets.ts）：AI 評完、老師還沒確認的先存在這裡，
+    -- 手機拍完後其他電腦也看得到、可以在電腦上訂正再存檔。status：pending→saved／discarded。
+    CREATE TABLE IF NOT EXISTS quiz_paper_sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      file_names TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      attempt_id INTEGER,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (pdf_id) REFERENCES pdfs(id) ON DELETE CASCADE,
+      FOREIGN KEY (quiz_id) REFERENCES quiz_sets(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_quiz_paper_sheets_quiz ON quiz_paper_sheets(quiz_id, status, created_at);
 
     CREATE TABLE IF NOT EXISTS pdf_sources (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -684,6 +724,34 @@ function migrate(): void {
     db.exec(`ALTER TABLE quiz_attempts ADD COLUMN tutor_merged_at TEXT`);
     logger.info('Added columns quiz_attempts.tutor_answered / tutor_level_estimate / tutor_merged_at');
   }
+  // 一位學生一場只算一份作答（docs/quiz-robustness-fixes.md #2、#3）：老師「允許重新進入」時把該學生
+  // 的既有作答標成可重交（reopened_at），重交時覆寫同一列；auto_submitted＝測驗結束時由草稿自動提交。
+  if (!columnExists('quiz_attempts', 'reopened_at')) {
+    db.exec(`ALTER TABLE quiz_attempts ADD COLUMN reopened_at TEXT`);
+    logger.info('Added column quiz_attempts.reopened_at');
+  }
+  // 拍照批改紙本答卷（2026-11-16）：答卷上手寫的姓名。學生沒有帳號（或還沒用帳號作答）時，
+  // 作答記錄與問答題列表用它顯示，有帳號名稱時仍以帳號名稱為準。
+  if (!columnExists('quiz_attempts', 'student_name')) {
+    db.exec(`ALTER TABLE quiz_attempts ADD COLUMN student_name TEXT`);
+    logger.info('Added column quiz_attempts.student_name');
+  }
+  if (!columnExists('quiz_essay_answers', 'student_name')) {
+    db.exec(`ALTER TABLE quiz_essay_answers ADD COLUMN student_name TEXT`);
+    logger.info('Added column quiz_essay_answers.student_name');
+  }
+  // 選擇題與問答題分開計分（2026-11-16）：答卷照片上沒有選擇題的紙本作答，選擇題算未作答（NULL），
+  // 不再留著空白多選題靠逐選項給分拿到的分數。只動紙本場次、而且一題選擇題都沒作答的列；可重複執行。
+  {
+    const fixed = db
+      .prepare(`UPDATE quiz_attempts SET score = NULL WHERE session_id LIKE 'paper-%' AND answers_json = '{}' AND score IS NOT NULL`)
+      .run();
+    if (fixed.changes > 0) logger.info({ rows: fixed.changes }, 'Cleared choice scores of paper attempts with no choice answers');
+  }
+  if (!columnExists('quiz_attempts', 'auto_submitted')) {
+    db.exec(`ALTER TABLE quiz_attempts ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0`);
+    logger.info('Added column quiz_attempts.auto_submitted');
+  }
   if (!columnExists('quiz_sets', 'is_public')) {
     // 測驗預設不公開：唯讀學生只看得到 public 或「正在進行」的測驗，讓老師能預先備題。
     db.exec(`ALTER TABLE quiz_sets ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0`);
@@ -715,6 +783,38 @@ function migrate(): void {
     // 防弊鎖卷預設開啟；關閉時學生離開作答只警告、不自動交卷，老師端列出離開次數與時間。
     db.exec(`ALTER TABLE quiz_sets ADD COLUMN strict_proctor INTEGER NOT NULL DEFAULT 1`);
     logger.info('Added column quiz_sets.strict_proctor');
+  }
+  if (!columnExists('quiz_sets', 'exam_duration_minutes')) {
+    // 考試時間：老師按「開始測驗」起算，到時伺服器自動結束測驗並提交草稿（老師離開也會結束）。
+    db.exec(`ALTER TABLE quiz_sets ADD COLUMN exam_duration_minutes INTEGER NOT NULL DEFAULT 120`);
+    logger.info('Added column quiz_sets.exam_duration_minutes');
+  }
+  if (!columnExists('quiz_sets', 'require_access_code')) {
+    // 考場驗證碼：開考後老師畫面顯示每 2 分鐘換一次的六位數，學生輸入後才能開始作答（防止遠端作答）。
+    db.exec(`ALTER TABLE quiz_sets ADD COLUMN require_access_code INTEGER NOT NULL DEFAULT 1`);
+    logger.info('Added column quiz_sets.require_access_code');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS quiz_access_sessions (
+      session_id TEXT PRIMARY KEY,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS quiz_access_grants (
+      session_id TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      sub TEXT,
+      user_code TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, client_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_quiz_access_grants_sub ON quiz_access_grants(session_id, sub);
+  `);
+  if (!columnExists('pdf_sync_sessions', 'quiz_ends_at')) {
+    // 進行中測驗的自動結束時間（ISO），伺服器重啟後仍會依時結束。
+    db.exec(`ALTER TABLE pdf_sync_sessions ADD COLUMN quiz_ends_at TEXT`);
+    logger.info('Added column pdf_sync_sessions.quiz_ends_at');
   }
   if (!columnExists('quiz_sets', 'grading_instruction')) {
     // 老師對問答題（essay）AI 閱卷的額外評分指示（收緊／放寬標準）；套用於重新閱卷與後續新上傳的作答。

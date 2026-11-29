@@ -36,11 +36,16 @@ describe('estimateGenerationCost', () => {
     assert.ok(Math.abs(result.ttsCostUsd - 0.0225) < 1e-8, `expected 0.0225, got ${result.ttsCostUsd}`);
   });
 
-  test('gemini TTS is cheaper than openai TTS', () => {
+  test('Gemini TTS (direct or via OpenRouter) costs more per character than OpenAI tts-1', () => {
+    // Gemini bills its audio output; measured on OpenRouter's bill (2026-11-12) at ~$0.08 per 1K
+    // characters, vs tts-1's $0.015. The table once said the opposite ($0.0004).
     const params = { pageCount: 10, charsPerPage: 150, llmModel: 'gpt-4o-mini' };
     const openai = estimateGenerationCost({ ...params, ttsProvider: 'openai' });
     const gemini = estimateGenerationCost({ ...params, ttsProvider: 'gemini' });
-    assert.ok(gemini.ttsCostUsd < openai.ttsCostUsd, 'gemini TTS should be cheaper than openai TTS');
+    const openrouter = estimateGenerationCost({ ...params, ttsProvider: 'openrouter' });
+    assert.ok(gemini.ttsCostUsd > openai.ttsCostUsd);
+    assert.equal(openrouter.ttsCostUsd, gemini.ttsCostUsd, 'OpenRouter is priced as its default Gemini TTS, not as OpenAI');
+    assert.equal(estimateGenerationCost({ ...params, ttsProvider: 'audiocpp' }).ttsCostUsd, 0);
   });
 
   test('higher charsPerPage yields higher cost', () => {

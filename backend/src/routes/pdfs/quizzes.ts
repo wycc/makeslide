@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { db } from '../../db';
 import { logger } from '../../logger';
 import { getAccountDisplayNames } from '../../services/accountProfiles';
-import { calcQuestionScore, normalizeQuestionScores } from '../../services/quizScoring';
+import { calcQuestionScore, normalizeQuestionScores, quizFullMark } from '../../services/quizScoring';
 import { shuffleChoices } from '../../services/quizShuffle';
 import { sessionSub } from '../auth';
 import { callChatJSON } from '../../services/openai';
@@ -18,6 +18,9 @@ import { quizRecordingFilename } from '../../services/quizRecording';
 import { essayPhotoFilename, clampEssayScore, gradeEssayAnswer, processEssayPhoto } from '../../services/quizEssayGrading';
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema } from './shared';
+import { QUIZ_MARKDOWN_PROMPT } from '../../services/quizPromptFormat';
+import { DEFAULT_EXAM_DURATION_MINUTES, MAX_EXAM_DURATION_MINUTES, getLiveActiveQuizId, getLiveQuizSession, markQuizProgressSubmitted, onQuizSessionEnded, quizAccessDenied } from './sync';
+import { listStudentAttempts } from '../../services/quizAttemptIdentity';
 
 // Stricter variant for this file's one destructive/irreversible route (deleting a quiz set
 // outright, which also cascades to its attempts). Reuses canEditPdf()'s owner/public_editable
@@ -56,7 +59,7 @@ const GeneratedQuizQuestionSchema = QuizQuestionSchema.extend({
 export const QUIZ_QUESTION_TEMPLATE =
   '{"type":"single 或 multiple","question":"題目本文","options":[{"text":"選項"},{"text":"選項"}],"answer_indices":[0],"explanation":"解析"}';
 export const QUIZ_EDIT_QUESTION_TEMPLATE =
-  '{"id":"既有題目的 id；新題請省略此欄位","type":"single、multiple 或 essay","question":"題目本文","options":[{"text":"選項"},{"text":"選項"}],"answer_indices":[0],"explanation":"解析"}';
+  '{"id":"既有題目的 id；新題請省略此欄位","type":"single、multiple 或 essay","question":"題目本文","options":[{"text":"選項"},{"text":"選項"}],"answer_indices":[0],"explanation":"解析","reference_answer":"問答題的參考答案／評分要點；選擇題省略"}';
 // Exported so the score-sheet CSV parses a quiz exactly the way computeAttemptScore() does.
 export const QuizQuestionsSchema = z.array(QuizQuestionSchema).min(1).max(50);
 const ExistingQuizQuestionsSchema = z.array(QuizQuestionSchema).max(50);
@@ -85,6 +88,10 @@ const QUIZ_SCORE_SUM_EPSILON = 1e-6;
 // Max photos a student may upload for one essay (written) answer in a single request. The global
 // multipart limit is 1; this route raises it so a paper answer spanning several shots can be sent.
 const MAX_ESSAY_PHOTOS = 10;
+/** Every question carries its own score, so the quiz's full mark is their sum rather than 100. */
+export function allQuestionsScored(questions: Array<{ score?: number | null }>): boolean {
+  return questions.length > 0 && questions.every((q) => typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0);
+}
 export function explicitScoreSum(questions: Array<{ score?: number | null }>): number {
   return questions.reduce((acc, q) => acc + (typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0 ? q.score : 0), 0);
 }
@@ -110,15 +117,21 @@ const SaveQuizBodySchema = z
     prompt: z.string().trim().max(4000).default(''),
     questions: z.preprocess(stripEssayOptionFields, QuizQuestionsSchema),
     time_limit_seconds: z.number().int().min(0).max(3600).default(0),
+    // 考試時間（分鐘）：老師按「開始測驗」起算，時間到伺服器自動結束測驗（老師不在也會結束）。
+    exam_duration_minutes: z.number().int().min(1).max(MAX_EXAM_DURATION_MINUTES).default(DEFAULT_EXAM_DURATION_MINUTES),
     shuffle_questions: z.boolean().default(false),
     is_public: z.boolean().default(false),
+    // 考場驗證碼（預設開）：開考後學生要輸入老師畫面上每 2 分鐘更換的六位數才能開始作答。
+    require_access_code: z.boolean().default(true),
     record_camera: z.boolean().default(true),
     // 防弊（離開作答超過寬限即計違規、超過上限自動交卷並鎖定）；關閉時只警告並記錄離開次數與時間。
     strict_proctor: z.boolean().default(true),
   })
   .superRefine((body, ctx) => {
     const sum = explicitScoreSum(body.questions);
-    if (sum > QUIZ_TOTAL_SCORE + QUIZ_SCORE_SUM_EPSILON) {
+    // 每題都有自訂分數時滿分就是加總（從試卷 PDF 依原配分匯入的 115 分試卷），只有部分題目
+    // 有分數時其餘題目平分剩下的 100 分，這時加總才不能超過 100。
+    if (!allQuestionsScored(body.questions) && sum > QUIZ_TOTAL_SCORE + QUIZ_SCORE_SUM_EPSILON) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['questions'],
@@ -171,7 +184,7 @@ const QuizQuestionEditResponseSchema = z.object({ question: EditedQuizQuestionSc
   }
 });
 
-const QuizParamSchema = z.object({
+export const QuizParamSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{6,}$/),
   quizId: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number),
 });
@@ -186,6 +199,18 @@ const SubmitQuizAttemptBodySchema = z.object({
   code: z.string().trim().max(80).nullish(),
   answers: QuizAttemptAnswersSchema,
   score: z.number().min(0).max(1000).optional(),
+});
+
+const SaveQuizDraftBodySchema = z.object({
+  client_id: z.string().trim().min(1).max(128),
+  session_id: z.string().trim().min(1).max(80),
+  code: z.string().trim().max(80).nullish(),
+  answers: QuizAttemptAnswersSchema,
+});
+
+const QuizDraftQuerySchema = z.object({
+  client_id: z.string().trim().min(1).max(128),
+  session_id: z.string().trim().min(1).max(80),
 });
 
 interface QuizAttemptRow {
@@ -205,6 +230,10 @@ interface QuizAttemptRow {
   tutor_answered?: number | null;
   tutor_level_estimate?: number | null;
   tutor_merged_at?: string | null;
+  /** 1＝測驗結束時由伺服器把作答草稿自動提交（學生沒有自己交卷）。 */
+  auto_submitted?: number | null;
+  /** 紙本答卷上手寫的姓名（拍照批改，quiz-paper-sheets.ts）；沒有帳號名稱時用它顯示。 */
+  student_name?: string | null;
 }
 
 function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
@@ -222,7 +251,7 @@ function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
     session_id: row.session_id,
     client_id: row.client_id,
     code: row.code,
-    display_name: displayName ?? null,
+    display_name: displayName ?? row.student_name ?? null,
     answers: parsed.success ? parsed.data : {},
     score: row.score,
     submitted_at: row.submitted_at,
@@ -231,6 +260,7 @@ function rowToQuizAttempt(row: QuizAttemptRow, displayName?: string | null) {
     tutor_answered: row.tutor_answered ?? null,
     tutor_level_estimate: row.tutor_level_estimate ?? null,
     tutor_merged_at: row.tutor_merged_at ?? null,
+    auto_submitted: Boolean(row.auto_submitted),
   };
 }
 
@@ -241,8 +271,10 @@ interface QuizSetRow {
   prompt: string;
   questions_json: string;
   time_limit_seconds: number;
+  exam_duration_minutes: number;
   shuffle_questions: number;
   is_public: number;
+  require_access_code: number;
   record_camera: number;
   strict_proctor: number;
   created_at: string;
@@ -276,8 +308,10 @@ function rowToQuiz(row: QuizSetRow) {
     prompt: row.prompt,
     questions: parsed.success ? parsed.data : [],
     time_limit_seconds: row.time_limit_seconds ?? 0,
+    exam_duration_minutes: row.exam_duration_minutes ?? DEFAULT_EXAM_DURATION_MINUTES,
     shuffle_questions: Boolean(row.shuffle_questions),
     is_public: Boolean(row.is_public),
+    require_access_code: row.require_access_code == null ? true : Boolean(row.require_access_code),
     record_camera: Boolean(row.record_camera),
     strict_proctor: row.strict_proctor == null ? true : Boolean(row.strict_proctor),
     created_at: row.created_at,
@@ -350,7 +384,7 @@ async function readQuizContext(
 type ScorableQuestion = z.infer<typeof QuizQuestionSchema>;
 
 /** Authoritative server-side scoring for a quiz attempt; never trust a client-submitted score. */
-function computeAttemptScore(questionsJson: string, answers: Record<string, number[]>): number {
+export function computeAttemptScore(questionsJson: string, answers: Record<string, number[]>): number {
   let parsedQuestions: unknown = [];
   try {
     parsedQuestions = JSON.parse(questionsJson);
@@ -364,9 +398,9 @@ function computeAttemptScore(questionsJson: string, answers: Record<string, numb
   // Defensive clamp: SaveQuizBodySchema now rejects explicit per-question scores summing above
   // QUIZ_TOTAL_SCORE at write time, but quiz_sets rows saved before that validation existed (or
   // edited directly) could still carry a stale questions_json whose scores add up to more than
-  // 100. Clamp here too so a fully-correct attempt can never be awarded more than the 100-point
-  // total the UI advertises ("X / 100"), regardless of how the underlying row was created.
-  return Math.min(QUIZ_TOTAL_SCORE, Math.round(total * 100) / 100);
+  // 100. Clamp here too so a fully-correct attempt can never be awarded more than the quiz's full
+  // mark (100, or the sum when every question is scored — quizFullMark), however the row was created.
+  return Math.min(quizFullMark(questions), Math.round(total * 100) / 100);
 }
 
 type GeneratedQuizQuestion = z.infer<typeof GeneratedQuizQuestionSchema>;
@@ -440,6 +474,23 @@ function nextFreeId(used: Set<string>): string {
  * add/change plus the ids to delete. We merge those into the existing list — untouched questions
  * (including essays the generate schema can't even express) are preserved verbatim and in place.
  */
+/**
+ * 模型改寫一題時只會輸出提示詞點名的欄位；沒點名（或模型漏掉）的欄位不能因此被清空。
+ * 2026-10-20 使用者回報：把題目改寫成 LaTeX 後，問答題的參考答案不見了——模型回傳的 essay 沒帶
+ * reference_answer，schema 補成空字串後整題覆蓋掉原題。自訂分數與對應頁碼同理。模型有給非空值才採用。
+ */
+function keepUntouchedFields<T extends { reference_answer?: string; score?: number | null; page_number?: number | null }>(
+  updated: T,
+  original: ExistingQuizQuestion,
+): T {
+  return {
+    ...updated,
+    reference_answer: updated.reference_answer?.trim() ? updated.reference_answer : original.reference_answer,
+    score: updated.score ?? original.score,
+    page_number: updated.page_number ?? original.page_number,
+  };
+}
+
 function mergeEditedQuestions(
   existing: ExistingQuizQuestion[],
   changed: EditedQuizQuestion[],
@@ -460,7 +511,7 @@ function mergeEditedQuestions(
     .filter((q) => !removed.has(q.id))
     .map((q) => {
       const upd = updatesById.get(q.id);
-      return upd ? normalizeGeneratedQuestion(upd, q.id) : q;
+      return upd ? keepUntouchedFields(normalizeGeneratedQuestion(upd, q.id), q) : q;
     });
   const used = new Set(merged.map((q) => q.id));
   for (const q of additions) {
@@ -550,12 +601,12 @@ function recordMissingEssayAnswersAsZero(input: {
 function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
   const rows = db
     .prepare(
-      `SELECT id, question_id, session_id, client_id, code, sub, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at
+      `SELECT id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at
        FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ? ORDER BY updated_at DESC`,
     )
     .all(quizId, pdfId) as Array<{
       id: number; question_id: string; session_id: string; client_id: string; code: string | null; sub: string | null;
-      file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; teacher_score: number | null;
+      student_name: string | null; file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; teacher_score: number | null;
       created_at: string; updated_at: string;
     }>;
   const names = getAccountDisplayNames(rows.map((r) => r.sub).filter((s): s is string => Boolean(s)));
@@ -565,8 +616,11 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
     return {
       id: r.id,
       question_id: r.question_id,
+      // 老師端依學生分組（student-results）時用這兩個把問答題對回同一份作答。
+      session_id: r.session_id,
+      client_id: r.client_id,
       code: r.code,
-      display_name: r.sub ? names.get(r.sub) ?? null : null,
+      display_name: (r.sub ? names.get(r.sub) : undefined) ?? r.student_name ?? null,
       photo_count: photoCount,
       max_score: r.max_score,
       ai_score: r.ai_score,
@@ -578,7 +632,90 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
   });
 }
 
+function isBlankAnswers(answers: Record<string, number[]>): boolean {
+  return Object.values(answers).every((selected) => !selected || selected.length === 0);
+}
+
+/**
+ * 測驗場次結束時，把「沒有有效正式作答」的學生的草稿自動提交為正式作答（docs/quiz-robustness-fixes.md #16）。
+ * - 同一位學生（帳號，其次代碼，都沒有就是 client）只取最新的一份草稿：換過分頁或瀏覽器會留下好幾份。
+ * - 已有有效作答的學生不動；被老師重開而沒有重交的，用重交期間的草稿覆寫那一列。
+ * - 空白草稿不提交：空白卷在多選題仍會拿到部份分數，會被誤認成一次真的低分作答。
+ * 學生端在結束時仍會自己送出（答案可能比最後一份草稿新），同一個 client 的那一筆會覆寫這裡寫入的。
+ */
+export function finalizeQuizDrafts(pdfId: string, quizId: number, sessionId: string): number {
+  const quiz = db.prepare(`SELECT questions_json FROM quiz_sets WHERE id = ? AND pdf_id = ?`).get(quizId, pdfId) as
+    | { questions_json: string }
+    | undefined;
+  if (!quiz) return 0;
+  const drafts = db
+    .prepare(
+      `SELECT client_id, code, sub, answers_json FROM quiz_attempt_drafts
+        WHERE quiz_id = ? AND session_id = ? ORDER BY updated_at DESC, rowid DESC`,
+    )
+    .all(quizId, sessionId) as Array<{ client_id: string; code: string | null; sub: string | null; answers_json: string }>;
+  const seen = new Set<string>();
+  let finalized = 0;
+  const now = nowIso();
+  db.transaction(() => {
+    for (const draft of drafts) {
+      const identityKey = draft.sub ? `sub:${draft.sub}` : draft.code ? `code:${draft.code}` : `client:${draft.client_id}`;
+      if (seen.has(identityKey)) continue;
+      seen.add(identityKey);
+      let raw: unknown = {};
+      try { raw = JSON.parse(draft.answers_json); } catch { raw = {}; }
+      const parsedAnswers = QuizAttemptAnswersSchema.safeParse(raw);
+      if (!parsedAnswers.success || isBlankAnswers(parsedAnswers.data)) continue;
+      const existing = listStudentAttempts(sessionId, { clientId: draft.client_id, sub: draft.sub, code: draft.code });
+      if (existing.some((row) => row.reopened_at === null)) continue;
+      const score = computeAttemptScore(quiz.questions_json, parsedAnswers.data);
+      const answersJson = JSON.stringify(parsedAnswers.data);
+      const reopened = existing[0];
+      if (reopened) {
+        db.prepare(
+          `UPDATE quiz_attempts SET client_id = ?, code = ?, sub = ?, answers_json = ?, score = ?, submitted_at = ?, updated_at = ?,
+                  reopened_at = NULL, auto_submitted = 1
+            WHERE id = ?`,
+        ).run(draft.client_id, draft.code, draft.sub, answersJson, score, now, now, reopened.id);
+      } else {
+        db.prepare(
+          `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at, auto_submitted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+           ON CONFLICT (session_id, client_id) DO NOTHING`,
+        ).run(pdfId, quizId, sessionId, draft.client_id, draft.code, draft.sub, answersJson, score, now, now, now);
+      }
+      recordMissingEssayAnswersAsZero({
+        pdfId,
+        quizId,
+        questionsJson: quiz.questions_json,
+        sessionId,
+        clientId: draft.client_id,
+        code: draft.code,
+        sub: draft.sub,
+        now,
+      });
+      finalized += 1;
+    }
+    db.prepare(`DELETE FROM quiz_attempt_drafts WHERE quiz_id = ? AND session_id = ?`).run(quizId, sessionId);
+  })();
+  if (finalized > 0) logger.info({ pdfId, quizId, sessionId, finalized }, 'Auto-submitted quiz drafts at session end');
+  return finalized;
+}
+
+// buildApp() 在測試裡會被呼叫很多次；只註冊一次，避免同一場次被重複處理。
+let quizDraftFinalizerRegistered = false;
+
 export async function registerQuizRoutes(app: FastifyInstance): Promise<void> {
+  if (!quizDraftFinalizerRegistered) {
+    quizDraftFinalizerRegistered = true;
+    onQuizSessionEnded(({ pdfId, quizId, sessionId }) => {
+      try {
+        finalizeQuizDrafts(pdfId, quizId, sessionId);
+      } catch (err) {
+        logger.error({ err, pdfId, quizId, sessionId }, 'Failed to auto-submit quiz drafts');
+      }
+    });
+  }
   app.get('/api/pdfs/:id/quizzes', async (request, reply) => {
     const parsed = IdParamSchema.safeParse(request.params);
     if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid pdf id'));
@@ -588,20 +725,15 @@ export async function registerQuizRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視此簡報的測驗'));
     }
     const rows = db
-      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE pdf_id = ? ORDER BY updated_at DESC`)
+      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, require_access_code, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE pdf_id = ? ORDER BY updated_at DESC`)
       .all(parsed.data.id) as QuizSetRow[];
     // 有編輯權限（老師/協作者）看得到全部測驗；唯讀學生只看得到 public 的，加上「正在進行」
-    // 的那一份（master 在線且設了 active_quiz_id）——讓老師能預先備題、開始後學生才看得到。
+    // 的那一份（測驗模式中的 active_quiz_id，老師離開也算）——讓老師能預先備題、開始後學生才看得到。
     const canEdit = canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id));
     let visible = rows;
     if (!canEdit) {
-      let activeQuizId: number | null = null;
-      const sess = db
-        .prepare(`SELECT active_quiz_id, master_expires_at FROM pdf_sync_sessions WHERE pdf_id = ?`)
-        .get(parsed.data.id) as { active_quiz_id: number | null; master_expires_at: string | null } | undefined;
-      if (sess?.master_expires_at && new Date(sess.master_expires_at).getTime() > Date.now()) {
-        activeQuizId = sess.active_quiz_id ?? null;
-      }
+      // 看記憶體中的同步 session，不讀資料庫的 master_expires_at（輪詢續租不寫回資料庫，見 getLiveActiveQuizId）。
+      const activeQuizId = getLiveActiveQuizId(parsed.data.id);
       visible = rows.filter((r) => r.is_public === 1 || r.id === activeQuizId);
     }
     return reply.send({ quizzes: visible.map(rowToQuiz) });
@@ -639,11 +771,14 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
                 '請只輸出 JSON，格式為 {"title":"...","changed_questions":[...],"removed_question_ids":[...]}。' +
                 'changed_questions 的每一題都必須是完整物件，欄位名稱固定為：' +
                 `${QUIZ_EDIT_QUESTION_TEMPLATE}。` +
-                '即使只改其中一個欄位，也要把該題的 type、question、options、answer_indices、explanation 全部輸出。' +
+                '即使只改其中一個欄位，也要把該題的 type、question、options、answer_indices、explanation 全部輸出；' +
+                '問答題（essay）還要連 reference_answer 一起輸出——改寫題目時參考答案也要跟著改，沒改就原樣照抄，不要留空。' +
+                '每題的 score 與 page_number 不用輸出，系統會保留原值。' +
                 'changed_questions 內：要修改某既有題目時，該題的 id 必須沿用原題目的 id；要新增題目時，請「省略」id 這個欄位（不要填空字串）。' +
                 '選擇題 type 為 single 或 multiple，options 是 {"text":"..."} 陣列（至少 2 個），answer_indices 是 0-based 正確選項索引；' +
                 '問答題 type 為 essay（學生於紙上作答後拍照上傳），options 與 answer_indices 為空陣列。' +
-                'removed_question_ids 放要刪除的既有題目 id。若不需刪除任何題目，就回傳空陣列。',
+                'removed_question_ids 放要刪除的既有題目 id。若不需刪除任何題目，就回傳空陣列。' +
+                `\n${QUIZ_MARKDOWN_PROMPT}`,
             },
             {
               role: 'user',
@@ -674,6 +809,7 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
               `questions 的每一題都必須是完整物件，欄位名稱固定為：${QUIZ_QUESTION_TEMPLATE}。` +
               '五個欄位全部必填：type 為 single 或 multiple；question 是題目本文（一定要有，不可省略）；' +
               'options 是 {"text":"..."} 陣列（2 到 8 個）；answer_indices 是 0-based 正確選項索引；explanation 是解析。' +
+              `\n${QUIZ_MARKDOWN_PROMPT}` +
               `\n${quizLanguage.closing}`,
           },
           { role: 'user', content: [`簡報標題：${pdf.title ?? '未命名簡報'}`, `老師提示詞：${body.data.prompt}`, `簡報內容：\n${context}`].join('\n\n') },
@@ -763,8 +899,8 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限為此簡報新增測驗'));
     }
     const now = nowIso();
-    const result = db.prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(parsed.data.id, body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, now);
-    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(result.lastInsertRowid) as QuizSetRow;
+    const result = db.prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, require_access_code, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(parsed.data.id, body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.exam_duration_minutes, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.require_access_code ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, now);
+    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, require_access_code, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(result.lastInsertRowid) as QuizSetRow;
     return reply.code(201).send(rowToQuiz(row));
   });
 
@@ -779,9 +915,9 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限編輯此簡報的測驗'));
     }
     const now = nowIso();
-    const result = db.prepare(`UPDATE quiz_sets SET title = ?, prompt = ?, questions_json = ?, time_limit_seconds = ?, shuffle_questions = ?, is_public = ?, record_camera = ?, strict_proctor = ?, updated_at = ? WHERE id = ? AND pdf_id = ?`).run(body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, parsed.data.quizId, parsed.data.id);
+    const result = db.prepare(`UPDATE quiz_sets SET title = ?, prompt = ?, questions_json = ?, time_limit_seconds = ?, exam_duration_minutes = ?, shuffle_questions = ?, is_public = ?, require_access_code = ?, record_camera = ?, strict_proctor = ?, updated_at = ? WHERE id = ? AND pdf_id = ?`).run(body.data.title, body.data.prompt, JSON.stringify(normalizeSavedQuestions(body.data.questions)), body.data.time_limit_seconds, body.data.exam_duration_minutes, body.data.shuffle_questions ? 1 : 0, body.data.is_public ? 1 : 0, body.data.require_access_code ? 1 : 0, body.data.record_camera ? 1 : 0, body.data.strict_proctor ? 1 : 0, now, parsed.data.quizId, parsed.data.id);
     if (result.changes === 0) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
-    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(parsed.data.quizId) as QuizSetRow;
+    const row = db.prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, require_access_code, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`).get(parsed.data.quizId) as QuizSetRow;
     return reply.send(rowToQuiz(row));
   });
 
@@ -815,20 +951,46 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     const now = nowIso();
     const code = body.data.code?.trim() || null;
     const sub = sessionSub(request);
+    if (quizAccessDenied(body.data.session_id, body.data.client_id, sub)) {
+      return reply.code(403).send(errorResponse('QUIZ_ACCESS_CODE_REQUIRED', '請先輸入考場驗證碼'));
+    }
+    // 一位學生一場只算一份（docs/quiz-robustness-fixes.md #2）：同一場次已有同一位學生（帳號，其次代碼）
+    // 由「別的 client」交的有效作答，就拒絕——第二個分頁、清掉資料後重開都是新的 client_id。同一個
+    // client 重送（重試、老師結束時補送）照舊覆寫；老師允許重新進入時舊作答被標成 reopened，重交覆寫它。
+    const others = listStudentAttempts(body.data.session_id, { clientId: body.data.client_id, sub, code })
+      .filter((row) => row.client_id !== body.data.client_id);
+    if (others.some((row) => row.reopened_at === null)) {
+      return reply.code(409).send(errorResponse('QUIZ_ALREADY_SUBMITTED', '本場測驗你已經交過卷'));
+    }
     // Score is always recomputed server-side from the quiz's answer key; a client-submitted score is never trusted.
     const score = computeAttemptScore(quiz.questions_json, body.data.answers);
     const answersJson = JSON.stringify(body.data.answers);
-    db.prepare(
-      `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (session_id, client_id) DO UPDATE SET
-         code = excluded.code,
-         sub = excluded.sub,
-         answers_json = excluded.answers_json,
-         score = excluded.score,
-         submitted_at = excluded.submitted_at,
-         updated_at = excluded.updated_at`,
-    ).run(parsed.data.id, parsed.data.quizId, body.data.session_id, body.data.client_id, code, sub, answersJson, score, now, now, now);
+    db.transaction(() => {
+      const ownRow = db
+        .prepare(`SELECT id FROM quiz_attempts WHERE session_id = ? AND client_id = ?`)
+        .get(body.data.session_id, body.data.client_id) as { id: number } | undefined;
+      const reopened = others.filter((row) => row.reopened_at !== null);
+      if (reopened.length > 0) {
+        // 重交：沿用被重開的那一列（成績單上同一位學生只有一列），多出來的舊列刪掉。
+        const [keep, ...rest] = ownRow ? [null, ...reopened] : reopened;
+        if (keep) db.prepare(`UPDATE quiz_attempts SET client_id = ? WHERE id = ?`).run(body.data.client_id, keep.id);
+        for (const row of rest) if (row) db.prepare(`DELETE FROM quiz_attempts WHERE id = ?`).run(row.id);
+      }
+      db.prepare(
+        `INSERT INTO quiz_attempts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (session_id, client_id) DO UPDATE SET
+           code = excluded.code,
+           sub = excluded.sub,
+           answers_json = excluded.answers_json,
+           score = excluded.score,
+           submitted_at = excluded.submitted_at,
+           updated_at = excluded.updated_at,
+           reopened_at = NULL,
+           auto_submitted = 0`,
+      ).run(parsed.data.id, parsed.data.quizId, body.data.session_id, body.data.client_id, code, sub, answersJson, score, now, now, now);
+      db.prepare(`DELETE FROM quiz_attempt_drafts WHERE session_id = ? AND client_id = ?`).run(body.data.session_id, body.data.client_id);
+    })();
     recordMissingEssayAnswersAsZero({
       pdfId: parsed.data.id,
       quizId: parsed.data.quizId,
@@ -842,12 +1004,85 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     const row = db
       .prepare(
         `SELECT id, pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at,
-                tutor_answered, tutor_level_estimate, tutor_merged_at
+                tutor_answered, tutor_level_estimate, tutor_merged_at, auto_submitted
          FROM quiz_attempts WHERE session_id = ? AND client_id = ?`,
       )
       .get(body.data.session_id, body.data.client_id) as QuizAttemptRow;
     const displayName = row.sub ? getAccountDisplayNames([row.sub]).get(row.sub) ?? null : null;
+    markQuizProgressSubmitted(
+      parsed.data.id,
+      parsed.data.quizId,
+      body.data.client_id,
+      Object.values(body.data.answers).filter((picked) => Array.isArray(picked) && picked.length > 0).length,
+    );
     return reply.code(201).send(rowToQuizAttempt(row, displayName));
+  });
+
+  // 作答草稿（docs/quiz-robustness-fixes.md #16）：學生每改一次答案（前端防抖）就存一份到伺服器，
+  // 沒交卷就斷線、關掉分頁、被鎖卷時仍保有部份答案，測驗結束時由 finalizeQuizDrafts() 自動提交。
+  // 只接受「進行中場次」的草稿；已有有效正式作答的學生不再收草稿（交卷後的草稿沒有意義）。
+  app.put('/api/pdfs/:id/quizzes/:quizId/draft', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const body = SaveQuizDraftBodySchema.safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', body.error.issues[0]?.message ?? 'Invalid body'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canReadPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限作答此簡報的測驗'));
+    }
+    const live = getLiveQuizSession(parsed.data.id);
+    if (!live || live.quizId !== parsed.data.quizId || live.sessionId !== body.data.session_id) {
+      return reply.code(409).send(errorResponse('QUIZ_SESSION_NOT_ACTIVE', '這場測驗已結束或不是進行中的場次'));
+    }
+    const code = body.data.code?.trim() || null;
+    const sub = sessionSub(request);
+    if (quizAccessDenied(body.data.session_id, body.data.client_id, sub)) {
+      return reply.code(403).send(errorResponse('QUIZ_ACCESS_CODE_REQUIRED', '請先輸入考場驗證碼'));
+    }
+    const submitted = listStudentAttempts(body.data.session_id, { clientId: body.data.client_id, sub, code })
+      .some((row) => row.reopened_at === null);
+    if (submitted) return reply.code(409).send(errorResponse('QUIZ_ALREADY_SUBMITTED', '本場測驗你已經交過卷'));
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO quiz_attempt_drafts (pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (session_id, client_id) DO UPDATE SET
+         code = excluded.code,
+         sub = excluded.sub,
+         answers_json = excluded.answers_json,
+         updated_at = excluded.updated_at`,
+    ).run(parsed.data.id, parsed.data.quizId, body.data.session_id, body.data.client_id, code, sub, JSON.stringify(body.data.answers), now, now);
+    return reply.send({ ok: true, updated_at: now });
+  });
+
+  // 取回自己的草稿：換瀏覽器、清掉資料、或從 LINE 重開連結後，本機沒有答案時從伺服器接回來。
+  // 同一個 client 的優先；登入的學生也認得自己（同帳號）在別的 client 存的草稿。
+  app.get('/api/pdfs/:id/quizzes/:quizId/draft', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const query = QuizDraftQuerySchema.safeParse(request.query ?? {});
+    if (!query.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid draft query'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canReadPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視此簡報的測驗'));
+    }
+    const sub = sessionSub(request);
+    const row = db
+      .prepare(
+        `SELECT answers_json, updated_at FROM quiz_attempt_drafts
+          WHERE quiz_id = ? AND session_id = ? AND (client_id = ? OR (? IS NOT NULL AND sub = ?))
+          ORDER BY (client_id = ?) DESC, updated_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(parsed.data.quizId, query.data.session_id, query.data.client_id, sub, sub, query.data.client_id) as
+      | { answers_json: string; updated_at: string }
+      | undefined;
+    if (!row) return reply.code(404).send(errorResponse('QUIZ_DRAFT_NOT_FOUND', 'No draft'));
+    let answers: unknown = {};
+    try { answers = JSON.parse(row.answers_json); } catch { answers = {}; }
+    const answersParsed = QuizAttemptAnswersSchema.safeParse(answers);
+    return reply.send({ answers: answersParsed.success ? answersParsed.data : {}, updated_at: row.updated_at });
   });
 
   app.get('/api/pdfs/:id/quizzes/:quizId/attempts', async (request, reply) => {
@@ -863,7 +1098,7 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     let rows = db
       .prepare(
         `SELECT id, pdf_id, quiz_id, session_id, client_id, code, sub, answers_json, score, submitted_at, created_at, updated_at,
-                tutor_answered, tutor_level_estimate, tutor_merged_at
+                tutor_answered, tutor_level_estimate, tutor_merged_at, auto_submitted, student_name
          FROM quiz_attempts WHERE quiz_id = ? ORDER BY submitted_at DESC`,
       )
       .all(parsed.data.quizId) as QuizAttemptRow[];
@@ -910,16 +1145,16 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     if (!canEditPdf(sub, dstRow, aclCtx(request, targetId))) return reply.code(403).send(errorResponse('FORBIDDEN', '無權限修改目標簡報'));
 
     const quiz = db
-      .prepare(`SELECT title, questions_json, prompt, time_limit_seconds, shuffle_questions, record_camera, strict_proctor FROM quiz_sets WHERE id = ? AND pdf_id = ?`)
-      .get(quizId, id) as Pick<QuizSetRow, 'title' | 'questions_json' | 'prompt' | 'time_limit_seconds' | 'shuffle_questions' | 'record_camera' | 'strict_proctor'> | undefined;
+      .prepare(`SELECT title, questions_json, prompt, time_limit_seconds, exam_duration_minutes, shuffle_questions, require_access_code, record_camera, strict_proctor FROM quiz_sets WHERE id = ? AND pdf_id = ?`)
+      .get(quizId, id) as Pick<QuizSetRow, 'title' | 'questions_json' | 'prompt' | 'time_limit_seconds' | 'exam_duration_minutes' | 'shuffle_questions' | 'require_access_code' | 'record_camera' | 'strict_proctor'> | undefined;
     if (!quiz) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${quizId} not found`));
 
     const now = nowIso();
     const result = db
-      .prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(targetId, quiz.title, quiz.prompt, quiz.questions_json, quiz.time_limit_seconds, quiz.shuffle_questions, quiz.record_camera, quiz.strict_proctor, now, now);
+      .prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, require_access_code, record_camera, strict_proctor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(targetId, quiz.title, quiz.prompt, quiz.questions_json, quiz.time_limit_seconds, quiz.exam_duration_minutes, quiz.shuffle_questions, quiz.require_access_code, quiz.record_camera, quiz.strict_proctor, now, now);
     const newRow = db
-      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, shuffle_questions, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`)
+      .prepare(`SELECT id, pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, require_access_code, record_camera, strict_proctor, created_at, updated_at FROM quiz_sets WHERE id = ?`)
       .get(result.lastInsertRowid) as QuizSetRow;
     return reply.code(201).send(rowToQuiz(newRow));
   });
@@ -1191,6 +1426,22 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
 
   // 老師設定「修正評分標準」（給 AI 的評分指示），並以此標準對本測驗所有問答題作答重新閱卷。
   // 指示會存到 quiz_sets.grading_instruction，之後學生新上傳的作答也會沿用同一標準。
+  // 只儲存評分標準、不重新閱卷（使用者需求，2026-11-16：「修正評分標準輸入後應該記下來」）——
+  // 以前只有按「以此標準重新閱卷」才會存，只打字就關掉面板會整段遺失，之後拍照批改的答卷也用不到它。
+  app.put('/api/pdfs/:id/quizzes/:quizId/grading-instruction', async (request, reply) => {
+    const parsed = QuizParamSchema.safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));
+    const body = z.object({ instruction: z.string().trim().max(2000).default('') }).safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid body'));
+    const pdfRow = getPdfPermissionRow(parsed.data.id);
+    if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
+    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) return reply.code(403).send(errorResponse('FORBIDDEN', '無權限修改評分標準'));
+    // 不動 updated_at：自動儲存每打幾個字就存一次，不該讓這份測驗在列表裡跳到最上面。
+    const result = db.prepare(`UPDATE quiz_sets SET grading_instruction = ? WHERE id = ? AND pdf_id = ?`).run(body.data.instruction, parsed.data.quizId, parsed.data.id);
+    if (result.changes === 0) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
+    return reply.send({ grading_instruction: body.data.instruction });
+  });
+
   app.post('/api/pdfs/:id/quizzes/:quizId/essay-regrade', async (request, reply) => {
     const parsed = QuizParamSchema.safeParse(request.params);
     if (!parsed.success) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid quiz parameters'));

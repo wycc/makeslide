@@ -19,10 +19,12 @@ import {
   videoPath,
 } from '../../services/storage';
 import { getAccountContentLanguage, getRuntimeAiSettings } from '../../services/aiSettings';
+import { effectiveTtsProvider } from '../../services/providerAvailability';
 import { normalizeContentLanguage } from '../../services/deckContentLanguage';
 import { callChatJSON } from '../../services/openai';
 import { extractPdfText, extractPdfTextPages, getPdfPageCount } from '../../worker/poppler';
 import { buildTextWithPdfPageMarkers } from '../../services/pdfPageMarkers';
+import { pageCountConfirmationMessage, pageLimitExceededMessage, slidePdfPageCount, systemQuotaPageCap } from '../../services/pageCap';
 import { enqueuePdfProcessing } from '../../worker/pipeline';
 import { generateVideo } from '../../worker/steps/generateVideo';
 import type { ApiError, PageRow, PdfListItem, PdfMetadata, PdfMetadataPage, PdfRow, PdfStatus } from '../../types';
@@ -805,6 +807,22 @@ export async function registerUploadRoutes(app: FastifyInstance): Promise<void> 
       );
     }
 
+    // 頁數上限只擋用系統 quota 的帳號，而且在開工前就擋（以前要等轉圖、抽字、標題都跑完才
+    // 失敗）；用自己 key 的帳號不擋，但超過時要使用者先確認會產生幾頁。
+    const slidePageCount = await slidePdfPageCount(id, row.page_count);
+    if (slidePageCount !== null && slidePageCount > config.openaiMaxPages) {
+      const cap = systemQuotaPageCap();
+      if (cap !== null) {
+        return reply.code(400).send(errorResponse('PAGE_LIMIT_EXCEEDED', pageLimitExceededMessage(slidePageCount, cap)));
+      }
+      if (!parsedBody.data.confirm_page_count) {
+        return reply.code(409).send(errorResponse(
+          'PAGE_COUNT_CONFIRMATION_REQUIRED',
+          pageCountConfirmationMessage(slidePageCount, config.openaiMaxPages),
+        ));
+      }
+    }
+
     const prompt = parsedBody.data.prompt.trim();
     const tonePrompt = parsedBody.data.tone_prompt?.trim() || '';
     const mergedPrompt = [
@@ -818,10 +836,10 @@ export async function registerUploadRoutes(app: FastifyInstance): Promise<void> 
     const ttsVoice = parsedBody.data.tts_voice?.trim() || null;
     const ttsSpeed = parsedBody.data.tts_speed ?? null;
     const runtimeForTts = getRuntimeAiSettings();
-    if (ttsVoice && !isSupportedVoiceByProvider(runtimeForTts.ttsProvider, ttsVoice)) {
+    if (ttsVoice && !isSupportedVoiceByProvider(effectiveTtsProvider(runtimeForTts), ttsVoice)) {
       return reply
         .code(400)
-        .send(errorResponse('INVALID_REQUEST', `不支援的 tts_voice for provider=${runtimeForTts.ttsProvider}: ${ttsVoice}`));
+        .send(errorResponse('INVALID_REQUEST', `不支援的 tts_voice for provider=${effectiveTtsProvider(runtimeForTts)}: ${ttsVoice}`));
     }
     const scriptMaxCharsPerPage = parsedBody.data.script_max_chars_per_page ?? null;
     const imageStylePrompt = parsedBody.data.image_style_prompt?.trim() || null;
@@ -1348,20 +1366,20 @@ export async function registerUploadRoutes(app: FastifyInstance): Promise<void> 
       if (canCopyControlled) {
         const quizSets = db
           .prepare(
-            `SELECT title, prompt, questions_json, time_limit_seconds, shuffle_questions, is_public, record_camera, strict_proctor
+            `SELECT title, prompt, questions_json, time_limit_seconds, exam_duration_minutes, shuffle_questions, is_public, require_access_code, record_camera, strict_proctor
                FROM quiz_sets WHERE pdf_id = ? ORDER BY id ASC`,
           )
           .all(id) as Array<{
             title: string; prompt: string; questions_json: string;
-            time_limit_seconds: number; shuffle_questions: number; is_public: number; record_camera: number; strict_proctor: number;
+            time_limit_seconds: number; exam_duration_minutes: number; shuffle_questions: number; is_public: number; require_access_code: number; record_camera: number; strict_proctor: number;
           }>;
         const insertQuiz = db.prepare(
-          `INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds,
-                                  shuffle_questions, is_public, record_camera, strict_proctor, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, time_limit_seconds, exam_duration_minutes,
+                                  shuffle_questions, is_public, require_access_code, record_camera, strict_proctor, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         for (const q of quizSets) {
-          insertQuiz.run(newId, q.title, q.prompt, q.questions_json, q.time_limit_seconds, q.shuffle_questions, q.is_public, q.record_camera, q.strict_proctor, now, now);
+          insertQuiz.run(newId, q.title, q.prompt, q.questions_json, q.time_limit_seconds, q.exam_duration_minutes, q.shuffle_questions, q.is_public, q.require_access_code, q.record_camera, q.strict_proctor, now, now);
         }
 
         const polls = db

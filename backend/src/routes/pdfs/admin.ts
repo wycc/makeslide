@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { audioCppCheckoutFor, listInstalledAudioCppModels } from '../../services/audiocppModels';
+import { listInstalledAudioCppModels, resolveAudioCppCheckout } from '../../services/audiocppModels';
 import { canEditPdf } from './permissions';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,12 +13,14 @@ import {
   setRuntimeAiSettings,
   transferAdminAccount,
   clampSemanticSearchMaxPdfs,
+  getAccountOwnApiKeys,
 } from '../../services/aiSettings';
-import { invalidateOpenAIClientCache, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
-import { getAccountWeeklyUsage } from '../../services/defaultSourceQuota';
+import { invalidateOpenAIClientCache, openRouterDefaultImageModel, resolveCguAirImageFallback, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
+import { getAccountWeeklyUsage, isDefaultSourceQuotaExceededError } from '../../services/defaultSourceQuota';
+import { invalidateCguAirModelCache, listCguAirLlmModels } from '../../services/cguAirModels';
 import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
-import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
+import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAutoFallbackProvider, ttsAvailability } from '../../services/providerAvailability';
 import { synthesizeTtsPreview } from '../../services/ttsPreview';
 import { cancelChatGptDeviceLogin, disconnectChatGpt, getChatGptOAuthStatus, startChatGptDeviceLogin } from '../../services/chatgptOAuth';
 import { logger } from '../../logger';
@@ -86,18 +88,21 @@ function hasSystemAuthSettingsUpdate(data: Record<string, unknown>): boolean {
 
 function aiSettingsResponse(accountId: string, isAdmin: boolean, request: FastifyRequest) {
   const runtime = getRuntimeAiSettings(accountId);
+  // Only the account's own keys go to the browser — never the server's (system) keys. Blank means
+  // "no key of mine", and has_*_key still says whether the provider is usable (e.g. via the system key).
+  const ownKeys = getAccountOwnApiKeys(accountId);
   const location = getAccountSettingsLocation(accountId);
   const response: Record<string, unknown> = {
     account_id: location.accountId,
     account_settings_dir: location.accountDir,
     account_settings_file: location.envPath,
     is_admin: isAdmin,
-    openai_api_key: runtime.openaiApiKey,
+    openai_api_key: ownKeys.openaiApiKey,
     openai_base_url: runtime.openaiBaseUrl,
-    gemini_api_key: runtime.geminiApiKey,
-    cgu_air_api_key: runtime.cguAirApiKey,
+    gemini_api_key: ownKeys.geminiApiKey,
+    cgu_air_api_key: ownKeys.cguAirApiKey,
     cgu_air_base_url: runtime.cguAirBaseUrl,
-    openrouter_api_key: runtime.openrouterApiKey,
+    openrouter_api_key: ownKeys.openrouterApiKey,
     openrouter_base_url: runtime.openrouterBaseUrl,
     has_openai_key: hasProviderKey(runtime, 'openai'),
     has_gemini_key: hasProviderKey(runtime, 'gemini'),
@@ -108,6 +113,8 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     // 「這類功能現在能不能用」的單一判斷來源，前端據此停用對應按鈕（見 useProviderStatus）。
     llm_enabled: llmAvailability(accountId).enabled,
     tts_enabled: ttsAvailability(accountId).enabled,
+    // 選定的 TTS 供應商沒有金鑰時，語音實際改用哪一家（null＝不需要／沒有可用的）。
+    tts_provider_fallback: ttsAutoFallbackProvider(runtime, accountId),
     llm_provider: runtime.llmProvider,
     tts_provider: runtime.ttsProvider,
     secondary_llm_provider: runtime.secondaryLlmProvider,
@@ -120,10 +127,14 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     cgu_air_image_model: runtime.cguAirImageModel,
     openrouter_image_model: runtime.openrouterImageModel,
     image_provider: runtime.imageProvider,
+    cgu_air_image_fallback: runtime.cguAirImageFallback,
+    // 自動模式下目前實際會用哪一家（null＝仍走 CGU Air），設定頁用來顯示「自動（目前：…）」。
+    cgu_air_image_fallback_effective: resolveCguAirImageFallback(runtime),
+    openrouter_image_model_default: openRouterDefaultImageModel(),
     openai_image_model: runtime.openaiImageModel,
     gemini_image_model: runtime.geminiImageModel,
     qwen_image_backend: runtime.qwenImageBackend,
-    qwen_api_key: runtime.qwenApiKey,
+    qwen_api_key: ownKeys.qwenApiKey,
     qwen_base_url: runtime.qwenBaseUrl,
     qwen_image_model: runtime.qwenImageModel,
     openai_tts_model: runtime.openaiTtsModel,
@@ -290,6 +301,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       cguAirImageModel: data.cgu_air_image_model,
       openrouterImageModel: data.openrouter_image_model,
       imageProvider: data.image_provider,
+      cguAirImageFallback: data.cgu_air_image_fallback,
       openaiImageModel: data.openai_image_model,
       geminiImageModel: data.gemini_image_model,
       qwenImageBackend: data.qwen_image_backend,
@@ -350,6 +362,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     // the old key/baseURL until the server restarts.
     if (typeof next.cguAirApiKey === 'string' || typeof next.cguAirBaseUrl === 'string') {
       invalidateOpenAIClientCache(accountId, 'cgu-air');
+      invalidateCguAirModelCache(accountId);
     }
     if (typeof next.openrouterApiKey === 'string' || typeof next.openrouterBaseUrl === 'string') {
       invalidateOpenAIClientCache(accountId, 'openrouter');
@@ -451,6 +464,9 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         .header('cache-control', 'no-store')
         .send(preview.audio);
     } catch (err) {
+      if (isDefaultSourceQuotaExceededError(err)) {
+        return reply.code(429).send(errorResponse('DEFAULT_SOURCE_QUOTA_EXCEEDED', err.message));
+      }
       request.log.warn({ err, provider }, 'tts-preview: synthesis failed');
       return reply.code(502).send(errorResponse('TTS_FAILED', err instanceof Error ? err.message : String(err)));
     }
@@ -459,9 +475,15 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   // 這台機器上實際裝了哪些 audio.cpp TTS 模型，給設定頁產生選單——不必再手打絕對路徑，也不必
   // 記得哪個家族要填目錄、哪個要填檔案。來源是 audio.cpp 自己的套件目錄（model_specs/*.json），
   // 對照 models/ 底下檔案是否存在（services/audiocppModels.ts）。
+  // CGU Air 實際提供的對話模型（即時讀它的 /models，用帳號目前的金鑰），設定頁據此做成選單。
+  app.get('/api/system/cgu-air/models', async (_request, reply) => {
+    return reply.code(200).send(await listCguAirLlmModels(currentAccountId()));
+  });
+
   app.get('/api/system/audiocpp/models', async (_request, reply) => {
     const runtime = getRuntimeAiSettings();
-    const checkout = audioCppCheckoutFor(runtime.audiocppTtsBinPath.trim() || config.audiocppTtsBinPath);
+    // 這個 checkout 沒裝（例如 demo 用的 git worktree）時，退回主 worktree 的 .audiocpp。
+    const checkout = resolveAudioCppCheckout(runtime.audiocppTtsBinPath.trim() || config.audiocppTtsBinPath);
     return reply.code(200).send({
       checkout,
       models_root: path.join(checkout, 'models'),

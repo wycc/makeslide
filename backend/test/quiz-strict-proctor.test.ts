@@ -4,7 +4,7 @@ import { buildApp } from '../src/server';
 import { db } from '../src/db';
 import { config } from '../src/config';
 import { setSystemAuthSettings } from '../src/services/aiSettings';
-import { mergeQuizLeaves } from '../src/routes/pdfs/sync';
+import { closeLeavesBeforePageLoad, mergeQuizLeaves } from '../src/routes/pdfs/sync';
 import crypto from 'node:crypto';
 
 /**
@@ -72,6 +72,24 @@ test('mergeQuizLeaves unions by leave time, fills in the duration later, keeps o
     'the return closes the open leave; a partial report (after a reload) does not drop earlier ones',
   );
   assert.deepEqual(mergeQuizLeaves([b], [{ leftAt: b.leftAt, awayMs: null }]), [b], 'a stale open copy does not erase a known duration');
+});
+
+test('closeLeavesBeforePageLoad closes the open leave left behind by a reloaded page, not the new page’s own', () => {
+  const now = Date.parse('2026-11-15T02:10:00.000Z');
+  const old = { leftAt: '2026-11-15T02:00:00.000Z', awayMs: null };
+  const done = { leftAt: '2026-11-15T01:50:00.000Z', awayMs: 4000 };
+  const mine = { leftAt: '2026-11-15T02:06:00.000Z', awayMs: null };
+  assert.deepEqual(
+    closeLeavesBeforePageLoad([done, old, mine], '2026-11-15T02:05:00.000Z', now),
+    [done, { leftAt: old.leftAt, awayMs: 5 * 60_000 }, mine],
+    'reload at 02:05 → came back after 5 minutes; the leave the new page itself is in stays open',
+  );
+  assert.deepEqual(closeLeavesBeforePageLoad([old], undefined, now), [old], 'no page_loaded_at (older client) → unchanged');
+  assert.deepEqual(
+    closeLeavesBeforePageLoad([old], '2026-11-15T03:00:00.000Z', now),
+    [{ leftAt: old.leftAt, awayMs: 10 * 60_000 }],
+    'a page load time in the future is clamped to now',
+  );
 });
 
 test('leaves reported with progress show up on the teacher’s progress list and survive a report without them', async () => {

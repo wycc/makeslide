@@ -4,7 +4,9 @@ import type { SlaSettingsResponse, SlaTargetKind } from '../../types';
 export type AppLanguage = 'zh-TW' | 'en';
 /** 'chatgpt' = the account's ChatGPT plan through an OAuth sign-in (no API key); text generation only. */
 export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'chatgpt';
-export type ImageProvider = 'openai' | 'gemini' | 'qwen';
+export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter';
+/** Where images go instead of CGU Air: '' = automatic, 'cgu-air' = keep CGU Air. */
+export type CguAirImageFallback = '' | 'cgu-air' | ImageProvider;
 /** How the backend reaches audio.cpp: spawn its CLI, or POST to a running audiocpp_server. */
 export type AudioCppMode = 'auto' | 'cli' | 'server';
 /** Compute backend for the CLI mode — this is the CPU/GPU switch. */
@@ -94,6 +96,13 @@ export interface SystemAiSettings {
   openrouter_image_model?: string;
   /** '' = follow the LLM provider; 'openai' | 'gemini' | 'qwen' pin image generation to that service. */
   image_provider?: ImageProvider | '';
+  cgu_air_image_fallback?: CguAirImageFallback;
+  /** Read-only: the provider automatic mode resolves to right now; null = images stay on CGU Air. */
+  cgu_air_image_fallback_effective?: ImageProvider | null;
+  /** The TTS provider speech automatically uses because the selected one has no key; null = not needed / none usable. */
+  tts_provider_fallback?: TtsProvider | null;
+  /** Read-only: the OpenRouter image model used when the field is blank (e.g. openai/gpt-image-2). */
+  openrouter_image_model_default?: string;
   openai_image_model?: string;
   gemini_image_model?: string;
   /** 'local' = the Qwen-Image-2.1 service (this or another machine); 'dashscope' = Alibaba Cloud's hosted API. */
@@ -181,6 +190,7 @@ export interface UpdateSystemAiSettingsPayload {
   openrouter_image_model?: string;
   /** '' = follow the LLM provider; 'openai' | 'gemini' | 'qwen' pin image generation to that service. */
   image_provider?: ImageProvider | '';
+  cgu_air_image_fallback?: CguAirImageFallback;
   openai_image_model?: string;
   gemini_image_model?: string;
   /** 'local' = the Qwen-Image-2.1 service (this or another machine); 'dashscope' = Alibaba Cloud's hosted API. */
@@ -548,6 +558,20 @@ export interface InstalledAudioCppModel {
   path: string;
   precision: string;
   isDefault: boolean;
+}
+
+export type CguAirModelList = {
+  models: Array<{ id: string; owned_by: string }>;
+  /** 'fallback' = CGU Air's list could not be read (e.g. no key yet); a built-in list is shown. */
+  source: 'live' | 'fallback';
+  error?: string;
+};
+
+/** The chat models CGU Air serves, for the settings page's model menu. */
+export async function fetchCguAirModels(): Promise<CguAirModelList> {
+  const resp = await fetch('api/system/cgu-air/models');
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as CguAirModelList;
 }
 
 /** The TTS models audio.cpp has installed, so the settings page can offer them as a menu. */

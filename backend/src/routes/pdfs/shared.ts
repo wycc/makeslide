@@ -27,7 +27,7 @@ import { accountIdFromOwnerSub } from '../../services/accountContext';
 import { readPageElementsSync } from '../../services/pageElements';
 import { readPageSteps } from '../../services/pageSteps';
 import { cutoutPreviewSourcePath } from '../../services/cutoutHistory';
-import { llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
+import { effectiveTtsProvider, llmAvailability, missingKeyMessage, ttsAvailability } from '../../services/providerAvailability';
 import { synthesizeGeminiSpeech } from '../../services/gemini';
 import { loadPromptTemplate } from '../../services/promptTemplates';
 import { buildImagePrompt, IMAGE_PROMPT_TEMPLATES } from '../../services/imagePromptTemplates';
@@ -162,6 +162,9 @@ export const StartBodySchema = z.object({
   // 產生之前改掉。省略 = 沿用簡報既有的設定。
   content_language: ContentLanguageSchema.optional(),
   image_style_prompt: z.string().max(8000, 'image_style_prompt 不可超過 8000 字').optional(),
+  // 用自己 key 的帳號上傳超過 OPENAI_MAX_PAGES 頁的 PDF 時，/start 會先回 409
+  // PAGE_COUNT_CONFIRMATION_REQUIRED；使用者確認後帶 true 重送才開始產生（見 services/pageCap.ts）。
+  confirm_page_count: z.boolean().optional().default(false),
 });
 
 export const PageParamSchema = z.object({
@@ -428,7 +431,8 @@ export const UpdateSystemAiSettingsBodySchema = z.object({
   chatgpt_llm_model: z.string().optional(),
   cgu_air_image_model: z.string().optional(),
   openrouter_image_model: z.string().optional(),
-  image_provider: z.enum(['openai', 'gemini', 'qwen', '']).optional(),
+  image_provider: z.enum(['openai', 'gemini', 'qwen', 'openrouter', '']).optional(),
+  cgu_air_image_fallback: z.enum(['', 'cgu-air', 'openai', 'gemini', 'qwen', 'openrouter']).optional(),
   openai_image_model: z.string().optional(),
   gemini_image_model: z.string().optional(),
   qwen_image_backend: z.enum(['local', 'dashscope']).optional(),
@@ -715,7 +719,9 @@ export function rowToListItem(row: PdfRow): PdfListItem {
     category: row.category?.trim() || DEFAULT_PDF_CATEGORY,
     owner_sub: row.owner_sub ?? null,
     visibility: row.visibility ?? 'private',
-    tts_provider: runtime.ttsProvider,
+    // The provider speech is really made with (an automatic substitute when the selected one has
+    // no key), so the voice dialog offers voices that provider has.
+    tts_provider: effectiveTtsProvider(runtime, accountIdFromOwnerSub(row.owner_sub)),
     tts_voice: row.tts_voice,
     tts_speed: row.tts_speed,
     host_mode: row.host_mode === 'dual' ? 'dual' : 'solo',
@@ -779,6 +785,23 @@ export function timingRowsToPageMap(rows: Array<{
   return map;
 }
 
+
+/**
+ * Whether a page's narration file is really there. `audio_path` is assigned when a page is created
+ * (a blank slide gets `pages/<uid>.m4a` up front) and stays set when narration was never made or
+ * TTS was skipped. Advertising that as `audio_url` made the player fetch a 404 and retry every
+ * ~0.8 s; each retry reset the media element's time to 0, which dragged a no-audio animation back
+ * to its first frame (2026-11-12, deck XWa9U7auJD).
+ */
+function pageAudioExists(pdfId: string, audioPath: string | null | undefined): boolean {
+  if (!audioPath) return false;
+  try {
+    return fs.statSync(safeJoinPdfPath(pdfId, audioPath)).size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function rowToDetail(
   row: PdfRow,
   pages: PageRow[],
@@ -787,6 +810,7 @@ export function rowToDetail(
   commentPageNumbers: ReadonlySet<number> = new Set(),
 ): PdfDetail {
   const runtime = getRuntimeAiSettings(accountIdFromOwnerSub(row.owner_sub));
+  const ttsProvider = effectiveTtsProvider(runtime, accountIdFromOwnerSub(row.owner_sub));
   // Collection pages link to a source presentation; resolve each linked title once (the source
   // may since have been deleted, in which case the title is simply omitted).
   const linkTitles = new Map<string, string | null>();
@@ -815,7 +839,7 @@ export function rowToDetail(
     thumbnail_url: p.image_path ? `api/pdfs/${row.id}/pages/${p.page_number}/thumbnail` : null,
     text_url: p.text_path ? `api/pdfs/${row.id}/pages/${p.page_number}/text` : null,
     script_url: p.script_path ? `api/pdfs/${row.id}/pages/${p.page_number}/script` : null,
-    audio_url: p.audio_path ? `api/pdfs/${row.id}/pages/${p.page_number}/audio` : null,
+    audio_url: pageAudioExists(row.id, p.audio_path) ? `api/pdfs/${row.id}/pages/${p.page_number}/audio` : null,
     audio_duration_seconds: p.audio_duration_seconds,
     render_type:
       p.render_type === 'gsap-image' || p.render_type === 'notebook' || p.render_type === 'react'
@@ -862,13 +886,15 @@ export function rowToDetail(
     category: row.category?.trim() || DEFAULT_PDF_CATEGORY,
     owner_sub: row.owner_sub ?? null,
     visibility: row.visibility ?? 'private',
-    tts_provider: runtime.ttsProvider,
+    // The provider speech is really made with (an automatic substitute when the selected one has
+    // no key), so the voice dialog offers voices that provider has.
+    tts_provider: ttsProvider,
     tts_voice: row.tts_voice,
     tts_speaker1_voice: row.tts_speaker1_voice ?? null,
     tts_speaker2_voice: row.tts_speaker2_voice ?? null,
     // What "use the global voice" currently resolves to, so the dialog can label the option.
-    global_tts_speaker1_voice: globalSpeakerVoicesFor(runtime.ttsProvider, runtime).speaker1Voice || null,
-    global_tts_speaker2_voice: globalSpeakerVoicesFor(runtime.ttsProvider, runtime).speaker2Voice || null,
+    global_tts_speaker1_voice: globalSpeakerVoicesFor(ttsProvider, runtime).speaker1Voice || null,
+    global_tts_speaker2_voice: globalSpeakerVoicesFor(ttsProvider, runtime).speaker2Voice || null,
     tts_speed: row.tts_speed,
     host_mode: row.host_mode === 'dual' ? 'dual' : 'solo',
     content_language: normalizeContentLanguage(row.content_language),

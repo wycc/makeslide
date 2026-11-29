@@ -1,3 +1,4 @@
+import { selectSourceExcerpts } from '../../services/askSourceText';
 import type { FastifyInstance } from 'fastify';
 import { ShareTokenParamSchema, getShareToken } from './share';
 import { getPdfPermissionRow, canReadPdf, canEditPdf, canDestructivelyEditPdf , aclCtx } from './permissions';
@@ -17,8 +18,8 @@ import { config } from '../../config';
 import { sessionSub } from '../auth';
 import type { PageRow, PdfRow } from '../../types';
 import { callChatJSON, streamChatText } from '../../services/openai';
-import { getImageClient, resolveImageProviderFailover, describeFailoverExhausted, type ImageGenerationTarget } from '../../services/openai';
-import { setStickyLlmProvider } from '../../services/llmUsage';
+import { getImageClient, failOverImageTarget, describeFailoverChainExhausted, type ImageGenerationTarget, type ImageTargetProvider } from '../../services/openai';
+import { logger } from '../../logger';
 import { getProposalAiTools, getReadonlyAiTools, type AiToolProposal } from '../../services/aiTools';
 import { buildAskCorpus, describeCorpusCoverage, type AskCorpusPage } from '../../services/askCorpus';
 import { accountIdFromOwnerSub, currentAccountId, runWithAccountId } from '../../services/accountContext';
@@ -89,30 +90,32 @@ export function imageEditTimeoutMs(): number {
 }
 
 /**
- * Runs a single images.generate/edit call and, if it fails with a permanent provider error,
- * retries once after failing over to the account's configured secondary provider (see
- * resolveImageProviderFailover) — the same sticky mechanism callChatJSON/streamChatText use, so a
- * later LLM/TTS call in the same request also stays on the secondary. These interactive per-page
- * edit endpoints have no transient-error retry loop of their own (unlike the batch pipeline's
- * renderTextPagesWithLlm), so this only adds the cross-provider fallback.
+ * Runs a single images.generate/edit call and, if it fails, retries with the next provider
+ * failOverImageTarget offers — the account's secondary, then any provider with a key — until one
+ * works or none is left. These interactive per-page edit endpoints have no transient-error retry
+ * loop of their own (unlike the batch pipeline's renderTextPagesWithLlm), so this only adds the
+ * cross-provider fallback.
  */
 export async function withImageProviderFailover<T>(
   accountId: string,
   attempt: (target: ImageGenerationTarget) => Promise<T>,
 ): Promise<T> {
-  const target = getImageClient(accountId);
-  try {
-    return await attempt(target);
-  } catch (err) {
-    const failoverProvider = resolveImageProviderFailover(accountId, err);
-    if (!failoverProvider) throw err;
-    setStickyLlmProvider(failoverProvider);
+  let target = getImageClient(accountId);
+  const failures: Array<{ provider: ImageTargetProvider; err: unknown }> = [];
+  for (;;) {
     try {
-      return await attempt(getImageClient(accountId));
-    } catch (failoverErr) {
-      // Both attempts failed — say so explicitly, so error_message doesn't read identically to
-      // "failover never triggered" (see openai.ts's describeFailoverExhausted).
-      throw describeFailoverExhausted(target.provider, err, failoverProvider, failoverErr);
+      return await attempt(target);
+    } catch (err) {
+      failures.push({ provider: target.provider, err });
+      const next = failOverImageTarget(accountId, err, failures.map((f) => f.provider));
+      if (!next) {
+        // Every attempt failed — say so explicitly, so error_message doesn't read identically to
+        // "failover never triggered" (see openai.ts's describeFailoverExhausted).
+        if (failures.length === 1) throw err;
+        throw describeFailoverChainExhausted(failures);
+      }
+      logger.warn({ accountId, from: target.provider, to: next.provider }, 'image edit: provider failed — failing over to the next provider');
+      target = next;
     }
   }
 }
@@ -1489,7 +1492,10 @@ export async function registerPageOperationsRoutes(app: FastifyInstance): Promis
             // answers are read by the same person as the tutor's, and a deck set to English got
             // Chinese here even after the tutor was fixed.
             content: `你是${chatLanguage.name}簡報與逐字稿助理。請只輸出 JSON：{"answer":"..."}。`
-              + `回答需精簡、可操作，根據頁面文字與逐字稿內容。\n${chatLanguage.closing}`,
+              + `回答需精簡、可操作，根據頁面文字與逐字稿內容。`
+              // 前端用 Markdown＋KaTeX 渲染 answer（和 AI 導師相同），數學式要用 $ 分隔才會排版。
+              + 'answer 可用 Markdown（條列、粗體、表格）；數學式一律用 LaTeX：行內用 `$...$`、獨立成行用 `$$...$$`，不要用 `\\(...\\)`、`\\[...\\]` 或純文字描述（JSON 字串中的反斜線記得跳脫）。'
+              + `\n${chatLanguage.closing}`,
           },
           {
             role: 'user',
@@ -1626,10 +1632,21 @@ export async function registerPageOperationsRoutes(app: FastifyInstance): Promis
       // Also attach the original extracted source text (source.txt) when present,
       // so the tutor can answer from the full document even when an answer only
       // exists in the source and not in any page's slide text or script.
-      let sourceText = await fs.promises.readFile(sourceTextPath(id), 'utf8').catch(() => '');
-      sourceText = sourceText.trim();
-      if (sourceText.length > ASK_SOURCE_TEXT_MAX_CHARS) {
-        sourceText = sourceText.slice(0, ASK_SOURCE_TEXT_MAX_CHARS) + '\n……（原文過長，後略）……';
+      // 超過預算時不再只取開頭：保留開頭＋與問題／所在頁最相關的段落，其餘由
+      // search_source_text／read_source_text 工具查（services/askSourceText.ts）。
+      const currentPage = corpusPages.find((p) => p.pageNumber === n);
+      const sourceExcerpt = selectSourceExcerpts(
+        await fs.promises.readFile(sourceTextPath(id), 'utf8').catch(() => ''),
+        parsedBody.data.question,
+        `${currentPage?.text ?? ''}\n${currentPage?.script ?? ''}`,
+        ASK_SOURCE_TEXT_MAX_CHARS,
+      );
+      const sourceText = sourceExcerpt.text;
+      if (sourceExcerpt.partial) {
+        request.log.info(
+          { pdfId: id, pageNumber: n, totalChars: sourceExcerpt.totalChars, includedChars: sourceExcerpt.includedChars },
+          'ask-page: source text excerpted to fit the budget',
+        );
       }
 
       const history = budgetChatHistory(parsedBody.data.history ?? [], ASK_HISTORY_MAX_CHARS).map((m) => ({
@@ -1645,7 +1662,7 @@ export async function registerPageOperationsRoutes(app: FastifyInstance): Promis
       const messages = [
         {
           role: 'system' as const,
-          content: `${tutorRoleLine(tutorLanguage)}` + '請直接輸出回答內容（純文字，不要包成 JSON 或程式碼區塊）。你會獲得這份簡報**部分或全部**頁面的頁面文字與逐字稿（每頁以「# 第 N 頁」標示，其中一頁標為「學生目前所在頁」；長簡報會只附上學生所在頁附近的頁面，未附上的頁碼會列在內容之後），以及（若有）這份教材的原始來源全文。缺少的頁面一律自己用 `get_page_text`／`get_page_script`／`get_page_image` 工具讀取，**不可以要求學生貼上頁面內容或截圖**。請綜合全份內容詳細回答學生問題，必要時可跨頁說明；當答案只出現在原始來源全文、而不在投影片文字或逐字稿時，也要依原始來源全文作答。回答請清楚、有條理。【格式（務必遵守）】請以 Markdown 格式作答，適當使用標題（`##`）、粗體（`**粗體**`）、條列（`-`、`1.`）與表格來組織內容以利閱讀；數學式一律使用 Markdown 可渲染的 LaTeX：行內公式用單一 `$...$` 包住、獨立成行的公式用 `$$...$$` 包住（例如行內 $E=mc^2$、區塊 $$\\int_a^b f(x)\\,dx$$），不要用純文字或圖片描述數學式。【引用規則（務必遵守）】只要你的回答用到「學生目前所在頁」以外其他頁面的資訊，就必須在該處主動以括號標示來源頁碼，例如「（第 3 頁）」或「（第 3 頁逐字稿）」，不可省略；引用原始來源全文時標示「（原始來源）」；引用學生目前所在頁的內容則可不標示頁碼。' + knowledgeScopeInstruction + `\n${verbosityInstruction}\n${tutorLanguageInstruction(tutorLanguage)}`,
+          content: `${tutorRoleLine(tutorLanguage)}` + '請直接輸出回答內容（純文字，不要包成 JSON 或程式碼區塊）。你會獲得這份簡報**部分或全部**頁面的頁面文字與逐字稿（每頁以「# 第 N 頁」標示，其中一頁標為「學生目前所在頁」；長簡報會只附上學生所在頁附近的頁面，未附上的頁碼會列在內容之後），以及（若有）這份教材的原始來源全文。缺少的頁面一律自己用 `get_page_text`／`get_page_script`／`get_page_image` 工具讀取，**不可以要求學生貼上頁面內容或截圖**。原始來源全文很長時只會附上部分段落，附上的內容找不到答案時，**必須先用 `search_source_text`（關鍵字搜尋）或 `read_source_text`（依位置閱讀）查原始來源全文**，查過仍沒有才可以說教材沒有提到。請綜合全份內容詳細回答學生問題，必要時可跨頁說明；當答案只出現在原始來源全文、而不在投影片文字或逐字稿時，也要依原始來源全文作答。回答請清楚、有條理。【格式（務必遵守）】請以 Markdown 格式作答，適當使用標題（`##`）、粗體（`**粗體**`）、條列（`-`、`1.`）與表格來組織內容以利閱讀；數學式一律使用 Markdown 可渲染的 LaTeX：行內公式用單一 `$...$` 包住、獨立成行的公式用 `$$...$$` 包住（例如行內 $E=mc^2$、區塊 $$\\int_a^b f(x)\\,dx$$），不要用純文字或圖片描述數學式。【引用規則（務必遵守）】只要你的回答用到「學生目前所在頁」以外其他頁面的資訊，就必須在該處主動以括號標示來源頁碼，例如「（第 3 頁）」或「（第 3 頁逐字稿）」，不可省略；引用原始來源全文時標示「（原始來源）」；引用學生目前所在頁的內容則可不標示頁碼。' + knowledgeScopeInstruction + `\n${verbosityInstruction}\n${tutorLanguageInstruction(tutorLanguage)}`,
         },
         {
           role: 'user' as const,
@@ -1659,7 +1676,9 @@ export async function registerPageOperationsRoutes(app: FastifyInstance): Promis
             describeCorpusCoverage(corpusResult, allPages.length),
             ...(sourceText
               ? [
-                  '以下為這份教材的原始來源全文（可能包含未寫進投影片或逐字稿的細節）：',
+                  sourceExcerpt.partial
+                    ? `以下為這份教材的原始來源全文的**部分段落**（全文共 ${sourceExcerpt.totalChars} 字，已附開頭與和問題最相關的段落，標有原文字元位置；略去的部分請用 search_source_text 搜尋或 read_source_text 依位置閱讀）：`
+                    : '以下為這份教材的原始來源全文（可能包含未寫進投影片或逐字稿的細節）：',
                   '=================',
                   sourceText,
                   '=================',

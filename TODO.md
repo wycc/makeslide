@@ -19,6 +19,76 @@
 - [x] **實測抓到的缺陷（`fix/chatgpt-json-mode` → master）**：JSON 模式全部失敗——Responses API 只在 input 訊息裡找「json」，`instructions` 裡的不算，而轉接層把寫著 JSON 的 system 提示詞移到了 `instructions`。改為 input 沒提到 json 時補一則 developer 訊息。另外 codex 的 `error` 事件把訊息包在 `error` 底下，原本讀錯位置只顯示「ChatGPT stream error」，改為傳出原訊息（無效請求回 400、不重試）。新增測試 2 條、更新 1 條，ChatGPT 相關 17/17。修正後對真實帳號 8/8 通過：一般文字、JSON、串流、工具呼叫往返、小圖、1.5 MB 圖、`callChatJSON`、`streamChatText`。
 - [x] **已合併（2026-11-10，使用者要求）**：`feat/chatgpt-oauth` → master（`--no-ff`），**在實機驗證之前合併**。第一組驗證代碼 15 分鐘內沒有授權而過期（過期處理在實際環境運作正確）。
 
+## 測驗中學員名單全螢幕兩欄顯示（使用者要求，2026-11-03）★ 使用者要求功能，不計入計數
+
+使用者要求：測驗中加一個放大按鍵，把左側放大成全螢幕，用兩欄顯示所有使用者。分支 `feat/quiz-students-fullscreen` → master／worktree/demo16。
+
+- [x] **做法**：`QuizBuilderPage` 左側「測驗中的學員」標題旁加「全螢幕」按鈕，只有老師（master）在測驗進行中看得到。按下後這塊區域以 `requestFullscreen` 進入瀏覽器全螢幕，名單改 `grid-cols-2`，字放大，每位學員壓成一行（名字、進度、允許重進同列）；搜尋、允許重進、離開紀錄都沿用同一份畫面。
+- [x] **離開**：按鈕、Esc、瀏覽器退出全螢幕都會收回，測驗結束面板消失時也會自動收回。瀏覽器拒絕全螢幕時退回鋪滿視窗的 `fixed inset-0`。
+- 測試：`quizStudentsFullscreenWiring.test.ts` 3 條，連同 quizLeaveLog／quizReentryWiring／i18n 39/39、`tsc` 通過。以真的 Chrome＋模擬 API（60 位學員）實測：按下進入全螢幕、兩欄 60 筆、Esc 收回；1440×900 一屏約 30 人。
+- 未做：人數超過一屏時要捲動（不會自動縮小字級或分頁）；沒有在 demo16 的真實測驗場次上操作；沒有實機測試手機，窄螢幕同樣固定兩欄。
+
+## 測驗頁產生試卷與解答 PDF（使用者要求，2026-11-03）★ 使用者要求功能，不計入計數
+
+使用者要求：在測驗頁提供產生 PDF 的功能。需求未指明內容，判斷為老師用的紙本試卷，另附解答版。分支 `feat/quiz-paper-pdf` → master／worktree/demo16。
+
+- [x] **做法**：`GET /api/pdfs/:id/quizzes/:quizId/paper.pdf?variant=paper|answers&lang=`（[quiz-paper.ts](backend/src/routes/pdfs/quiz-paper.ts)、[quizPaperPdf.ts](backend/src/services/quizPaperPdf.ts)），後端組 HTML 後用無頭 Chrome 輸出 A4 PDF（文字可選取、有頁碼）。不沿用作答證明的 canvas：demo16 的 291 題中有 11 題含 LaTeX（含矩陣），那條路只會印出原始碼。沿用既有的 `renderMarkdownMathHtml`、`katexCssWithInlineFonts`；`renderSlideToJpeg` 的 Chrome 啟動抽成 `launchHeadlessChrome` 共用。
+- [x] **試卷**：標題、簡報名、題數與時間、姓名／學號／得分欄，每題題型與配分（同 `normalizeQuestionScores`），問答題留 5.5 公分作答框，不含任何答案。**解答**：標示正解、答案字母、解析、問答題參考答案，標題註明教師版。試卷整題不跨頁，解答可跨頁（否則長解析留下大片空白）。
+- [x] **權限與安全**：兩個版本都限 `canEditPdf`（學生、未登入 403），按鈕放在 `canEditQuiz` 區塊；Chrome 關閉 JS 並擋掉所有網路請求。沒有 Chrome 時回 503 `PDF_UNAVAILABLE`，前端顯示錯誤訊息。
+- 測試：後端 `quiz-paper-pdf.test.ts` 5 條（試卷不含答案、解答內容、配分與語言、跳脫與 KaTeX、權限／跨簡報／503）、前端接線 2 條、i18n 與 `reactSlideBake`／`download-filename` 通過，兩邊 `tsc` 通過。以 demo16「小考五」（6 題，含矩陣與問答）實際產出：試卷 2 頁、解答 7 頁，轉圖檢查數式、作答框與分頁正確，`pdftotext` 確認試卷無答案字樣。
+- 未做：沒有在 demo16 上實際點按鈕（僅確認路由已上線、未登入回 401）；Dockerfile 映像沒有 Chrome，該部署會得到 503；題目依儲存順序印出，不套用隨機排序；iOS 上下載可能直接開成頁面（老師端未特別處理）。
+
+## AI 導師看不到原始資料的後半段（使用者回報，2026-10-25）★ 使用者回報，不計入計數
+
+使用者回報：AI 導師似乎不會查看原始資料。分支 `feat/tutor-source-text-coverage` → master／worktree/demo16。
+
+- [x] **確認**：導師（`POST /api/pdfs/:id/pages/:n/ask`）其實有附原始來源全文 `source.txt`，但只取前 12,000 字、其餘截掉，也沒有工具可讀。demo16 上 63 份有原始資料的簡報中 27 份超過上限；最近最常被問的 `fjJZMGHcD3`（論文，47,545 字）只送出前 25%，Ablation（第 27,393 字）、Conclusion（第 34,967 字）等段落導師完全看不到。沒有 `source.txt` 的簡報（一般 PDF 上傳、合輯）原始內容在各頁投影片文字裡，本來就有送。
+- [x] **取段**（`services/askSourceText.ts`）：放得下就全送；放不下時保留開頭約 3,000 字，其餘預算依序給「與學生問題（權重 3）及所在頁文字＋逐字稿（權重 1）最相關的段落」（英文詞＋中文雙字組、依稀有度加權）、它們的前後段、再從開頭往後接續。依原文順序排列、標「原文第 X–Y 字」，略去處標明範圍。預算維持 12,000 字（花費不變）。
+- [x] **工具**：唯讀工具新增 `search_source_text`（關鍵字搜尋全文，回最相關的 4 段與位置）與 `read_source_text`（依位置讀一段，最多 6,000 字），同樣以簡報擁有者帳號授權。導師提示改為：附上的內容找不到答案時必須先用這兩個工具查，查過仍沒有才可說教材沒提到。（腳本生成與頁面問答也拿得到這兩個唯讀工具。）
+- 實測：以 `fjJZMGHcD3` 真實原文，問消融實驗會挑到第 27,009 字起的 Ablation 段、問結論挑到第 34,546 字起的 Conclusion 段，預算用到約 11,950 字。
+- 測試：`ask-source-text.test.ts` 6 條（位置正確、短文全送、深處段落被挑中且保留開頭與順序、所在頁也會引導、查詢詞、搜尋）、`ai-tools.test.ts` 新增 1 條（搜尋／依位置讀、跨帳號擋下、沒有原始資料）；導師與相關測試 127/128，唯一失敗的 `prompt-language.test.ts`「every LLM call site consults the content language」在 master 上原本就失敗（`cutoutDetect.ts`、`cutoutPlacement.ts`、`pageElementsBeautify.ts`），與本次無關。demo16 已同步，後端自動重載。
+- 未做：沒有用真的模型實測它是否每次都會主動呼叫搜尋工具；也沒有處理原始 PDF 裡的圖表（只有抽出的文字）。
+
+## 作答證明 PDF 加入問答題照片（使用者要求，2026-10-22）★ 使用者要求，不計入計數
+
+使用者回報：問答題的照片沒有加入作答證明 PDF。分支 `feat/quiz-receipt-essay-photos` → master／worktree/demo16。
+
+- [x] **做法**：`EssayAnswerUploader` 的 `onUploaded` 改回報已上傳的照片檔（原本只回報張數），作答頁存在 `essayPhotosRef`；`buildReceiptLines` 在每題問答題的張數下方加入 `image` 行，`renderReceiptPdf` 改為非同步，先以 `createImageBitmap`（不支援時退回 `<img>`）解碼，等比縮放到內容寬度、最高約 760px（一頁約兩張），放不下就換頁，加淺色外框；解碼失敗的照片以「第 N 張照片無法放入 PDF」代替。
+- 只放「已上傳成功」的照片——拍了但沒按上傳的不算作答，也不放進證明。
+- 測試：`quizReceiptPdf.test.ts` 新增 2 條（照片緊接在該題之後且順序正確、`fitImage` 等比縮放），接線守門更新；相關 43/43、`tsc` 通過。無頭 Chromium 以直式＋橫式＋壞檔三張照片實際產出 PDF：直式接在題目下、橫式自動換到第 2 頁、壞檔顯示替代文字。demo16 已 fast-forward 並重建前端。
+- 未做：沒在 iPhone 實機確認大量高解析照片時的記憶體與產生時間（照片為作答頁 canvas 拍攝的 JPEG，通常 1–2 MP）。
+
+## iPhone 交卷後作答證明 PDF 不會下載、直接開成頁面（使用者回報，2026-10-22）★ 使用者回報，不計入計數
+
+使用者回報：完成測驗後，iPhone 不會自動下載作答證明，而是直接把 PDF 顯示成一個頁面。分支 `fix/quiz-receipt-ios-save` → master／worktree/demo16。
+
+- [x] **原因**：iOS 上所有瀏覽器都是 WebKit，`<a download>` 指向 blob URL 時不下載，而是在目前分頁顯示 PDF，作答頁被換掉。iOS 也不允許在非使用者點擊的時機（上傳完成的 callback）開分享選單，所以無法真正「自動」存檔。
+- [x] **修法**：新增 `lib/saveFileOnDevice.ts`（`isIosDevice` 含 iPadOS 偽裝成 Mac 的情況、`canAutoDownload`、`saveFileOnDevice`）。iOS 不自動下載，已完成／已鎖定畫面改顯示琥珀色醒目提示與大按鈕「儲存作答證明 PDF」：按下開分享選單（可選「儲存到檔案」）；不支援分享檔案時在新分頁開啟 PDF，不蓋掉作答頁；學生關掉分享選單就停在原頁。其他平台維持自動下載。交卷確認框的說明在 iOS 改成「請按按鈕儲存」。
+- [x] 順手修正上一輪 `beginProctorExemption` 回傳函式的型別（測試帶時間參數，`tsc` 報錯；當時型別檢查跑在寫測試之前）。
+- 測試：`saveFileOnDevice.test.ts` 1 條（iPhone Safari／Chrome、iPadOS、真 Mac、Android）、接線守門更新；相關 49/49、`tsc` 通過。demo16 已 fast-forward 並重建前端。
+- [x] **第二輪（使用者回報：按下按鈕後還是直接顯示答案）**：記錄顯示 00:31:28 iPhone 已載入新版、00:31:45 交卷，所以是走到了「分享不支援或失敗 → `window.open` 新分頁」的退路，在 iOS 上同樣只是把 PDF 顯示成頁面。改為：能分享檔案 → 分享選單（拿掉 `title`，iOS 可能改分享標題文字）；不能分享 → 在同一次點擊內用 `<a download>`（iOS 13+ Safari 會跳下載提示，存到「檔案 › 下載項目」）；分享失敗（非取消）時已失去手勢，提示「請再按一次」，下一次改走下載。不再開新分頁。按鈕下方顯示結果／錯誤名稱方便判斷。分支 `fix/quiz-receipt-ios-tap-download`（已 merge、demo16 已重建）。
+- 未做：沒有實機測試 iOS 分享選單；老師結束測驗時學生端會直接跳回簡報頁，iOS 在這條路徑上看不到儲存按鈕（其他平台照樣自動下載）。
+
+## 測驗中開啟相機拍問答題被當成離開頁面（使用者回報，2026-10-22）★ 使用者回報，不計入計數
+
+使用者回報：作答時按問答題的「開啟相機」會被監考視為離開頁面。分支 `fix/quiz-camera-not-leave` → master／worktree/demo16。
+
+- [x] **原因**：問答題用 `getUserMedia` 開後鏡頭，瀏覽器跳出相機權限提示時視窗會 blur，Android Chrome 還會退出全螢幕；`QuizProctorGate` 監聽 blur／visibilitychange／fullscreenchange，就把它當成學生離開。測驗沒開監考錄影時（如測驗 33）相機權限從沒請求過，第一次拍照必定跳提示。
+- [x] **修法**：新增 `lib/proctorExemption.ts`——作答頁自己發起的中斷可以申請豁免。`EssayAnswerUploader` 的 `getUserMedia` 包在 `withProctorExemption` 裡；豁免期間（最多 20 秒）與結束後 1.5 秒內，`handleLeave` 不記錄離開。豁免結束後監考元件重新檢查：頁面真的被切走（hidden 或沒有焦點）就照常開始計算；只是被退出全螢幕就嘗試回到全螢幕，沒有使用者手勢被拒時，改在學生下一次點畫面（例如按「拍照」）時回去。
+- [x] **防漏洞**：豁免有 20 秒上限，且只在相機請求進行中；權限提示開著的時候切走 App，結束後的重新檢查仍會計入離開。
+- 測試：`proctorExemption.test.ts` 4 條（期間與寬限、上限、拒絕權限也會通知結束、接線守門）；監考相關 18/18、`tsc` 通過。demo16 已 fast-forward 並重建前端。
+- 未做：沒有在實體手機上實測權限提示的事件順序（各家瀏覽器不同），靠「結束後重新檢查實際狀態」兜底。
+
+## 測驗進行中學生被自動踢出、再進入只看到「No saved quizzes yet」（使用者回報＋截圖，2026-10-21）★ 使用者回報，不計入計數
+
+使用者回報：進行中的測驗（demo16 `_X77oTTrEG`，測驗 33「簡報合輯 2026-10-12」，不公開、防弊關閉），唯一的學生不知為何自動退出，再次進入變成測驗頁的「Saved quizzes／No saved quizzes yet／Current role is follower」。分支 `fix/quiz-list-live-master-lease` → master。
+
+- [x] **時間線**（demo16 journal）：老師 19:23 join、測驗 33 開始，學生 19:26 share-join、19:27–19:28 作答；之後老師端沒有換頁（沒有 `POST /sync/state`），只有輪詢。20:00:11 學生端重新抓測驗清單後被踢出，20:00:20–20:00:42 重新進入 6 次都一樣；老師 20:01:18 從另一個分頁重新 join 才把租約寫回資料庫。
+- [x] **根因**：`GET /api/pdfs/:id/quizzes` 讓唯讀學生看到不公開測驗的條件是「master 在線且 active_quiz_id 是它」，但它讀的是資料庫 `pdf_sync_sessions.master_expires_at`。master 靠輪詢 `GET /sync/state` 續租時只更新記憶體，資料庫停在最後一次 join／換頁後 10 分鐘。所以老師開測驗後十分鐘不換頁，學生一重抓清單，作答中的測驗就從清單消失，`activeQuiz` 變成 null，作答畫面整個不見。
+- [x] **修法**：`sync.ts` 新增 `getLiveActiveQuizId(pdfId)`，從記憶體中的 session（同 `getSession`，沒有就從資料庫載入並檢查過期）取得目前進行中的測驗，測驗清單改用它。這是唯一一處在 `sync.ts` 之外直接讀 `pdf_sync_sessions` 的地方。
+- 測試：`quizzes.test.ts` 新增 1 條（資料庫租約過期但 master 仍在輪詢 → 學生仍看得到；master 離開 → 隱藏），修正前在「仍看得到」那步失敗；`quizzes` 與所有 `sync-*` 測試 77/77、後端 `tsc` 通過。
+- **demo16 已部署（使用者要求立刻部署，2026-10-21 20:11）**：fast-forward 後 `tsx watch` 沒偵測到變更，`touch backend/src/server.ts` 觸發重載，20:11:22 新行程監聽 5174。重啟前資料庫租約剛好過期（20:11:18），老師端分頁 20:11:29 自動重新取得主控權並重設測驗 33 為進行中；重啟會清掉記憶體中的測驗場次與進度，學生需重新進入。
+
 ## 自適應練習的題目沒有跟隨輸出語言（使用者回報＋截圖，2026-10-18）★ 使用者回報，不計入計數
 
 英文介面、英文簡報，自適應練習出的題目、選項卻是中文。
@@ -229,6 +299,18 @@
 - [x] **前端**：測驗歷史標題列「合併課後輔導」按鈕（僅 `is_owner`），完成後顯示合併筆數、未登入筆數、只做輔導的人數並重新載入記錄；每筆作答旁顯示「輔導 N 題・L3.8」徽章（滑過顯示合併時間），標題下顯示最近一次合併時間。
 - 測試：後端 `quiz-score-sheet` 新增 2 條（跨輪次最近 10 題落點＝3、非擁有者 403、未登入留空、快照不隨後續練習改變、重新合併更新為 3.2、沒練習記 0、不存在的測驗 404）並更新 3 條表頭斷言，連同輔導相關 81/81；前端純函式 1 條＋接線守門 2 條，相關 69/69；兩邊 `tsc`、`vite build` 通過。demo16 真實資料唯讀試算：`PnefnAntiK` 小考 26 人中 6 人有練習（2–56 題、L1.8–5），另 5 人只做輔導；`TNQ62wZM_z` 27 人中 2 人。
 - 未做：沒有自動合併（交卷或下載時自動更新）——使用者要的是「當時」的數字，所以保留成手動按鍵。
+
+## 測驗交卷自動下載作答證明 PDF、交卷前提醒未作答（使用者要求，2026-10-07）★ 使用者要求功能，不計入計數
+
+使用者要求：測驗時學生上傳答案後，自動把答案產生一個 PDF 下載到手機或電腦，讓學生當成上傳證據；有未作答的題目要先提醒學生確認再上傳。分支 `feat/quiz-answer-receipt-pdf` → master／worktree/demo16。
+
+- [x] **作答證明 PDF**（`frontend/src/lib/quizReceiptPdf.ts`）：交卷上傳成功後在前端用 canvas 以裝置字型繪製（中文不必嵌字型），每頁 A4 一張 JPEG，再用最小 PDF 結構（DCTDecode）包起來，不加新依賴。內容：測驗與簡報名稱、學號／姓名、伺服器收件編號與收件時間、本檔產生時間、場次與裝置代號、已作答題數、未作答題號、作答 SHA-256 指紋，以及每題題目、所有選項（選擇的以 [X] 綠色粗體標示）、問答題已上傳照片張數。檔名 `quiz-receipt-<測驗>-<學號>-<時間>.pdf`。
+- [x] **觸發點**：所有交卷路徑（完成作答、違規自動交卷、倒數結束、公布答案、老師結束測驗）都經過 `submitFollowerAttempt`，成功即自動下載；重試後仍失敗也會產生一份標明「上傳狀態：未確認」的 PDF，讓學生有東西交給老師。同一次作答只會下載一次（沿用既有的去重）。
+- [x] **已完成／已鎖定畫面**：顯示已下載的檔名與「下載作答證明 PDF」按鈕（自動下載被瀏覽器擋掉時可再按）。
+- [x] **交卷前提醒**：「完成作答並離開」的確認框列出未作答題號（選擇題看有無選項，問答題看是否已上傳照片——`EssayAnswerUploader` 新增 `onUploaded` 回報張數），改為琥珀色警告，按鈕變成「回去作答」與「確認，仍要交卷」；確認框也說明交卷後會自動下載 PDF。
+- [x] **順手修正**：作答中的學生原本看不到頁面訊息（`message` 只在編輯區顯示），上傳失敗的提示等於沒出現；現在作答區下方也會顯示。
+- 測試：`quizReceiptPdf.test.ts` 8 條（未作答判定、證明內容、未確認標記、Markdown 去除、換行、PDF xref 位移正確、指紋穩定、檔名）、`quizAnswerReceiptWiring.test.ts` 4 條；相關套件 46/46、`tsc` 通過。另用無頭 Chromium 實際跑 canvas 產出 3 頁 PDF，`pdfinfo` 讀取正常、轉圖確認中文、換行、分頁與頁碼正確。demo16 已 fast-forward 並重建前端（純前端改動）。
+- 未做：沒有在實體手機（iOS Safari／Android Chrome）上實測自動下載；iOS 可能改成開啟預覽，所以保留了手動下載按鈕。題目中的 LaTeX 以原始文字呈現（例如 `$\alpha$`），沒有排版成公式。
 
 ## 分步頁的字幕跑在語音前面（使用者回報，2026-09-20）★ 使用者回報，不計入計數
 
@@ -3107,6 +3189,9 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **全螢幕解析字型放大**（2026-09-23，使用者要求）：`QuizReviewFullscreen` 的解析文字由 `text-lg/sm:text-xl` 放大到與選項同級的 `text-xl/sm:text-2xl`，「解析」標籤與區塊內距一併放大。分支 `feat/quiz-review-larger-explanation`，已 merge 回 master 並同步到 `worktree/demo16`。
 - [x] **全螢幕點選項列出是誰選的**（2026-09-23，使用者要求）：`QuizOptionStat` 新增 `pickers`（每個選項依作答順序記下代碼，無代碼用登入名稱，都沒有為 null）；全螢幕講評點任一選項展開「選了這個選項的 N 人」代碼標籤（錯誤選項即答錯的人，紅；正解綠；匿名顯示「匿名」），再點收起、換題自動收起、無作答紀錄時不可點。分支 `feat/quiz-review-option-pickers`，已 merge 回 master 並同步到 `worktree/demo16`。
 - [x] **全螢幕每題分兩段**（2026-09-23，使用者要求）：進入每題先只顯示題目與選項（含正解與人數），解析區換成虛線提示；按「顯示解析」／→／PageDown／空白鍵才揭曉解析，再按一次才換下一題（新題再從隱藏開始）；← 先收起解析、再按回上一題（解析為揭曉狀態）。按鈕文字隨階段變成「顯示解析」／「下一題」。分支 `feat/quiz-review-two-stage`，已 merge 回 master 並同步到 `worktree/demo16`。
+- [x] **出題提示詞補上 LaTeX 說明**（2026-10-20，使用者回報 `XawAFaNBf6` 的題目沒有用 Markdown 渲染）：查證後渲染器正常，是題目資料本身只有純文字的 `A^T`、`x_p`、`n−r`——四條出題路徑（整份出題、修改、單頁單題草稿、課後輔導）的提示詞都沒說顯示端支援 Markdown／LaTeX。新增 `quizPromptFormat.ts` 的 `QUIZ_MARKDOWN_PROMPT`（數學一律 `$...$`／`$$...$$`、不要純文字上下標、JSON 內反斜線要跳脫）接進四條提示詞；編輯頁的選項與解析在含 Markdown／公式時顯示預覽（原本只有題目有）；課後輔導對話框的選項與解析改走 `MarkdownMath`。既有的題目不會自動改寫，需重新出題或用修改指示請模型改成 LaTeX。分支 `fix/quiz-prompt-latex-format`，已 merge 回 master 並同步到 `worktree/demo16`。
+- [x] **修改指示不再清掉參考答案／分數／頁碼**（2026-10-20，使用者回報改寫後問答題的參考答案不見了）：修改樣板與提示詞沒提 `reference_answer`，模型回傳改寫後的 essay 就不帶它，schema 補成空字串後整題覆蓋原題；自訂 `score` 與 `page_number` 同樣被清掉。修正：`keepUntouchedFields()` 在合併時沿用原題的參考答案、分數、頁碼（模型有給非空值才採用）；樣板補上 `reference_answer`，提示詞要求問答題連參考答案一起輸出、score／page_number 不用輸出。分支 `fix/quiz-edit-keep-reference-answer`，已 merge 回 master 並同步到 `worktree/demo16`。
+- [x] **學生換了分頁／瀏覽器後仍能重新進入測驗**（2026-10-20，使用者回報防弊關掉後學生出去仍進不來，查證後要求四項都做）：(1) 後端重進許可除了 client_id 也以學生代碼記（`quizReentryAllowedCodes`），狀態回應代碼相符即許可；同代碼的舊進度列併進新 client（離開紀錄合併、許可延續），老師名單一人一列；`GET sync/state` 接受 `user_code`，學生端輪詢帶上代碼。(2) 已結束畫面仍回報一次進度（固定 submitted:true），新 client 才會出現在老師名單。(3) 作答內容暫存 localStorage（`quizAnswersStorage.ts`，鍵 quizId:quizSessionId，先還原再寫入，測驗結束清除）。(4) PlayPage 以 sessionStorage 記住追隨者全螢幕與分享 token（`followerSession.ts`），回到沒帶參數的簡報網址仍自動全螢幕並導回測驗；自己退出全螢幕才清掉。分支 `fix/quiz-reentry-by-code`，已 merge 回 master 並同步到 `worktree/demo16`。
 - **未做**：沒有在瀏覽器實際操作過（本機資料庫沒有帶作答紀錄的測驗）；問答題只標示「不列入選項統計」，沒有做 AI 閱卷分數的分布。
 
 ## 學生離開測驗後回不到測驗中（使用者回報，2026-11-02）★ 使用者回報 bug，不計入計數
@@ -3134,6 +3219,258 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **AI 與人的對照**：相同處（看不見跨檔案的隱性契約、對真實情境想像不足、對剛寫的程式過度自信）；AI 特有（產出快所以坑累積快、每次對話沒有「被咬過」的記憶故須把記憶外化、文件漂亮不等於驗證過）；人特有（懶得寫測試與文件）。最後列出真正有效的六件事。
 - [x] **校正過的數字**：原稿把六月寫成「60 幾個 commit」，實際是 185 個（其中 26 個修 bug），已改並補上每月分布表——功能集中在 6–7 月，bug 一路修到 11 月。
 - 分支 `docs/quiz-pitfalls`（純文件），已 merge 回 master。
+
+## CGU Air 故障時自動改用下一個 LLM 供應商（使用者回報，2026-11-12）★ 使用者回報 bug，不計入計數
+
+使用者回報：檢查 CGU Air 現在是否有問題，有問題時自動使用下一個策略而不是停下來。
+
+- [x] **查證**：demo16 日誌 16:51–16:58 的「提示詞大綱對話」連續失敗，CGU Air 回 `503 Service Unavailable`（HTML 維護頁）。直接以帳號 `105666534953208121774` 的金鑰測 `gpt-6-luna`、`gpt-5.6-luna`、`gpt-6-sol`、`gpt-oss-120b`，全部 503——是 CGU Air 整個 gateway 暫停服務，不是單一模型。
+- [x] **根因**：`callChatJSON`／`streamChatText` 只在「永久性錯誤」（金鑰、額度）時切換，而且只切到手動設定的次要供應商；5xx 被視為暫時錯誤直接丟回。該帳號沒設次要供應商，所以停住，雖然伺服器有系統 OpenRouter 金鑰可用。
+- [x] **修正**（`services/openai.ts`）：新增 `llmFailoverChain`——依序為選定（或本次 run 已切過去的）供應商、次要供應商、再依 openrouter → openai → gemini → cgu-air 列出有金鑰者（帳號自己的金鑰優先，系統金鑰計入每週共用額度）。`isProviderUnavailableError`：SDK 重試後仍 5xx／429、連線錯誤與逾時、模型不存在（404）也會換下一個；使用者取消（`APIUserAbortError`）與格式驗證失敗不換。剛失敗的供應商 2 分鐘內排到最後，避免每個請求都先等 CGU Air 再失敗一次。換到別家時不沿用呼叫端指定的模型名；串流在已輸出文字後仍不切換。全部失敗時錯誤訊息列出每一家的原因。
+- [x] 測試：新增 `llm-auto-failover.test.ts` 3 條（錯誤分類、候選順序、以本機假伺服器讓 CGU Air 回 503 → 實際由 OpenRouter 回答且 CGU Air 進入冷卻），`llm-provider-failover.test.ts` 13/13、後端 tsc 通過。`provider-availability.test.ts`／`image-client-provider.test.ts` 有 5 條在 master 上同樣失敗（本機 `.env` 有系統金鑰），與本次無關。
+- 分支 `fix/llm-auto-failover`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（純後端，後端 17:04 自動重新載入）。
+- [x] **調整（使用者要求，2026-11-12）**：次要供應商之後只改用系統預設、受每週共用額度限制的 OpenRouter，不再自動挑 openai／gemini／cgu-air。`LLM_AUTO_FALLBACK_ORDER` 改為 `LLM_AUTO_FALLBACK_PROVIDER = 'openrouter'`；沒有任何 OpenRouter 金鑰時就不再往下試。若帳號自己設了 OpenRouter 金鑰，會用自己的（不計額度）。`llm-auto-failover.test.ts` 改為驗證只接 OpenRouter、無 OpenRouter 金鑰時不替代，3/3、既有 failover 13/13、後端 tsc 通過。分支 `fix/llm-failover-system-openrouter`，已 merge 回 master、同步 `worktree/demo16`（tsx watch 未偵測變更，以結束主行程完整重啟，17:09:44 上線）。
+- **未做**：圖片產生的 failover（`resolveImageProviderFailover`）仍只看次要供應商與永久性錯誤；CGU Air 圖片本來就由 `CGU_AIR_IMAGE_FALLBACK` 代替。其他直接呼叫 `getOpenAIClient` 的路徑（STT 等）未納入。
+
+## 二頁簡報花費核對：LLM 共用額度依 OpenRouter 回報金額計（使用者要求，2026-11-12）★ 使用者要求，不計入計數
+
+使用者要求：檢查剛產生的二頁簡報（`BGwrwes5_N`，09:11–09:13 UTC）花費是否正確，只用了 0.08 USD。
+
+- [x] **逐項核對**（帳號 `105666534953208121774`，CGU Air 503 期間，LLM 全部自動改走系統 OpenRouter）：
+  - LLM `openai/gpt-5.6-luna` 5 次（大綱對話、標題、兩頁講稿、整份改寫），共輸入 9,309／輸出 2,024 tokens。OpenRouter 牌價 $0.20／$1.20 每百萬 → 實際約 **$0.0043**；但該模型不在價格表，額度以備用價 $1.25／$10 計 **$0.0319**（高估約 7.4 倍）。
+  - 圖片 `openai/gpt-image-2` low ×2：額度用 OpenRouter 回報的 `usage.cost`，正確（約 $0.011–0.013）。
+  - 語音 OpenRouter `google/gemini-3.1-flash-tts-preview`，523 字、75.7 秒：額度計 $0.0384；牌價輸入 $1／音訊輸出 $20 每百萬、約 25 token／秒 → 約 $0.038，正確。
+  - 合計記入約 **$0.08**（與使用者所見相符），實際約 **$0.054**；多記的約 $0.028 全來自 LLM 估價。
+  - 系統 OpenRouter 金鑰今日（UTC）實扣 $0.3897，帳號本週額度 $0.3809；OpenRouter 只提供已結束日期的逐筆活動，無法再細分今天其他簡報。
+- [x] **修正**（`services/openai.ts`）：`TokenUsage` 新增 `cost_usd`，一般與串流回應都保留 OpenRouter 的 `usage.cost`（實測兩者都有）；`defaultSourceLlmCostUsd` 有回報金額就用回報值，沒有才用 token 估價——與圖片既有規則一致。回應日誌也因此帶有 `cost_usd`。
+- [x] **順手修**：冷卻期間排到前面的供應商成功後也設為本次 run 的固定供應商（日誌顯示冷卻剛過時第 1 頁講稿又先試 CGU Air，多等 6 秒）。
+- [x] 測試：新增 `llm-quota-reported-cost.test.ts` 2 條；`llm-auto-failover` 3、`llm-provider-failover` 10、`default-source-quota` 9、`image-fallback-quota` 7、`llmUsage` 8、`tts-quota-pricing` 5 全部通過，後端 tsc 通過。
+- 分支 `fix/llm-quota-reported-cost`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（純後端，17:18 自動重新載入）。
+- **未做**：已記入的多收約 $0.028 未回溯調整；工具呼叫多輪（tool rounds）時只計最後一輪的 usage，前幾輪的 token 與費用都沒計入。
+
+## 上傳 PDF 失敗：LLM 改走 OpenRouter 後產圖被送到沒有金鑰的 OpenAI（使用者回報，2026-11-12）★ 使用者回報 bug，不計入計數
+
+使用者回報：剛才上傳 PDF（`qaRqxrGaaF`，`2103.10626v2`，17 頁）失敗。
+
+- [x] **查證**：錯誤為 `OPENAI_API_KEY is not set — cannot call OpenAI`。流程：全文大綱先打 CGU Air 得 503 → 自動改走系統 OpenRouter，15 頁大綱成功（$0.0058，這次已依 OpenRouter 回報值計）→ 產第 1 頁圖時失敗。
+- [x] **根因**：`resolveImageTarget` 讓圖片跟著本次 run 實際使用的 LLM 供應商走；LLM 為 Gemini／OpenRouter 時圖片一律交給 OpenAI（舊規則）。帳號與系統都沒有 OpenAI 金鑰，於是 `ApiKeyMissingError`。原本 CGU Air 的圖片替代（→ OpenRouter）只在 LLM 仍是 CGU Air 時生效，自動切換後就不適用了。
+- [x] **修正**：圖片只因 LLM 是 Gemini／OpenRouter 才要送 OpenAI、而 OpenAI 沒有任何金鑰且 OpenRouter 有時，改用 OpenRouter（`openai/gpt-image-2`），系統金鑰照樣計入每週共用額度；有 OpenAI 金鑰時維持原規則。
+- [x] 測試：`image-client-provider.test.ts` 新增 1 條重現此情境，15/16 通過（失敗的「pinned Gemini／Qwen 無金鑰」在 master 上同樣失敗，本機 `.env` 有系統金鑰所致）；`image-fallback-quota` 7、`renderTextPagesHelpers` 8 通過，後端 tsc 通過。
+- 分支 `fix/image-follow-openrouter-failover`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測變更，以結束主行程完整重啟（17:29:18 上線）。
+- **未做**：`qaRqxrGaaF` 未代為重新產生（會再花費額度），需使用者重試。
+
+## 無語音頁的自訂動畫播到一半跳回第一點（使用者回報，2026-11-12）★ 使用者回報 bug，不計入計數
+
+使用者回報：`XWa9U7auJD`（空白簡報、1 頁、只有一個 custom-script 動畫：點沿 y=x² 移動，9.3 秒）播到一半又跳回第一點。
+
+- [x] **查證**：動畫程式本身正確（進度 `min(t/duration, 1)`）。在瀏覽器實測：該頁講稿為空、沒有音檔，但後端仍回傳 `audio_url`（`GET …/pages/1/audio` 為 404）。播放器每約 0.83 秒換 `?retry=` 重載音檔，每次重載瀏覽器都送出 `emptied` → `timeupdate@0` → `loadstart` → `error`；`<audio onTimeUpdate>` 把播放時間設回 0，動畫計時器下一拍又推回去，於是點反覆被拉回起點。是音檔失敗造成的。
+- [x] **根因一（後端）**：空白頁建立時就預先登記 `audio_path = pages/<uid>.m4a`（`blankPageRowPaths`），檔案從未產生；詳情 API 只看 `audio_path` 是否有值就給 `audio_url`。修正：`rowToDetail` 只在音檔實際存在（且非空）時才給 `audio_url`（`pageAudioExists`）。
+- [x] **根因二（前端）**：語音不可用時播放時間由動畫計時器推進，但 `onTimeUpdate` 仍照收。修正：`!currentPageAudioUsable` 時忽略 `timeupdate`。
+- [x] **連帶修正**：拿掉 `audio_url` 後，共用播放按鈕走「沒有語音」分支被停用，動畫反而無法播放。改為只有「沒有語音且沒有可播放動畫」才停用。
+- [x] 測試：`blank-deck.test.ts` 新增「空白頁在音檔存在前沒有 audio_url」，相關後端（blank-deck、mcp-pptx-tools、page-steps、step-script-edit）30/30；前端新增 `missingAudioTimeupdate.test.ts`，更新 `stepAudioWiring`／`playbackButtonWiring` 的條件，`pages/play` 200/200，前後端 tsc 通過。瀏覽器實測：`audio_url` 為 null、音檔不再重試，按播放約 9.2 秒由左端連續走到 (3.00, 9.00) 停住，中途截圖 (1.03, 1.07)，未再跳回。
+- 分支 `fix/missing-audio-resets-animation`、`fix/play-button-animation-only-page`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 18:54 自動重新載入。
+- **未做**：其他「`audio_path` 有值但檔案不在」的頁面（TTS 失敗或略過）同樣受惠於後端修正，未逐一盤點；音檔 404 時的無限重試（每 0.8 秒）本身沒有加上限。
+
+## CGU Air TTS 失敗時沒有改用 OpenRouter（使用者回報，2026-11-13）★ 使用者回報 bug，不計入計數
+
+使用者回報：剛生成的簡報 `utnkoIhzum`（帳號 `111891044144240617135`，TTS 選 `cgu-air`）全部 8 頁沒有語音，沒有自動改用 OpenRouter。
+
+- [x] **查證**：demo16 日誌每頁都是 `404 not_found: MercuryAPI_PJ_CGU 不支援 POST /v1/audio/speech`（CGU Air gateway 已不提供 TTS）。帳號有自己的 CGU Air、OpenRouter、OpenAI、Gemini key，沒有設定次要 TTS。
+- [x] **根因**：`ttsAutoFallbackProvider` 只在選定 provider「沒有 key」時替補；執行期 failover（`synthesizeAudio`）只切到「有設定」的次要 TTS。有 key 但呼叫失敗、又沒設次要時，沒有任何替補（LLM 在 11/12 已有 `LLM_AUTO_FALLBACK_PROVIDER`，TTS 沒跟上）。
+- [x] **修正**：新增 `ttsRuntimeFallbackProvider`。主要（及次要）用完重試仍失敗時，依 `TTS_AUTO_FALLBACK_ORDER`（openrouter → openai → gemini）找下一個有 key、還沒試過的 provider，帳號自己的 key 優先，並設為本次執行的 sticky provider；全部失敗時錯誤訊息列出每一次嘗試。另修正 log 的 `attempts` 一律寫成 10，改為實際嘗試次數。
+- [x] 測試：`tts-auto-fallback.test.ts` 新增 2 項（有 key 但執行期失敗仍會換 OpenRouter；跳過已試過的並以自有 key 優先），相關測試（tts-auto-fallback、cgu-air-tts）全過；backend tsc 通過。`provider-availability.test.ts` 有 4 項在 master 上本來就失敗（本機系統 `.env` 有 OpenRouter key 影響），與本次修改無關。
+- 分支 `fix/tts-runtime-auto-fallback`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 08:41 自動重新載入（只改後端，未重建前端）。
+- **未做**：沒有讓 `cgu-air` 一開始就直接換掉（仍會先失敗一次，404 很快）；講稿風格仍依原 provider 撰寫。`utnkoIhzum` 需要重新產生語音。
+
+## 學生沒切到 CGU Air 時圖片生成失敗不會自動切換（使用者回報，2026-11-13）★ 使用者回報 bug，不計入計數
+
+使用者回報：學生忘了把 provider 切到 CGU Air 時，失敗後不會自動改用備援。要求：只要失敗都自動切換。
+
+- [x] **查證**：demo16 當天上午十多份簡報（`M99utPJbLn`、`JKJlqSzKF5`、`ZmSsq4Lj7w`、`6VjlVm2BBU`…）都在「Text image generation」失敗：學生停在預設 OpenAI，OpenAI 欄位填的是 CGU key（`sk-mercu…`）或 MCP 網址 → `401 Incorrect API key`；另有 OpenAI 帳號 `429 You have no credits remaining`。LLM 已會自動切到 OpenRouter，TTS 上午已修，只剩圖片。
+- [x] **根因**：圖片 failover（`resolveImageProviderFailover`）只在「永久錯誤」時切到「有設定的次要 LLM」；沒設次要、429 no credits、或釘選了圖片供應商時都直接失敗。
+- [x] **修正**：新增 `failOverImageTarget`：除了取消之外，任何失敗都依序改試次要 LLM 對應的圖片 provider，再試 openrouter → openai → gemini 中有 key、還沒試過的（自有 key 優先），成功的設為本次執行的 sticky 圖片 provider（新增 `activeImageProvider`）。批次生成（`renderTextPagesWithLlm`）、重新生成（`regenerate`）、互動編輯（`withImageProviderFailover`）都改成一路試到成功或沒有可試的，全失敗時錯誤訊息列出每次嘗試。釘選圖片供應商也會自動替補。LLM 的 `shouldFailOverLlm` 也改為任何 provider 回的錯誤（含 400／404）都切換，只排除取消和本程式自己的 JSON 驗證錯誤。
+- [x] 測試：`image-client-provider.test.ts` 改寫 failover 測試（401 先試次要、429 再換 OpenRouter 並 sticky、取消不切、試完回 null；釘選時也會換），`llm-auto-failover.test.ts` 補 400／404／取消／JSON 驗證；相關測試（image-client-provider、llm-auto-failover、llm-provider-failover、tts-auto-fallback、render-text-pages、regenerate-image-*）通過，backend tsc 通過。`image-client-provider` 第 9 項與 `provider-availability` 4 項在 master 上本來就失敗（本機系統 `.env` 的 Gemini／OpenRouter key 影響），與本次無關。
+- 分支 `fix/image-auto-fallback`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 12:07 自動重新載入（只改後端）。
+- **未做**：已失敗的簡報不會自動重跑；學生把 CGU key 填進 OpenAI 欄位的設定本身沒有在設定頁提示（可考慮偵測 `sk-mercu` 前綴提醒）。另發現 `GET /api/pdfs/eH8EuXhcOk/export.h5p` 500：`Invalid character in header content ["content-disposition"]`（檔名含非 ASCII 字元），未處理。
+
+## PDF 頁數上限只限系統額度，超過時開始前先確認（使用者要求，2026-11-13）★ 使用者要求，不計入計數
+
+使用者要求：頁數上限只在使用系統 quota 時檢查，用自己 key 的不限制；但頁數超過時要一開始就告訴使用者會產生多少頁，確認後才開始產生。
+
+- [x] **起因**：demo16 `SYPLekMtGO`（53 頁）跑完轉圖、抽字、標題後才在寫講稿前失敗，訊息「PDF 頁數超過 LLM 處理上限 (50)，請聯絡管理員或分批上傳」。`OPENAI_MAX_PAGES` 是每週共用額度出現前的全站上限，連用自己 key 的帳號也擋。
+- [x] **修正**：新增 `services/pageCap.ts`：`systemQuotaPageCap` 只在帳號的主要 LLM provider 沒有自己的 key 時回傳上限。`POST /api/pdfs/:id/start` 在開工前檢查 PDF 頁數（TXT／YouTube／文件模式頁數要等 AI 分頁，不檢查）：系統額度且超過 → 400 `PAGE_LIMIT_EXCEEDED`（訊息含頁數與上限、提示刪減／分批或填自己的 key）；自己的 key 且超過 → 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，帶 `confirm_page_count: true` 重送才開始。pipeline 的檢查保留為系統額度的後備（舊簡報重試、之後移除 key）。前端「設定生成風格」對話框收到 409 時在按鈕上方顯示確認框（「這份 PDF 有 N 頁，將產生 N 頁投影片與講稿…」），按「確定產生」以同樣設定重送；MCP `define_prompt` 新增 `confirm_page_count`。
+- [x] 測試：新增後端 `start-page-cap.test.ts` 4 條（系統額度擋下且確認也不放行、自己 key 先 409 確認後 202、未超過直接開始、`systemQuotaPageCap`），既有 `start-host-mode` 通過；前端 `startPageConfirm.test.ts` 3 條＋`PromptModal.scroll`／`common` 共 14/14；前後端 tsc 通過。
+- 分支 `feat/page-cap-system-quota-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入。
+- **注意**：`accountHasOwnProviderKey` 只看欄位非空，帳號 `106613003945100057951`（就是 53 頁那位）的 CGU Air 金鑰存成 51 個「●」遮罩字元，會被當成「自己的 key」而只要求確認、不會擋。設定頁把遮罩值存回去的 bug 尚未處理。列表卡片在 `progress_step` 非空時不顯示失敗提示，也未處理。
+
+## 同步測驗課堂壓力模擬：找出測驗還可能失敗的原因（使用者要求，2026-11-13）★ 使用者要求，不計入計數
+
+使用者要求：寫測試程式用瀏覽器模擬 40 人以上同時作答，混合退出、重新進入、長時間 idle、斷線後重連等意外，找出 quiz 還可能失敗的原因。
+
+- [x] **模擬程式** `e2e/specs/quiz-classroom-stress.spec.ts`（Playwright，獨立後端／DB／假 LLM，不碰 demo16）：每位學生獨立 browser context、各自登入，老師以 API 操作（主控續租、開始／結束、允許重進）。情境輪流分配：正常、idle 70 秒、作答中斷線 40 秒、交卷那一刻斷線、重整、關分頁再開（新 client_id）、短／長離開、沒設代碼、晚到、同一人開兩個分頁、老師結束時還沒交卷。結束後以伺服器作答紀錄與老師名單逐人核對，報告寫到 `e2e/artifacts/<run>/quiz-stress-report.md`。另有 API 探測：學生能否自行取得重進許可。預設跳過，`E2E_STRESS=1` 才跑；`E2E_QUIZ_STUDENTS`、`E2E_QUIZ_PERSONA`（只跑某情境）、`E2E_QUIZ_DEBUG`（開前端 debug log）。
+- [x] **45 人實跑**（2.6 分鐘）：45 人都有作答紀錄、老師名單 45 列、後端 0 個 error；idle、作答中斷線、重整、關分頁重開、沒設代碼、晚到、老師結束時未交卷都正確（紀錄筆數 1、逐題與實際勾選一致）。
+- **找到的問題**（皆已重現，未修）：
+  1. **交卷後可在第二個分頁重考**（嚴重）：同一學生開兩個分頁，在 A 交卷後 B 仍停在規則畫面，按「開始測驗」可再作答並交卷——5/5 重現，伺服器存 2 筆（不同 client_id），最後一筆全對 100 分。原因：gate 只在 sessionKey／allowReentry 變動時讀 localStorage 的完成旗標；後端作答以 `(session_id, client_id)` 為鍵、不檢查同代碼是否已交卷。
+  2. **學生能自己給自己「允許重新進入」**（嚴重）：`POST /sync/quiz/progress` 只要求呼叫者是 follower，學生用自己的登入送 `reentry_allowed:true` 就會把自己的 client_id 與代碼加入許可，被鎖卷後可自行解鎖。探測測試重現。
+  3. **按「返回全螢幕繼續作答」後 0.9 秒內再離開，整次離開不計**：`enterFullscreen` 設 900 ms 的 `GRACE_MS`，`handleLeave` 在寬限內直接 return（不記 awaySince），之後離開多久都不會計違規、也不鎖卷。20 人全跑離開情境：第三次離開前間隔 ≤0.8 秒的 11/11 沒被計入、≥0.9 秒的 9/9 正確鎖卷。
+  4. **交卷那一刻斷線：畫面顯示「你已完成作答」但伺服器沒有紀錄**：前端重試 3×1.5 秒後放棄，完成旗標已設，連回網路也不補送；只有分頁一直開著、等到老師按「結束」或「顯示答案」時才補送（45 人實跑 5/5 都在老師結束那一刻才寫入）。小規模試跑時則完全遺失。學生若交卷後關掉分頁，作答就沒了。
+  5. **分享連結進來的學生，播放頁從不輪詢同步狀態**（45/45）：`syncEnabled` 在 detail 載入前就為 true，輪詢 effect 跑時 `syncClientIdRef` 還是空的就 return；之後 join 設好 ref，但 effect 的相依（`syncRole` 仍是 'follower'）都沒變，不會再跑。結果學生看不到老師換頁、測驗開始時也不會被自動導向測驗頁（也不會出現「回到測驗」按鈕），只能自己點進測驗頁。demo16 11/3 那堂課一小時約 56k 次 sync/state，量級符合測驗頁的 1.2 秒輪詢而非播放頁的 0.25 秒，與此一致。
+  6. 重整（嚴格模式）後被鎖的畫面寫「因多次離開測驗畫面，系統已自動交卷」，但學生只是重整、也沒有被交卷——訊息誤導。
+- [x] 順帶：本機 `node_modules` 的 `playwright`／`@playwright/test` 漂到 1.62.1 而 `playwright-core` 仍是 1.60.0，worker 一出錯就崩潰（`filteredStackTrace is not a function`）。以 `npm install --no-save playwright@1.60.0 @playwright/test@1.60.0` 還原成 lockfile 的版本（未改 package.json／lockfile）。
+- [x] 順帶修正：上一個工作新增的 `frontend/src/lib/api/startPageConfirm.test.ts` 不過 strict tsc（`noUncheckedIndexedAccess`），而前端 build 會先跑 `tsc --noEmit`，等於 demo16 下次重啟重建前端就會失敗。已修正（分支 `fix/page-confirm-test-types`），merge 回 master 並同步 demo16。
+- 分支 `test/quiz-classroom-stress`（只有測試檔，預設跳過），以 `--no-ff` merge 回 master。**上述 6 個問題尚未修正**。
+
+## 同步測驗可靠性與防弊：逐一修正壓力模擬與討論找到的問題（使用者要求，2026-11-14）★ 使用者要求，不計入計數
+
+使用者要求：作答中因手勢回到上一頁時自動導回測驗頁並載回答案；檢討做法與漏洞後，把所有發現的問題寫成單獨文件並逐一修正；另加「作答中的答案存到伺服器，沒交卷也有部份答案，結束測驗時自動提交」。問題清單、做法、各組驗證與仍存在的限制見 [docs/quiz-robustness-fixes.md](docs/quiz-robustness-fixes.md)。
+
+- [x] **A 伺服器為準**（`fix/quiz-server-authority`）：重進許可限老師（#1）；一人一份作答、`quiz_attempt_submitted`、第二分頁即時切換（#2、#3）；作答草稿表與 API，場次結束自動提交（#16）。
+- [x] **B 斷網**（`fix/quiz-offline-submit`）：交卷佇列與補送（#5、#6）、監考區塊內離線／待上傳橫幅（#14）、連線恢復補報（#15）、錄影上傳重試（#7）；#8 查證後端接受結束後送到的作答。
+- [x] **C 作答鎖**（`feat/quiz-navigation-lock`）：作答中 App 路由固定渲染測驗頁、守門歷史紀錄、Navigation API 取消返回（#9）；關掉下拉重整、離開前確認（#10）；鎖卷訊息分原因（#11）。#12 為平台限制，不修，見文件。
+- [x] **D**（`fix/quiz-grace-and-play-polling`）：全螢幕寬限內的離開改為寬限結束時重新檢查（#4）；分享連結學生的播放頁輪詢（#13）。
+- [x] **F 新發現 #18**（`fix/quiz-share-token-requests`）：私人簡報經分享連結進來的學生，測驗頁請求沒帶分享 token 而無法作答；fetch 層自動補上。
+- [x] **E**（`refactor/quiz-answer-storage`）：合併兩套作答暫存（#17）。
+- [x] **收尾**（`fix/quiz-lock-not-overridden`）：壓力模擬抓到 A 組造成鎖卷畫面被蓋成「已完成」，已修。
+- 驗證：後端新測試 5/5＋相關既有 11 檔全過；前端測驗相關 166＋守門測試全過、`tsc` 通過；新 e2e `quiz-navigation-lock.spec.ts` 4/4（作答鎖與 #13 的測試在拿掉修正時會失敗，確認測得到）；45 人課堂壓力模擬 0 個發現。
+- 未做：iOS／Android 實機驗證（上一頁手勢、`overscroll-behavior`、`beforeunload`）；匿名（沒登入也沒代碼）學生仍無法跨分頁辨識；一題未答就被鎖卷的學生清掉瀏覽器資料可重新開始。
+
+## AWS Device Farm 實機測試（使用者要求，2026-11-14）★ 使用者要求，不計入計數
+
+使用者要求：設定 AWS Device Farm 來做測試（補上一節「未做：iOS／Android 實機驗證」）。使用者選擇：目標 demo16＋專用測試帳號、本機以 client-side Appium 驅動遠端手機、AWS 憑證由使用者自己 `aws configure`。
+
+- [x] **測試套件 `devicefarm/`**（`feat/devicefarm-real-device-tests`）：建立遠端操作工作階段 → 取 `endpoints.remoteDriverEndpoint` → WebdriverIO 控制 Android Chrome／iOS Safari 當學生；老師端（建測驗、開始／結束、讀作答）在本機直接打 demo16 API。情境 `nav-lock`（系統返回鍵／iOS 左緣右滑、連按、改網址、伺服器草稿、交卷後解除）、`pull-refresh`（實機下拉）、`teacher-end`。真實手勢走 NATIVE_APP context。專用帳號 `devicefarm-teacher`／`devicefarm-student-*` 以 demo16 的 session 金鑰在本機簽 cookie（不進 repo、不上傳 AWS）；建立的簡報每個情境結束必刪，`npm run cleanup` 另停掉遺留工作階段並刪遺留簡報；Ctrl-C 先停工作階段。最小權限 [iam-policy.json](devicefarm/iam-policy.json)、[README](devicefarm/README.md)。AWS CLI v2 裝在 `~/.local/bin/aws`。
+- 驗證：`tsc` 通過；`npm run test:local`（本機 Chrome 行動版模擬）對 demo16 17/17 通過，結束後測試帳號名下 0 份簡報；沒有憑證時 `devices`／`run` 給出設定提示並結束。
+- [x] **AWS 帳號**（2026-11-14）：使用者設定 profile；先是 Access Key ID 填成使用者名稱，再來帳號所屬 AWS Organizations 的 SCP 明確拒絕 devicefarm（IAM 政策蓋不過），使用者於管理帳號放行後可用。
+- [x] **實機執行與修正**（`fix/devicefarm-ios-safari-navigation`）：iOS 27 上 Device Farm 的 Appium（2.11.5／xcuitest 9.10.5）`url()` 送 `Page.navigate` 被拒、停在 about:blank → 改用 `location.href`／網址列輸入，`location.reload()`，設定 script 逾時；Appium 左緣右滑**不會**觸發 Safari 上一頁，造成上一頁檢查假通過 → 每情境先校正，無效改按 Safari 返回鍵；未登入首頁自動導向 Google 與寫 cookie 搶時間（Pixel Tablet 失敗）→ 先在 `/api/health` 寫 cookie；新增平板 `android-tablet`／`ios-tablet`；記錄是否進入全螢幕；工作階段一建立就登記（中斷時連排隊中的也停掉）。
+- 實機結果：Pixel 10（Android 17）21/21；iPhone 18 Pro Max（iOS 27）作答鎖 15/15＋下拉 3/3＋老師結束 2/2；iPad 2022（iPadOS 27）18/18；Pixel Tablet（Android 17）作答鎖 16/16＋下拉 3/3＋老師結束 2/2。結束後無遺留簡報與工作階段。10 個工作階段共 108.98 裝置分鐘（iOS 每輪 15–19 分鐘，大多是停止階段）。
+- [ ] **實機發現：Android 返回鍵先退出全螢幕**：作答中按返回鍵不會換頁（作答鎖有效），但會先離開全螢幕，學生看到「你已離開測驗畫面」10 秒倒數，需按「返回全螢幕繼續作答」。10 秒內回來不計違規。是否要讓這種情況不出現警告，待使用者決定。
+- [ ] **實機發現：iPhone 與 iPad 都沒有進入全螢幕**：iPhone Safari 本來就不支援元素全螢幕；iPad 應支援，可能是只呼叫了標準 `requestFullscreen` 而沒用 `webkitRequestFullscreen`，待查。iOS 上因此沒有「離開全螢幕」的監考訊號。
+- [ ] **新發現**：新帳號第一次登入時，測驗頁上先跳出「要現在設定 API key 嗎？」提示，蓋住測驗規則與「開始測驗」按鈕——第一次登入就來考試的學生也會遇到（測試腳本目前先按「暫時不設定」）。未修。
+
+## 老師開始測驗後離開頁面（使用者詢問，2026-11-15）★ 使用者回報 bug，不計入計數
+
+使用者詢問「老師打開測驗後離開頁面會有問題嗎？」，並要求修正及以瀏覽器測試：打開測驗、數位學生進入後老師離開畫面，超過十分鐘後讓學生離開再進入或重新整理。
+
+- [x] **修正**（`fix/quiz-teacher-away-visibility`）：老師離開不會結束測驗，但測驗清單判斷「正在進行」要求老師主控權未過期（10 分鐘）。老師關分頁／切別份簡報／休眠超過 10 分鐘，非公開測驗就從學生清單消失，學生切回分頁、重整、重開或晚到時畫面變成「尚未儲存測驗」，題目不見也無法交卷。改為測驗進行中一律視為進行中（`getLiveActiveQuizId`），與學生重新加入的判斷一致。主控權租約可用 `SYNC_MASTER_TTL_MS` 縮短（只給測試）。docs/quiz-robustness-fixes.md #19。
+- 驗證：後端 `quizzes.test.ts` GET /quizzes 相關 10/10（新增老師離開過租約的測試）；新 e2e `quiz-teacher-away.spec.ts`（老師用瀏覽器開始測驗後關分頁；5 位學生：留在原頁、切走 3 秒、重整、關分頁重開、晚到）——修正前切走回來的學生題目消失（重現），修正後 30 秒租約版 1.5 分鐘通過、**真實 10 分鐘租約版（離開 645 秒）11 分鐘通過**；重整／重開的學生依嚴格規則鎖卷，老師回來按「允許重進」後接續原答案，5 人各 1 筆正確作答，0 個 JS 例外。
+- [x] **考試時間**（`feat/quiz-exam-duration`，使用者決定：預設二小時）：每份測驗新增「考試時間（分鐘）」（`exam_duration_minutes`，預設 120、1–1440），按「開始測驗」起算、結束時刻存在同步場次（`quiz_ends_at`，重啟後仍有效）；時間到伺服器自動結束測驗，效果同老師按「結束」（清掉測驗欄位、草稿自動提交），每 15 秒檢查一次，沒人輪詢也會結束。老師的學員名單與學生作答畫面顯示結束時刻。草稿查詢加 rowid 作為同毫秒的次排序。
+- 驗證：後端新增 `quiz-exam-duration.test.ts` 4 項，相關測試（quiz-exam-duration、quiz-server-authority、quizzes、sync-*）逐檔執行 82/82 ×3；前端 i18n／測驗相關 165/165；新 e2e `quiz-exam-duration.spec.ts`（UI 預設 120、改 1 分鐘存檔、開始後老師離開，時間到留在頁面的學生被帶回播放頁、關掉分頁的學生草稿自動提交）通過，回歸 e2e 老師離開／作答鎖 6/6。
+- 附註：後端測試檔平行執行時共用 `data/test.db`，任三個檔同時跑就會偶發失敗（修改前的程式也一樣，例如 quiz-server-authority＋quizzes＋quizEssayGrading），單檔或 `--test-concurrency=1` 穩定。
+
+## 考場驗證碼：防止遠端作答（使用者要求，2026-11-15）★ 使用者要求，不計入計數
+
+使用者要求：開考後老師測驗頁右方改成顯示 QR code（考試連結）和一個六位數字，學生要輸入這個數字才能按開始考試，數字每二分鐘換一次，防止有人從遠端進來考試；同時顯示現在時間，時間和數字用較大的字體。
+
+- [x] **實作**（`feat/quiz-access-code`）：測驗設定新增「開考時需要考場驗證碼」（`require_access_code`，預設開，遠距上課可關）。開考後老師右側改為考場畫面：唯讀分享連結的 QR code、六位數驗證碼（72px）、現在時間（60px，每秒更新）、換碼倒數與考試結束時刻，可切回題目編輯。驗證碼＝HMAC(伺服器金鑰, 場次 id, 2 分鐘時段)，不另存、重啟不變；接受目前與上一時段的碼。學生規則頁需輸入六位數才能按開始，伺服器驗證通過記在 `quiz_access_grants`（同帳號換分頁也算）；未驗證者送草稿／交卷一律 403（直接打 API 也擋）；輸錯每人 8 次、每 IP 40 次後要等換碼。驗證碼只有擁有者能讀，學生的同步狀態只帶「需要／已驗證」。
+- 驗證：後端新增 `quiz-access-code.test.ts` 5 項，相關測試逐檔 101/101；前端 i18n／測驗相關＋新 wiring 測試全過；新 e2e `quiz-access-code.spec.ts`（老師右側 QR／驗證碼／時鐘、字級、切換編輯；學生沒輸入或不足六位不能按、錯碼被拒、正確碼可作答交卷；遠端直接打 API 草稿／交卷／讀碼都 403；換碼後新舊碼都可用）——20 秒換碼版與真實 2 分鐘換碼版都通過；回歸 e2e 考試時間／作答鎖／老師離開 7/7。既有 e2e 與 Device Farm 測驗改為建立時關閉驗證碼。
+- [ ] **待辦**：Device Farm 實機尚未跑驗證碼情境（手機輸入六位數、QR 掃描）。
+- [x] **延長 30 分鐘按鍵**（`feat/quiz-exam-extend`，使用者要求）：`POST /sync/quiz/extend`（擁有者、測驗進行中），結束時刻往後 30 分鐘（從現在起最多 24 小時）並寫入資料庫；按鈕在考場畫面結束時刻旁與學員名單「自動結束」旁，學生畫面經輪詢同步更新。驗證：後端延長測試（學生 403、未開考／時間已到 409、資料庫同步）；e2e「老師按延長 30 分鐘」兩個位置各 +30 分、學生畫面同步。
+- [x] **修正：考場畫面驗證碼不會換**（同分支）：重抓排程綁在 `expires_at` 變化上，同一時段內重抓後排程停止，畫面停在舊碼、約 4 分鐘後學生輸不進去。改為每次抓完都排下一次（換碼時刻、最多 15 秒）。由 e2e 真實 2 分鐘換碼檢查抓到（先前通過是剛好在換碼前開始）；加 wiring 測試防回歸。
+- [x] **學生離開畫面時老師名單換底色**（`feat/quiz-away-highlight`，使用者要求）：學生最後一筆離開紀錄尚未返回且未交卷時，老師學員名單該列改為玫瑰紅底色＋紅框並標「離開畫面中」，回來後恢復。驗證：`isStudentAway` 單元測試、前端 tsc；新 e2e `quiz-away-highlight.spec.ts`（切走時該列 `data-away` 與底色改變、另一位不變，回來後恢復）通過。
+- [x] **修正：學生明明回來了，老師端仍顯示「尚未返回」**（`fix/quiz-leave-return-lost`，使用者回報）：(1) 回來時的「已返回」回報只送一次，失敗（手機從背景切回、網路未恢復）就丟掉，之後的進度回報也不帶離開紀錄 → 改為失敗以退避重送（最多 12 次），一般進度回報也帶最新離開紀錄；(2) 監考元件的事件 effect 依賴會隨測驗頁 callback 變新的 handleLeave／handleReturn，離開期間一重繪就重掛事件並清掉離開狀態，回來被略過、寬限違規也不計 → 改用 ref 呼叫、只依 phase；離開期間被鎖卷時回來仍補上返回時間。驗證：e2e `quiz-away-highlight.spec.ts` 新增「回來時回報失敗一次」情境（修正前失敗、修正後通過）；回歸 e2e 作答鎖／老師離開／考試時間／考場驗證碼 7/7；前端相關測試通過（順帶修正 `proctorExemption.test.ts` 過時的 regex）。
+- [x] **學員全螢幕一屏顯示 50 人**（`feat/quiz-students-fullscreen-dense`，使用者要求）：全螢幕名單由兩欄改為自動排滿欄數（每卡至少 10.5rem：1280 寬 7 欄、1920 寬 10 欄）；名字獨佔一行完整顯示（可換行、不截斷）；進度條縮到最寬 3rem；「離開畫面中」與離開次數併到名字那一行（離開時間清單改為滑鼠提示）；標題區縮小。驗證：新 e2e `quiz-students-fullscreen.spec.ts`（API 模擬 50 位學生，含長名字、離開紀錄、離開中，1280×720 與 1920×1080 都在一屏內、名字未截斷、進度條 ≤ 48px）通過；離開底色 e2e 通過；前端相關測試 47/47、tsc 通過。
+- [x] **修正：離開後重新載入被鎖，老師允許重進、學生回來後仍顯示「尚未返回」**（`fix/quiz-leave-closed-on-reload`，使用者回報）：舊頁面留下的未返回離開不會有人補。進度回報改帶 `page_loaded_at`（作答頁打開時刻），伺服器把更早開始、仍未返回的離開以該時刻補上返回時間（`closeLeavesBeforePageLoad`），新頁面自己的離開不受影響。驗證：後端單元測試＋相關 3 檔 17/17、前後端 tsc；e2e `quiz-away-highlight.spec.ts` 新增此情境（修正前失敗、修正後通過），已列入 e2e 測試並記入 docs/quiz-robustness-fixes.md #21。
+- [x] **60 人同時上線考試模擬（demo16 進行中的測驗 76）**（`test/live-quiz-load`，使用者要求）：新增 `e2e/scripts/live-quiz-load.ts`，兩輪各 60 位學生（LT-11～LT-130，30 秒內陸續進場，手機尺寸、Chrome 假相機）經分享連結→自動進測驗→考場驗證碼→作答→交卷：兩輪都 60/60 完成、伺服器 60 份無重複、0 個 JS 例外、0 個超過 3 秒的 API。
+- [x] **學生看到完成畫面後關分頁會遺失監考錄影 → 上傳進度與請勿關閉提示**（`fix/quiz-upload-progress`，使用者要求）：上傳改用 XMLHttpRequest 回報進度。交卷後錄影上傳中，畫面頂端固定顯示「監考錄影上傳中 NN%，請勿關閉此頁面」（另有重試倒數、失敗提示），上傳中關頁瀏覽器會確認，傳完完成畫面顯示「已上傳，可以關閉」。問答題拍照：拍了沒上傳提醒按上傳；上傳中顯示進度條與「請勿關閉頁面」，傳完後顯示伺服器處理中。驗證：新 e2e `quiz-upload-progress.spec.ts`（限速 40 KB/s 看到百分比上升、關頁確認、傳完提示；拍照提醒與進度）；前端相關 144/144；回歸 e2e 9/9。
+- [x] **XHR 上傳沒帶分享 token：分享連結進來的學生錄影與拍照上傳全部 403**（`fix/xhr-upload-share-token`，60 人重跑時發現，上一項造成的回歸）：`installShareTokenFetch` 只包 fetch，上傳改用 XMLHttpRequest 後沒有 `x-makeslide-share-token`；私人簡報經分享連結作答的學生錄影 0/60。`postFormWithProgress` 改為自己帶 token。驗證：新單元測試 `uploadShareToken.test.ts`（修正前 2/3 失敗）；demo16 60 人重跑：前端完成 60/60、伺服器交卷 60 份且每份 5 題齊全、畫面與伺服器不一致 0 人、錄影 60/60（完成畫面後 0.5～1.0 秒傳完）、老師名單 60 人皆「已交卷 5/5」。
+- [ ] **待修：前端主程式未壓縮**：`index-*.js` 2.1 MB 以未壓縮傳送，60 人同時開頁中位 12.6 秒、最慢 23 秒。
+- [ ] **待清：測試資料**：測驗 76 該場次有 LT-01、LT-02、LT-11～LT-135、LT-141～LT-200 的交卷紀錄與錄影（共 187 人），待使用者決定是否刪除。
+- [x] **修正：60 人同時作答時交卷少題、老師名單顯示作答中**（`fix/quiz-attempt-stale-snapshot`，使用者回報）：交卷快照每次改答案都先 await 代碼查詢（兩個 API）才寫入，回應慢時亂序完成、舊快照蓋新快照，交卷送出舊答案（60 人中 33 人少 1～4 題，學生畫面全部答完）；代碼查詢還沒回來時快照是空的，交卷直接略過。進度回報同樣亂序，交卷前的舊回報晚到把名單翻回作答中。修正：答案同步寫入快照、代碼每場查一次；進度回報依序送出；伺服器有正式作答就維持已交卷，交卷本身也把名單標成已交卷。驗證：後端新測試＋e2e `quiz-submit-latest-answers.spec.ts`（代碼查詢延遲 0.3～3 秒）修正前皆失敗；回歸 e2e 13/13；demo16 上 60 人重跑：交卷與畫面不一致 0 人、名單 60 人皆 5/5 已完成。
+- [x] **修正：老師離開超過 10 分鐘後伺服器重啟，進行中的測驗被結束**（`fix/quiz-survives-restart-with-expired-master`，部署時在 demo16 實際發生）：重啟後第一次從 DB 還原場次時，`clearPersistedMasterIfExpired` 因主控權租約過期連 quiz_mode／active_quiz_id 一起清掉，學生 share-join 409、草稿未自動提交。測驗進行中改為保留場次。新後端測試修正前失敗；sync／quiz 相關 35 個測試檔全過。測驗 76 已因此在 12:50 被結束，需要時請老師重新開始。
+- [x] **壓測工具**：`e2e/scripts/live-quiz-setup.ts`（`test/live-quiz-setup`）以 loadtest-teacher 建立測試簡報、複製測驗設定並開考，跑完 `--cleanup` 刪除，不動真實測驗；`live-quiz-load.ts` 加入「交卷內容與畫面不一致」檢查。
+- [x] **Device Farm 拍照上傳情境 `essay-photo`**（`test/devicefarm-essay-photo`，使用者要求）：開啟 App 內相機、按系統權限對話框、拍兩張、上傳；權限對話框不算離開；老師端拿得到照片。Pixel 11 Pro XL（Android 17）實機：按了「Allow this time」→「While using the app」、相機 480×640 有畫面、沒有離開倒數或鎖卷、上傳成功、老師端 2 張 JPEG、無離開紀錄（照片全黑：機房手機鏡頭被遮住）；開相機時會退出全螢幕。iPhone 18 Pro Max：腳本校正上一頁時退回 /api/health，沒進到測驗（已修腳本，未重跑）。
+- [ ] **待辦：Device Farm iPhone 重跑 `essay-photo`**（約 15～19 裝置分鐘）。
+
+## 從試卷 PDF 新增測驗（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：在「自動測驗生成」頁新增「從 PDF 新增測驗」——自動把 PDF 分題，逐題依單選／多選／問答加入測驗；後續要求「提供依原配分的選項，不要更改原始配分」。
+
+- [x] **後端**：`POST /api/pdfs/:id/quizzes/import-pdf`（`routes/pdfs/quiz-import-pdf.ts`、`services/quizFromPdf.ts`）。PDF 限 20 頁、20 MB；每頁同時給 LLM 文字層（pdfjs）與頁面圖片（pdftoppm 100 dpi → JPEG），掃描卷與公式亂碼的文字層也能分題。提示詞要求依原卷順序、不增不漏；題型參考全卷作答說明（例：「除了標單選的外都是多選」）；有 (a)(b) 小題且各自配分時拆成獨立題並保留共用敘述；選項去掉 (A)/B./Ｃ、代號（`stripOptionLabel`，`1.5` 這類小數不會被誤刪）；選項保留原順序不打亂；有答案卷照答案卷，沒有就由 AI 作答並回傳 `ai_answered_ids`；配分照原卷回傳不換算。不存檔，題目回到編輯器由老師確認後儲存。
+- [x] **前端**：測驗編輯器新增「從 PDF 匯入題目」按鈕＋配分選單（依原卷配分（不更改，預設）／換算成 100 分／平均分配，`lib/quizPdfImport.ts`）。題目接在現有題目後面（取代空白的預設題、id 不重複），標題仍是預設時改成試卷名稱；訊息列出 AI 判斷答案的題號、超過 50 題的提醒。
+- [x] **滿分可超過 100**：每題都有自訂分數時，測驗滿分＝各題加總（如 115），存檔不再拒絕；只有部分題目有分數時維持「其餘平分 100 分、加總不得超過 100」。作答分數上限、成績單合計改夾在 `quizFullMark`，作答後的總分顯示改為「{score} / {滿分}」，分數超過的錯誤訊息說明兩種規則。舊測試（加總 160 被拒、夾到 100）改為部分題目有分數的情境。
+- [x] 測試：後端新增 `quiz-import-pdf.test.ts`（分題正規化、選項代號、配分照原卷、50 題上限、路由送出每頁文字＋圖片、403、超過 20 頁 422 且不呼叫 AI、115 分可存、部分有分數超過 100 被拒、成績單不砍到 100），相關（quizzes、quiz-score-sheet、quizScoring*、quiz-results-csv）66/66；前端新增 `quizPdfImport.test.ts`，quiz／i18n 相關 125＋86 通過；前後端 tsc 通過。
+- [x] **實測**（demo16，`ZXVloaUh3d`「期中考範圍」，使用者提供的 `2026_mid_term.ipynb - Colab.pdf`，5 頁）：約 45 秒匯入 20 題——選擇題 10 題（第 6 題標「單選」為單選，其餘依卷首說明為多選）、計算／證明題拆成 11(a)(b)、12、13(a)(b)、14、15(a)(b)(c)、16 共 10 題問答題；配分照原卷（5×10＋10、5、10、5、5、10、3、3、4、10＝115）；選項代號已去除、LaTeX 正常顯示。試卷沒附答案，20 題都標為 AI 判斷；抽驗選擇題 9 題答案正確，第 7 題 (E)「用誤差更新」語意模糊需老師判斷。未代為儲存（題目留在編輯器）。
+- 分支 `feat/quiz-import-from-pdf`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 16:01 自動重新載入。
+- **未做**：題目附圖只以文字描述並註明「附圖見原試卷第 N 頁」，不會把圖片放進題目（題目格式不支援圖片）；超過 20 頁的試卷要分批匯入；本機 master 沒有可用的 LLM key，未在本機用真實 LLM 跑過（實測在 demo16）。
+
+## 試卷 PDF 匯入：問答題小題不拆開、漏標配分（使用者回報，2026-11-16）★ 使用者回報，不計入計數
+
+使用者回報：問答題有子題時，請不要分成兩題。
+
+- [x] **修正**：提示詞改為問答題的 (a)(b) 小題整題保留成一題——題幹放大題敘述與所有小題（分行、保留標號），配分為小題加總，參考答案依小題分段並標各小題配分。
+- [x] **連帶發現**：重跑期中考時第 10 題原卷沒標「(5%)」，AI 照規則留空，測驗變成部分有分數（滿分回到 100），其餘 105 分讓存檔被擋。修正：提示詞要求漏標時沿用同類題目的配分；前端在「依原卷配分」模式下若仍有匯入題沒分數，訊息列出題號請老師補上（`unscoredImportedNumbers`）。
+- [x] 測試：`quiz-import-pdf.test.ts` 檢查提示詞要求小題不拆開、6/6；`quizPdfImport.test.ts` 新增漏標提醒；前後端 tsc、i18n 測試通過。demo16 實測同一份期中考：16 題（11(a)(b)→第 11 題 15 分、13→10 分、15→10 分），第 10 題補為 5 分，全部有配分、合計 115，儲存按鈕可用、無超過 100 的警告。
+- 分支 `fix/quiz-pdf-keep-subquestions`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端。tsx watch 這次又沒反應（touch 也無效），確認唯一在線的同步場次是測試用的測驗頁（無進行中測驗）後 kill MainPID 完整重啟，約 35 秒恢復。
+- **注意**：第一次同步時檢查到一個在線場次卻仍接著同步了（指令串沒有在檢查後停下）；那是「期中考範圍」測驗頁、沒有進行中的測驗，未造成影響。
+
+## 拍照批改紙本答卷（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：可以用手機拍問答題答卷，自動找姓名和學號、自動評分，然後存成一份作答記錄。
+
+- [x] **後端**（`routes/pdfs/quiz-paper-sheets.ts`、`services/paperAnswerSheet.ts`）：兩步。① `POST /quizzes/:quizId/paper-sheets`（老師限定）上傳一位學生答卷照片（最多 10 張），一次視覺 LLM 呼叫找出姓名、學號（只留英數字轉大寫）、讀卷上的選擇題答案（例如卷首答案格，字母轉選項索引）、依題目／參考答案／配分逐題評問答題（沿用老師的評分指示），結果暫存一小時回傳 token，**不寫入**。② `POST …/paper-sheets/:token/confirm` 老師確認或更正姓名學號後才寫入；`GET …/paper-sheets/match?student_id=` 讓前端在老師改學號時重新比對。分兩步是因為學號讀錯若剛好是別人的學號，自動併入會蓋掉那位學生的問答題成績。
+- [x] **寫入規則**：依學號找這份測驗的既有作答——有線上作答就把問答題成績併入那一份（線上的選擇題答案不動、補上姓名）；沒有就在「紙本答卷」場次（`paper-<quizId>`）建立作答，選擇題答案用卷上讀到的並計分；同一位學生重拍覆寫紙本那一份。每題問答題都附整份答卷的照片，老師可在問答題閱卷面板看照片、改分數。新增 `quiz_attempts.student_name`／`quiz_essay_answers.student_name`（手寫姓名），作答歷史、問答題列表、成績單 CSV 沒有帳號名稱時顯示它。重新閱卷的提示詞加上「照片含其他題目時只評本題」。
+- [x] **前端**：「問答題閱卷」面板上方新增「拍照批改紙本答卷」（`components/PaperSheetGrader.tsx`）：手機直接開相機（`capture=environment`，可多拍幾張），上傳前縮成長邊 2000px；顯示 AI 讀到的學號／姓名（可改，改了會重新比對並顯示「併入線上作答／覆寫紙本／新增」）、卷上的選擇題答案、各問答題分數與評語、合計；「確認並存檔」後清空，可接著拍下一份，下方列表自動重新載入。
+- [x] 測試：後端新增 `quiz-paper-sheets.test.ts`（學號正規化、字母轉索引、分數夾在滿分、找不到的題目 0 分；確認前不寫入、非老師 403、併入線上作答時選擇題不動、token 只能用一次；新學生建立紙本作答並計選擇題分數、更正學號、顯示手寫姓名、重拍覆寫不重複），相關後端 65 項、前端 i18n／quiz 86 項通過，前後端 tsc 通過。
+- [x] **實測**（demo16，已存的期中考測驗 id 83，用印刷字模擬的兩頁答卷）：正確讀出學號 B11223344、姓名林小美、10 題選擇題答案；6 題問答題評分合理（11 題 15/15、12 題 6/10、13 題 10/10、14 題 0/10、15 題 9/10、16 題空白 0/10，合計 40/65），比對結果「新增一份紙本作答」。只做第一步、按「放棄」，資料庫確認沒有寫入。AI 在第 14 題的評語指出題目本身有問題：$I-P$ 投影到的是左零空間 $N(A^T)$ 而不是 $N(A)$。
+- 分支 `feat/paper-answer-sheet-grading`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 16:42 自動重新載入並完成 `student_name` 欄位遷移。
+- **未做**：沒用真正手寫答卷測過（只有印刷字模擬）；按「放棄」只清前端，伺服器暫存的照片要等一小時後下一次拍照時才刪；學號只比對這份測驗作答的代碼，不比對帳號設定的 USER_CODE；已存的紙本作答沒有刪除功能（重拍同學號會覆寫）。
+
+## 紙本答卷：手機拍、電腦訂正；成績依學號分組（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：手機拍照後，其他電腦也同步顯示拍進的照片，讓老師在電腦上訂正評分；顯示所有歷史評分、依每個學號分開；平常只顯示學號列表和總分。
+
+- [x] **待確認答卷改存資料庫**：新增 `quiz_paper_sheets`（pending→saved／discarded），取代原本只在記憶體、只有拍照手機拿得到 token 的暫存；伺服器重啟不會遺失，也不再一小時過期。新增 `GET …/paper-sheets`（列出待確認）、`GET …/paper-sheets/:token/photo/:index`（照片）、`DELETE …/paper-sheets/:token`（放棄並刪照片）。確認時可帶 `essay_scores`，和 AI 不同的分數存成老師分數；確認以 `UPDATE … WHERE status = 'pending'` 搶占，兩台裝置同時存檔時後到的整筆交易撤回並回 404。
+- [x] **前端**：拍照區塊只負責拍照上傳；新的「待確認答卷」（`PendingPaperSheets`）每 5 秒輪詢，任何裝置拍的都會出現：看照片（點開原圖）、改學號姓名（即時重新比對併入／新建）、逐題改分數（顯示「AI 原本給 N 分」）、合計即時更新、確認存檔；放棄要按兩次（會刪照片）。
+- [x] **成績依學號分組**：新增 `GET …/student-results`（`quiz-student-results.ts`）——每一份作答（線上、紙本，含只有問答題的）依學號分組（沒學號依姓名），每份附選擇題／問答題／總分與是否有未評的問答題（算法同成績單 `buildQuizScoreSheet`），新到舊。問答題閱卷面板改成學號列表（學號、姓名、最新總分／滿分、作答次數），點開才看每一次作答的明細與各題照片、AI 分數、老師評分；改分數或重新閱卷後總分自動更新，面板開著時每 10 秒重抓（其他裝置存的也會出現）。題目顯示「第 N 題」而不是內部 id。問答題列表 API 多回 `session_id`／`client_id` 以便對回作答。
+- [x] 測試：`quiz-paper-sheets.test.ts` 新增 2 項（另一台裝置列得到待確認、讀照片、非老師 403、改分數只有改過的存成老師分數、手機晚到的存檔 404、放棄後列表清空且照片刪除；student-results 依學號分組、新到舊、選擇＋問答＝總分、老師分數優先、未評標記、紙本來源），共 5/5；相關後端 61、前端 169 項通過，前後端 tsc 通過。
+- [x] **實測**（demo16 期中考 id 83，兩個分頁模擬手機與電腦）：手機分頁上傳模擬答卷後約 7 秒，未操作的電腦分頁自動出現待確認答卷（2 張照片、學號姓名、各題分數）；電腦上把第 14 題改成 5 分，顯示「AI 原本給 0 分」、合計 44/65；放棄需按兩次，放棄後列表清空、資料庫狀態 discarded。學生成績列出既有的 2 位（使用者稍早用舊流程存的 B1428004、B1428008），點開顯示「紙本 選擇題 21.75 ＋ 問答題 30 ＝ 51.75」與各題照片。未動到使用者的記錄。
+- 分支 `feat/paper-sheets-shared-review`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:18 自動重新載入並建立 `quiz_paper_sheets`。
+- **未做**：「歷史評分」解讀為每位學生在這份測驗的每一次作答（不同場次、線上與紙本）；同一份作答被重拍覆寫或重新閱卷時不保留舊分數的版本。即時同步用輪詢（5 秒／10 秒），不是推播。
+
+## 學生成績點開後逐題顯示答案與照片（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：點下學號後，要顯示每一題的答案和照片。
+
+- [x] `student-results` 每份作答多回 `answers`（學生選的選項）與 `question_scores`（依題目順序的每題得分，未評的問答題為 null）。
+- [x] 問答題閱卷面板點開學號後，每一次作答依測驗順序列出全部題目：題號、題型、題目（Markdown／LaTeX）、得分／該題滿分；選擇題顯示學生作答（✓／✗、未作答）與正解；問答題顯示 AI 分數、評語與老師評分欄（可改分）。紙本答卷的照片是整張答卷，改為在該次作答上方顯示一次，不在每題重複；線上作答的問答題照片仍附在各題。面板改收 `questions`（原 `questionIds`）。
+- [x] 測試：`quiz-paper-sheets.test.ts` 檢查 `answers`、`question_scores`（含未評問答題為 null）5/5；前端 i18n／quiz 169 項、前後端 tsc 通過。demo16 實測點開 B1428004：16 題依序列出、2 張答卷照片在上方、選擇題顯示作答與正解、問答題顯示分數評語。
+- 分支 `feat/student-results-per-question`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:29 自動重新載入。
+- **發現、待使用者決定**：B1428004 的紙本答卷上沒有選擇題答案（全部「未作答」），卻得到選擇題 21.75 分——多選題逐選項給分，空白時「不該選的沒選」也算對。對紙本答卷（卷上完全沒有選擇題答案）是否應改成選擇題不計分／計 0 分，等使用者決定。
+
+## 選擇題與問答題分別計分；照片中沒有選擇題則不計分（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：請將選擇題和問答題分別計分；照片中沒有選擇題則不要計分。起因：紙本答卷 B1428004 卷上沒有選擇題答案，卻因多選題逐選項給分（不該選的沒選也算對）拿到選擇題 21.75 分。
+
+- [x] **計分規則**（`buildQuizScoreSheet`）：每份作答分成 `choice_total`、`essay_total`；一題選擇題都沒作答時 `choice_total` 與各選擇題分數為 null＝未作答、不計分；有作答時漏答的單題仍算 0（保留原「不留空」的用意）。另回 `choice_max`／`essay_max`。
+- [x] **各處套用**：成績單 CSV 新增「選擇題（N 分）」「問答題（N 分）」小計欄（未作答留空）；`student-results` 改用這兩個小計並回各自滿分；問答題閱卷面板學生列表改為「選擇題 x / 50　問答題 y / 65」並列（選擇題未作答顯示「選擇題 未作答」），點開每題時選擇題顯示「這次只有問答題，沒有選擇題作答」；確認紙本答卷時卷上沒有任何選擇題答案則作答分數存 NULL。
+- [x] **既有資料**：`db.ts` 啟動時把「紙本場次、answers_json = '{}'」作答的已存分數清成 NULL（可重複執行）；demo16 影響 3 筆（B1428004、B1428008、B1428014，原本都存 21.75），其他作答不動。
+- [x] 測試：`quiz-score-sheet.test.ts` 新增「分開計分、選擇題完全未作答不計分」，原「未作答給 0」改為部分作答時漏答給 0；CSV 預期值加上兩個小計欄；`quiz-paper-sheets.test.ts` 新增「只有問答題的紙本答卷選擇題為 null、空白多選題不得分」，`student-results` 回逐題分數。相關後端 65＋6、前端 169 項與前後端 tsc 通過。demo16 實測：3 位學生皆顯示選擇題未作答、問答題 30／24／50（滿分 65），點開每題選擇題顯示 — / 5。
+- 分支 `fix/separate-choice-essay-scores`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:35 重新載入並清掉 3 筆舊分數。
+- **未做**：線上作答若有作答但某些多選題空白，仍照原規則逐選項給部分分數（使用者只要求「沒有選擇題就不計分」）；「歷史紀錄」以外沒有另做合計總分顯示（兩部分並列，未加總）。
+
+## 問答題「修正評分標準」加儲存按鈕（使用者回報，2026-11-16）★ 使用者回報，不計入計數
+
+使用者回報：修正評分標準輸入後應該記下來；請加上一個儲存按鍵。
+
+- [x] **原因**：評分標準只有按「以此標準重新閱卷」才會寫進 `quiz_sets.grading_instruction`；只打字就關面板會遺失，之後拍照批改的答卷也讀不到。
+- [x] **修正**：新增 `PUT /quizzes/:quizId/grading-instruction`（只存、不重評，不動 `updated_at` 以免測驗列表跳動）。面板加「儲存評分標準」按鈕（內容沒變時停用），旁邊顯示「尚未儲存」／「已儲存，之後的評分都會沿用」／失敗訊息；關閉面板時若還有未存的內容也會存。說明文字改為說明儲存與重新閱卷的差別。
+- [x] 測試：`quiz-paper-sheets.test.ts` 新增「單獨儲存評分標準、重開面板讀得回、下一份拍照批改的提示詞帶著它、非老師 403」，7/7；前端 i18n 43 項、前後端 tsc 通過。demo16 實測：輸入後顯示「尚未儲存」→ 按儲存 → 資料庫寫入 → 重新整理後仍在；測完已清空並存回原本的空值。
+- 分支 `fix/save-grading-instruction`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端；tsx watch 又沒反應，確認沒有進行中的測驗後 kill MainPID 重啟（約 30 秒）。
+
+## 學生成績列表可修改學號與姓名（使用者需求，2026-11-16）★ 使用者需求，不計入計數
+
+使用者需求：請提供修改學號和姓名之方法。
+
+- [x] **後端**：`PATCH /quizzes/:quizId/students`（`quiz-student-results.ts`），帶這位學生的每份作答（session_id／client_id），把學號（只留英數字轉大寫）與姓名寫進 `quiz_attempts` 與其 `quiz_essay_answers`。紙本作答的 client_id 一併改成 `paper-<新學號>`（之後用新學號重拍才會覆寫同一份）；新學號已有別的紙本作答時回 409、整筆不變。`student-results` 每組多回 `has_account`。
+- [x] **前端**：學生成績每一列右側加「修改」按鈕，展開學號、姓名欄（預填目前值）、儲存／取消；有多份作答時提示「會套用到這位學生的 N 份作答」；有登入帳號的學生姓名以帳號為準、姓名欄停用只能改學號。存檔後列表重新載入。待確認答卷在存檔前本來就可以改學號姓名。
+- [x] 測試：`quiz-paper-sheets.test.ts` 新增「更正學號姓名套用到作答與問答題、紙本 key 跟著換、非老師 403、新學號已有紙本作答時 409 且不變、student-results 回 has_account」，8/8；前後端 tsc、i18n 通過。demo16 實測：7 位學生每列都有「修改」，打開 B1228007 預填學號、姓名可輸入，按取消未改資料。
+- 分支 `feat/edit-student-id-name`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端自動重新載入。
+
+## 投影片管理「刪除」改為刪除所有選取的頁面（使用者回報，2026-11-29）★ 使用者回報，不計入計數
+
+- [x] 縮圖以 Ctrl/Shift 多選後，「刪除」改為刪除所有選取的頁面（沒選取時仍只刪目前頁），按鈕顯示選取頁數。確認框列出每一頁的頁碼與逐字稿前 40 字。由頁碼大到小逐頁刪除，避免重新編號刪錯頁；不能刪光所有頁；中途失敗會顯示已刪幾頁並重新載入。多選提示文字改為「重生或刪除」。
+- 前端 tsc 通過；未做瀏覽器實測。
+- 分支 `feat/delete-selected-slides`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
 
 ## 工作記錄
 
@@ -3659,7 +3996,23 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-09-25 | （使用者要求＋回報）先合併 `git pull`（TODO 工作記錄依日期合併，並去掉遠端那列誤寫的字面 `\n`；測驗／課後輔導變更的後端 283、前端 29 條測試通過），再查「Voice Design 需要人設，但這位講者的人設是空的」。原因：單人簡報 `4BhDMXXVkH` 的聲音是殘留的 `nova`（本機不可用），未標籤段落退到 Speaker 1 的 Voice Design，但人設只在標了 `Speaker N:` 時才取用，聲音借了、人設沒借。以該頁真實逐字稿重現一字不差。修正：`resolveSpeakerVoiceDetailed` 回報聲音來源，audio.cpp 上借 Speaker 1 聲音的段落一併帶 Speaker 1 人設（OpenAI／OpenRouter 不變）。修正後成功合成 29.5 秒、沿用既有錨點。測試 4 條（舊版失敗），199/199 | fix/solo-borrowed-voice-persona → master |
 | 2026-10-01 | （使用者要求）CGU Air 作為 TTS 供應商。先查證閘道：起初沒有 TTS 模型（404），稍後已開通 `gpt-4o-mini-tts`／`tts-1`／`tts-1-hd`。新增 `cgu-air` TTS 供應商：走 OpenAI 逐段路徑、換用 CGU Air 的 key 與 base URL；新設定 `CGU_AIR_TTS_MODEL`（預設 gpt-4o-mini-tts）與兩位講者聲音／人設，留空逐位繼承 OpenAI 的；可為主要或備援，試聽、計費、設定頁皆支援。新測試 4 條（假閘道端到端），相關後端 139/140（`tts-preview-body` 一條在 master 即失敗）、前端 167/167、tsc 與 build 通過；真閘道實測雙人 9.1 秒，Whisper 轉寫一字不差。以 `--no-ff` merge 回 master、重建前端、確認後端重載 | feat/cgu-air-tts → master |
 | 2026-10-04 | （使用者回報）`VIUWSnfnsK` 第 8 頁仍未逐行顯示。原因：解析器 9/21 已修，但這份簡報的影格全寫於修正前（9/20 夜間匯入），之後沒重匯。重新分析 source.pptx 找出第 8、10 頁用了逐段動畫。完整重匯會清空 23 頁的逐字稿與語音，故新增 `refreshPptxStepFrames` 就地重算指定頁影格（新檔名、保留每步旁白語音、步數不符即跳過）。執行後兩頁各換 5 張影格、旁白語音保留；影格比對確認每次點擊都有新內容（第 8 頁最後兩擊是空白段落）。測試 1 條，pptx／step 102/102 | fix/refresh-pptx-step-frames → master |
+| 2026-10-07 | （使用者要求）測驗交卷後自動下載作答證明 PDF，交卷前提醒未作答：前端 canvas 繪製（中文用裝置字型）後包成 A4 PDF，含學號／姓名、伺服器收件編號與時間、場次、作答指紋與每題作答；所有交卷路徑成功即自動下載，最終失敗則產生標明「未確認」的版本；已完成／已鎖定畫面可重新下載。確認框列出未作答題號（問答題以已上傳照片判定）並改為「回去作答／確認，仍要交卷」。作答中的學生現在看得到上傳失敗訊息。新增 12 條測試、相關 46/46、`tsc` 通過，無頭 Chromium 實際產出 PDF 並轉圖檢查。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | feat/quiz-answer-receipt-pdf → master／worktree/demo16 |
 | 2026-10-18 | （使用者回報＋截圖）自適應練習在英文簡報出中文題目。原因：出題 system 訊息是寫死的中文常數，沒讀輸出語言；主題／評估只點名語言、未在結尾重申。改為 `buildTutorQuestionSystemPrompt(language)` 經 `assistantLanguage()` 開頭點名＋結尾重申，主題與評估也補上重申。新增測試 1 條，相關 60 項 59 通過（唯一失敗在 master 同樣失敗），tsc 通過 | fix/tutor-quiz-output-language → master |
+| 2026-10-20 | （使用者回報）`XawAFaNBf6/quizzes` 的題目沒有 Markdown 渲染。原因：渲染器正常，但出題提示詞（整份出題、修改、單題草稿、課後輔導）都沒說顯示端支援 Markdown／LaTeX，模型寫成純文字的 `A^T`、`x_p`。修正：共用的 `QUIZ_MARKDOWN_PROMPT` 接進四條提示詞；編輯頁選項與解析補預覽；課後輔導選項與解析改用 `MarkdownMath`。驗證：三個提示詞測試補 LaTeX 斷言（35/35）、前端測驗與課後輔導相關 106/106、前後端 `tsc`＋`vite build` 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端，後端自行重載。既有題目需重新出題或下修改指示才會改成 LaTeX | fix/quiz-prompt-latex-format → master／worktree/demo16 |
+| 2026-10-20 | （使用者回報）用修改指示改寫題目後，問答題的參考答案不見了。原因：修改樣板沒有 `reference_answer`，模型回傳的 essay 不帶它，`normalizeGeneratedQuestion` 整個物件覆蓋原題，schema 預設的空字串蓋掉參考答案；自訂分數與對應頁碼同樣遺失。修正：合併時 `keepUntouchedFields()` 沿用原題的 `reference_answer`／`score`／`page_number`（模型有給非空值才採用）；樣板與提示詞補上 reference_answer 的要求。驗證：新測試在修正前失敗、修正後通過，`quizzes`＋`quiz-generate-prompt-fields` 36/36，後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（僅後端，前端未重建），後端自行重載。已遺失的參考答案需手動補回 | fix/quiz-edit-keep-reference-answer → master／worktree/demo16 |
+| 2026-10-20 | （使用者要求）用備份檔 `小考四.json` 修正 demo16 上 `XawAFaNBf6` 測驗（quiz_sets id 34）的參考答案。查證：q6 的參考答案不是空的，而是換行被存成字面的 `\n` 兩個字元（內容去掉跳脫後與備份完全相同），六題的自訂分數也全部遺失。直接更新 `questions_json`：q6 `reference_answer` 換成備份原文（300 個真正換行、無殘留 `\n`），六題分數補回 15／15／10／20／20／20（合計 100），其餘欄位（已改成 LaTeX 的題目與選項）不動；更新前先把原列備份到 scratchpad。純資料修正，無程式變更 | （demo16 資料，無分支） |
+| 2026-10-20 | （使用者要求）查證「防弊關掉後學生出去仍進不來」。結論：`strict_proctor` 的儲存、API 回傳、`QuizProctorGate` 的非防弊分支都正確（demo16 上近期測驗皆為 0，重整不鎖、只警告），上週 10/13 小考三 48 份作答期間也沒有後端重啟。真正的缺口在「重新進入」的身分比對：學生的已完成／鎖定旗標存在 localStorage（鍵為 quizId:sessionId，換分頁仍在），但老師「允許重新進入」是以 `client_id` 發放，而 `client_id` 存在 sessionStorage——學生關掉瀏覽器、從 LINE 再開一次連結、或分頁被系統回收後就是新的 client_id，許可永遠送不到；且已結束畫面不再回報進度，新 client 也不會出現在老師的學員列表（10/13 已有同一代碼兩個 client 的紀錄）。非防弊模式下受影響的是按過「完成作答並離開」的學生。另一個小缺口：從測驗頁按返回回到 `/play/:id` 時沒有 `?share=` 也沒有 `?fullscreen=1`，不會自動導回測驗。純調查，未改程式；修法建議見當日回覆 | （調查，無分支） |
+| 2026-10-20 | （使用者要求，承上調查）四項都做：重進許可改以代碼比對並合併同代碼的進度列、狀態輪詢帶代碼；已結束畫面仍回報進度（submitted:true）；作答暫存 localStorage 並於重進時還原；PlayPage 記住追隨者全螢幕與分享 token。新增 `quizAnswersStorage.ts`、`followerSession.ts` 與各自單元測試、`quizReentryWiring.test.ts` 接線守門、後端端到端測試（舊 client 的許可到達同代碼新 client、名單合併、許可用掉即消失）。驗證：後端 sync 測試 37/37、前端相關 160/160、前後端 `tsc`＋`vite build` 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（同步前確認無進行中課程） | fix/quiz-reentry-by-code → master／worktree/demo16 |
+| 2026-10-21 | （使用者回報＋截圖）測驗進行中唯一的學生被自動踢出、再進入只看到「No saved quizzes yet」：`GET /quizzes` 判斷學生能否看到進行中的不公開測驗時讀資料庫的 `master_expires_at`，但 master 輪詢續租只更新記憶體，老師十分鐘沒換頁資料庫就顯示過期，學生重抓清單時測驗消失。改從記憶體 session 判斷（`getLiveActiveQuizId`）。新增 1 條回歸測試（修正前失敗），相關 77/77、`tsc` 通過。以 `--no-ff` merge 回 master；使用者要求後立刻 fast-forward `worktree/demo16` 並觸發後端重載 | fix/quiz-list-live-master-lease → master／worktree/demo16 |
+| 2026-10-22 | （使用者回報）測驗中開啟相機拍問答題被當成離開頁面：相機權限提示讓視窗失焦、Android 退出全螢幕。新增監考豁免 `proctorExemption.ts`，問答題的 `getUserMedia` 期間（上限 20 秒）與之後 1.5 秒不記離開，結束後重新檢查——真的切走照常計算，只是退出全螢幕則自動或在下一次點畫面時回到全螢幕。新增 4 條測試、監考相關 18/18、`tsc` 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | fix/quiz-camera-not-leave → master／worktree/demo16 |
+| 2026-10-22 | （使用者回報）iPhone 交卷後作答證明 PDF 不會下載、直接開成頁面：iOS WebKit 的 `<a download>` 對 blob 只會在目前分頁顯示，且非點擊時機不能開分享選單。新增 `saveFileOnDevice.ts`，iOS 改顯示醒目的「儲存作答證明 PDF」按鈕（分享選單→儲存到檔案，否則新分頁開啟），其他平台維持自動下載；順修 `beginProctorExemption` 型別。相關 49/49、`tsc` 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | fix/quiz-receipt-ios-save → master／worktree/demo16 |
+| 2026-10-22 | （使用者回報，承上）iPhone 按「儲存作答證明 PDF」後仍直接顯示答案：退路 `window.open` 在 iOS 只會顯示 PDF。改成分享選單（不帶 title）或在同一次點擊內 `<a download>`（Safari 跳下載提示）；分享失敗則請學生再按一次改走下載；按鈕下顯示結果。相關 35/35、`tsc` 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | fix/quiz-receipt-ios-tap-download → master／worktree/demo16 |
+| 2026-10-22 | （使用者回報）問答題照片沒有加入作答證明 PDF：上傳元件改回報照片檔，PDF 在每題問答題下嵌入已上傳照片（等比縮放、放不下換頁、解碼失敗顯示替代文字），渲染改非同步。新增 2 條測試、相關 43/43、`tsc` 通過，無頭 Chromium 實際產出含照片的 PDF 檢查。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | feat/quiz-receipt-essay-photos → master／worktree/demo16 |
+| 2026-10-22 | （使用者要求＋截圖）老師端「測驗中的學員」列表：名字獨佔一行（長名字可換行），作答進度「1 / 6」與「允許重進」按鈕移到下一行左右對齊，進度條在最下方。前端 `tsc` 通過、測驗頁相關 22/22。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | fix/quiz-progress-name-row → master／worktree/demo16 |
+| 2026-10-22 | （使用者要求，承上）「測驗中的學員」進度條不再獨佔一行：第二行改為「1 / 6」、進度條（佔滿中間）、「允許重進」三者並排，名字仍獨佔第一行。前端 `tsc` 通過、測驗頁相關 22/22。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | fix/quiz-progress-bar-inline → master／worktree/demo16 |
+| 2026-10-22 | （使用者要求）「測驗中的學員」列表最上面加搜尋框：依學號或名字即時篩選（不分大小寫），無結果顯示「沒有符合的學員」；全班統計移到搜尋框下方、仍計算全部人。前端 `tsc` 通過、相關 51/51。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | feat/quiz-progress-search → master／worktree/demo16 |
+| 2026-10-25 | （使用者回報）AI 導師似乎不看原始資料：確認導師有附 `source.txt` 但只送前 12,000 字（demo16 27/63 份超過，最常被問的論文只送 25%）。改為開頭＋與問題／所在頁最相關段落（含前後文），標原文位置；新增唯讀工具 `search_source_text`、`read_source_text` 讓模型查略去的部分，提示要求先查再說沒有。新增 7 條測試、相關 127/128（失敗那條在 master 原本就失敗）。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端自動重載 | feat/tutor-source-text-coverage → master／worktree/demo16 |
+| 2026-10-26 | （使用者要求）本頁問答的回答改用 Markdown 渲染器顯示：`PlayPageSidebar` 的助理回答由純文字（`whitespace-pre-wrap`）改為 `MarkdownMath`（與 AI 導師面板相同，KaTeX 排版數學式），使用者自己的訊息仍為純文字；後端 `/pages/:n/chat` 提示補上格式要求（answer 可用 Markdown，數學式用 `$...$`／`$$...$$`，不用 `\\(...\\)`）。新增前端守門 1 條；後端相關 40/42，失敗兩條在 master 原本就失敗（`page-chat-concurrency` 仍以 JSON 解析已改串流的回應、`prompt-language` 的無關檔案）。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端並觸發後端重載 | fix/page-chat-markdown → master／worktree/demo16 |
 | 2026-10-31 | （使用者回報）測驗規則在英文介面仍顯示中文。標題與按鈕有翻譯，但規則內文來自只有中文的 `public/quiz-rules*.md`。新增 `quiz-rules.en.md`、`quiz-rules-lenient.en.md`、`quiz-rules-recording.en.md`，`QuizProctorGate` 依介面語言載入、切換語言時重新載入。測試：英文檔無中文、標題與條列結構和中文一致、引用的按鈕文字與實際按鈕相同；quizProctorGate 5/5、tsc 通過，運行中的網站可取得新檔 | fix/quiz-rules-language → master |
 | 2026-10-31 | （使用者要求）沒有使用者代碼時，開始測驗前要先輸入。規則頁在代碼為空時顯示輸入框，未填或代碼還在讀取時開始按鈕不可按；先寫 localStorage，已登入再存進帳號。另外加入時沒代碼的學生出席紀錄永遠空白，故進度回報時補上空白的出席紀錄（已有代碼不覆寫）。只涵蓋跟隨老師的正式測驗，自適應練習未改。測試：前端 8/8、後端 quiz／sync 15/15、tsc 通過；未在真實瀏覽器走過完整流程。**事故**：第一次跑後端測試漏了 `MAKESLIDE_TEST=1`，寫入 `data/app.db` 7 份測試簡報，已逐一刪除（pdfs 7、sessions 6、attendees 5、quiz_sets 1）並確認。`account-1` 名下另有 80 餘份 `detperm-*`、`test-page-animation-01` 是更早的測試殘留，未處理 | feat/require-user-code → master |
 | 2026-11-01 | （使用者要求）測驗編輯模式每一題加「AI 修改」按鍵，輸入指示只改這一題。新增 `POST /api/pdfs/:id/quizzes/edit-question`（只有可編輯者能用）；id、分數、對應頁碼不受模型影響，模型漏掉的解析與問答題評分重點保留原文；選擇題少於 2 個選項視為失敗重試。前端以題目 id 套用、等待中換測驗就丟棄結果、可復原、等待中鎖住儲存與整份 AI。測試：後端 quiz 38/38、前端 2/2、tsc 通過；真實瀏覽器以假回應走過開啟、送出、套用、復原、失敗流程，未按儲存。**尚未用真實模型測過**：當時 CGU Air 的 OpenAI 額度用完 | feat/quiz-question-ai-edit → master |
@@ -3668,5 +4021,63 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-01 | （使用者要求）單題 AI 修改常變成六個選項。提示詞原本只寫 2 到 8 個，改為老師沒明確指定時一律 5 個（原題目的數量不算指定）。提示詞測試 6/6、tsc 通過。整份 AI 產生／修改、AI 生成一題未改 | fix/quiz-edit-five-options → master |
 | 2026-11-02 | （使用者回報「離開後回不到測驗中」）查出主因與防弊無關：老師分頁停止推狀態後 master 租約逾期，`getSession()` 的 `resetSyncMode()` 把整場測驗清掉——學生被強制交卷（空白卷還因多選部分分拿到 25 分）、重新加入吃 409（當天 387 次）、老師列表變空。修正：測驗進行中不拆場、share-join 放行、擁有者輪詢可救回逾期租約、投影頁心跳（借用 `active_quiz_id` 載投票 id 且不帶 `quiz_mode`）不得清掉測驗；另加作答草稿（重整可接回）、不寫入空白卷、播放頁「回到測驗」按鈕、允許重進認學員代碼、`quiz_session_id` 落地。驗證：後端新測 7 條、sync＋quiz 132/132；前端新測 7 條、相關 133/133；前後端 tsc 與 vite build 通過 | fix/quiz-survives-master-expiry ＋ fix/quiz-return-and-answer-recovery → master |
 | 2026-11-02 | （使用者要求）寫 [docs/quiz-pitfalls.md](docs/quiz-pitfalls.md)：從 374 個測驗相關 commit、TODO 工作記錄與當天日誌整理出半年來踩過的坑，分十類（信任客戶端、共用結構的隱性契約、同一同步欄位被兩個功能借用、狀態生命週期沒人負責、模型的系統性偏差、開發環境與教室的差距、防弊誤判、看得見的小事、不是程式的坑、測試釘住錯的行為），並對照 AI 與人會犯的錯。純文件，無程式變更 | docs/quiz-pitfalls → master |
+| 2026-11-02 | （使用者要求）完成與遠端 master 的合併，解 7 個檔案的衝突：重進許可沿用 `isReentryAllowedFor`／`adoptProgressFromSameCode`，代碼加上「學生已離線時取進度列」的退路（`userCodes` 逾時會被清掉）；課後輔導出題同時跟隨輸出語言並提示 Markdown／LaTeX，語言重申維持在結尾；測驗編輯的選項用 `AutoGrowTextarea` 並保留公式預覽；`QuizProctorGate` 兩邊的 props 都留；TODO 工作記錄依日期合併。後端 `prompt-language` 的 `every LLM call site consults the content language` 失敗是兩邊原本就有（`cutoutDetect`、`cutoutPlacement`、`pageElementsBeautify` 未讀輸出語言），這次未處理。 | master |
+| 2026-11-03 | （使用者要求）測驗頁新增「試卷 PDF」與「解答 PDF」按鈕：後端以無頭 Chrome 輸出 A4 PDF，LaTeX 經 KaTeX 排版；試卷有姓名／學號／得分欄與問答題作答框且不含答案，解答標示正解、解析與參考答案；兩者限可編輯者，沒有 Chrome 時回 503。測試 7 條新增、相關測試與兩邊 tsc 通過，以 demo16 真實測驗實際產出並檢查。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | feat/quiz-paper-pdf → master／worktree/demo16 |
+| 2026-11-03 | （使用者要求）測驗中「測驗中的學員」加全螢幕按鈕：進入瀏覽器全螢幕，兩欄、每人一行列出所有學員，Esc 或測驗結束自動收回，全螢幕被拒時退回鋪滿視窗。新增 3 條接線測試，相關 39/39、tsc 通過，真的 Chrome＋模擬 60 位學員實測。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（純前端改動） | feat/quiz-students-fullscreen → master／worktree/demo16 |
+| 2026-11-03 | （使用者要求）查證「今天的測驗仍有學生無法完成」。資料：小考五（quiz 35，`J1aSXvOOUv`）09:13–09:58 共 40 份作答、39 個代碼，5 題選擇題全部答完；問答題 q6 有 7 筆「未上傳作答，自動計 0 分」占位列，其中 1 位（b1428043）之後重進補傳了，6 位沒有。伺服器端 34 次照片上傳全部 201、無失敗；上課時段無後端重啟、無 5xx（4xx 都是開課前的 share-join 409 與無關的 404／401）。這 6 位都只加入一次、交卷時間各自分散，且交卷確認框會把沒照片的問答題列為「第 6 題尚未作答」，所以是在警告下按「仍要交卷」。最可能原因：App 內相機（getUserMedia）在該瀏覽器不支援或被拒（LINE／IG 內建瀏覽器常見），而失敗訊息仍寫「請改用『選擇檔案』上傳」——選檔在 9/22 已依要求移除，學生無路可走。本機沒有反向代理的 access log（7592 在另一台主機），後端日誌沒有 User-Agent，無法確認裝置。純調查，未改程式；修法建議見當日回覆 | （調查，無分支） |
+| 2026-11-03 | （使用者要求，承上調查）做 1–3：(1) `EssayAnswerUploader` 在 App 內相機不支援／被拒時退回帶 `capture="environment"` 的原生相機輸入（直接開相機 App、不是相簿，一次一張可重複拍），失敗訊息改為指向這個按鈕並提示改用 Safari／Chrome；(2) 相機失敗隨進度回報 `camera_error`（unsupported／denied），後端存在進度列、沒帶欄位維持原值、照片上傳成功回報 null 清掉，老師「測驗中的學員」列顯示「相機無法使用（原因）」；(3) `logger.ts` 自訂 pino req 序列化器，測驗相關路徑（quizzes、essay-answers、sync/quiz、join、share-join）記 `userAgent`，其他請求不變。驗證：後端 logger＋sync 測試 39/39、前端測驗相關 139/139（更新兩條既有守門：檔案輸入只允許 capture 版且只在相機失敗分支、學生端回報呼叫數 5→6）、前後端 `tsc`＋`vite build` 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端 | fix/essay-camera-fallback → master／worktree/demo16 |
+| 2026-11-07 | （使用者要求）查「最近一條 AI tutor 為何失敗」：demo16 session 370–372（11/7 09:41–09:44）都沒出第一題，日誌顯示每次出題／主題分析都是 OpenAI 429 `credit_balance_exhausted`（額度用完，最後一次成功是 11/6 23:30，之後 26 次全失敗），程式本身沒問題，需儲值。依要求改為失敗時把 LLM 訊息顯示給使用者：出題 API 對 LLM 失敗回 `LLM_PROVIDER_ERROR`，訊息含供應商名稱、`describeLlmFailure` 分類原因與供應商原文（新 `sanitizeLlmErrorMessage` 遮掉 sk-／AIza／Bearer／?key= 並移除網址、限 300 字）；主題分析失敗仍回 200 但附 `error`；金鑰未設定仍走 `API_KEY_MISSING`，供應商 401 轉 502 以免觸發前端登入跳轉。`TutorQuizDialog` 在泛用錯誤下方顯示該訊息，主題清單失敗時也顯示。新增 5 條測試，tutor-quiz＋llm-failure-message 42/42、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端，確認後端已自動重啟 | fix/tutor-quiz-llm-error-message → master／worktree/demo16 |
+| 2026-11-07 | （使用者要求）AI tutor 課後練習加「原始格式」選項：`MarkdownMath` 新增 `raw` prop，原樣輸出文字（保留換行、等寬字、仍為 text node 不走 innerHTML），不經 Markdown／LaTeX 排版；`TutorQuizDialog` 標題列加勾選框，切換題目、選項、解說的輸出方式，選擇記在 localStorage（讀寫失敗時退回預設排版）。評估評語本來就是純文字，不受影響。新增 `MarkdownMath.raw.test.ts` 4 條，MarkdownMath 相關 17/17、前端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（純前端改動） | feat/tutor-quiz-raw-markdown → master／worktree/demo16 |
+| 2026-11-07 | （使用者回報「AI tutor 上似乎沒有這個選項」）上一筆只加在課後練習視窗，側欄「AI 助手」的 AI tutor 問答面板（`PageAskPanel`）沒有。補上：面板標題列加同樣的「原始格式」勾選框，AI 回答改以原始 Markdown 輸出；偏好的 localStorage 讀寫抽成共用 hook `useRawMarkdownPref`，兩處共用同一個設定。新增 1 條接線測試，MarkdownMath 相關＋commentBadgeFlag 22/22、前端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（純前端改動） | feat/ai-tutor-raw-markdown → master／worktree/demo16 |
 | 2026-11-10 | （使用者要求）參考 OpenCode 加入 ChatGPT Plus 的 OAuth 登入作為 LLM 供應商 `chatgpt`。採用裝置碼登入（遠端網頁服務無法用本機回呼網址），權杖每帳號存在 `accounts/<id>/chatgpt-oauth.json`；以自訂 fetch 把 `chat.completions` 轉成 Codex Responses API，呼叫端不用改。設定頁可登入、登出與選模型。後端新測 15 條、相關 45/45，前端新測 4 條、設定相關 31/31，前後端 tsc 通過。依使用者要求在實機驗證前合併（驗證代碼過期未授權） | feat/chatgpt-oauth → master |
 | 2026-11-10 | （使用者要求）以使用者的 ChatGPT Plus 登入實測 `chatgpt` 供應商：登入、模型清單、一般文字、串流、工具呼叫、圖片（含 gzip 壓縮的 1.5 MB）都成功，但 JSON 模式全部失敗（Responses API 只在 input 找「json」，system 提示詞被移到 `instructions`）。修正為 input 沒提到 json 時補一則 developer 訊息，並讓 codex `error` 事件的原訊息傳給呼叫端。新測 2 條，ChatGPT 相關 17/17；真實帳號 8/8 通過（含 `callChatJSON`、`streamChatText`） | fix/chatgpt-json-mode → master |
+| 2026-11-11 | （使用者要求）查證兩頁測試簡報 `uLnYJH1lHX`（11/11 09:52）是否由 CGU Air 生成：**沒有**。帳號主供應商是 cgu-air（`https://air.cgu.edu.tw/cgullmapi/v1`，gpt-5.6-luna），但第一個呼叫就 401 `invalid_api_key`——閘道現在自稱 MercuryAPI_PJ_CGU，回應「這不是 MercuryAPI_PJ_CGU 的金鑰，金鑰以 `sk-mercury-` 開頭」，表示存的舊 CGU 金鑰已不被接受。LLM 與圖片都因此自動 failover 到 OpenAI：大綱／講稿用 gpt-6-sol，兩頁圖片用 OpenAI 的 gpt-image-2（low，各約 17 秒）。所以「CGU Air 的 gpt-image 還能不能用」這次無法得知（在認證就被擋）。語音用 audio.cpp，因未設 `AUDIOCPP_TTS_MODEL` 兩頁都 424 失敗，雙主持人兩個聲音也都沒設；簡報仍標為 ready 但沒有音訊。純調查，未改程式 | （調查，無分支） |
+| 2026-11-11 | （使用者要求）為 audio.cpp 產生正確預設值。起因：`uLnYJH1lHX` 的 TTS 退回 audio.cpp 時欄位全空，兩頁都「尚未設定模型路徑」。CLI 模式下的空白欄位改由本機實際安裝的東西補上（明確設定一律優先、server 模式不動）：checkout 先找本 repo 的 `.audiocpp`，再找主 git worktree 的（demo16 是 linked worktree，自己沒有）；`AUDIOCPP_TTS_BIN` 為預設的 `audiocpp_cli` 且不在 PATH 時，改用 `build/<平台>-<backend>-release/bin/audiocpp_cli`（優先符合 backend 的 build，跳過沒編完的；退到 CPU build 時 `auto` 直接用 cpu，免得每段先白跑一次 cuda）；模型取 catalog 預設套件，否則 Qwen3 CustomVoice，否則第一個，family 由路徑推得；Qwen3 雙主持人沒設聲音時給 `uncle_fu`（男）／`vivian`（女），不再兩人都落到同一個 fallback 講者。設定頁的模型清單也改用同樣的 checkout 解析。demo16 實測解析為 cpu build＋Qwen3-TTS 1.7B CustomVoice＋qwen3_tts，並以兩個預設聲音實際合成成功（各 11–19 秒）。新增 `audiocpp-machine-defaults.test.ts` 7 條；audiocpp／tts-preview／synthesize-audio 共 197 條中 194 過，3 條 tts-preview 失敗在 master 上原本就失敗、與本次無關。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，確認後端已自動重啟 | fix/audiocpp-defaults → master／worktree/demo16 |
+| 2026-11-11 | （使用者要求）確認 audio.cpp CUDA 版能正確產生並執行。原因：`build/linux-cuda-release` 只停在 CMake 設定（`CMAKE_CUDA_COMPILER-NOTFOUND`）；機器上唯一的 nvcc 是 conda `pytorch` 環境的 CUDA 13.3，但驅動 535 只到 CUDA 12.2、且 CUDA 13 已不支援 Quadro P4000（Pascal，sm_61）。處理：另建 conda 環境 `cuda12`（`/home/cluster/.conda/envs/cuda12`，conda-forge `cuda-version=12.4` 的 cuda-nvcc、cuda-cudart-dev、libcublas-dev、libcufft-dev，不需 root、不動系統與 pytorch 環境），以 `CUDACXX=…/cuda12/bin/nvcc CUDAToolkit_ROOT=…/cuda12 scripts/build_linux.sh --backend cuda --cuda-arch 61 --target audiocpp_cli` 重建（第一次缺 cuFFT 在 generate 失敗，補裝後成功）。執行檔 RUNPATH 指向 cuda12/lib，`env -i ldd` 無缺漏。demo16 的自動預設已改選 cuda build、backend 自動偵測為 cuda；實際合成 uncle_fu／vivian 時 nvidia-smi 看到 audiocpp_cli 佔 1.6 GB 顯存，含載入模型各約 3–4 秒（CPU 版 11–19 秒），沒有退回 CPU。未改程式 | （環境建置，無分支） |
+| 2026-11-11 | （使用者要求，過程中追加兩次）為 CGU Air 沒有 gpt-image 找替代並提供 fallback。評估：帳號的 Gemini 金鑰已失效（服務帳號被刪）、沒有 Qwen 金鑰、本機 Qwen-Image 20B 放不進 P4000 8 GB；OpenRouter 實測 `openai/gpt-image-2`（low，9.7 秒、$0.005，中文正確，`POST /images` 帶 `input_references` 可改圖，約 10 秒、$0.017）與 `qwen/qwen-image-3`（103 秒、$0.03），選前者。實作：OpenRouter 圖片轉接器（生成與編輯都走 `POST /images`，mask 改為額外參考圖＋提示，openai/* 送像素尺寸、其他送 aspect_ratio）；圖片供應商新增 OpenRouter；新設定 `CGU_AIR_IMAGE_FALLBACK`（LLM 為 CGU Air 且圖片未固定時的替代：自動＝先用帳號自己的 OpenRouter／OpenAI／Gemini 金鑰，再用系統 OpenRouter 金鑰；也可固定或仍用 CGU Air），OpenRouter 圖片模型預設 `openai/` + OpenAI 圖片模型。追加一：沒有自己的 OpenRouter 金鑰時用系統金鑰、每人每週 $5。追加二：與原有額度共用同一個 quota——檢討原有額度發現從未生效（demo16 `account_weekly_usage` 零筆）：LLM 價格表只認得 gpt-4o*／舊 Gemini，現用模型都記 $0；系統金鑰產圖完全沒計量。改為：共用額度預設 $1→$5，涵蓋 LLM／TTS／圖片；未知 LLM 模型用保守費率；所有系統金鑰的圖片都計量（優先用 OpenRouter 回報的 `usage.cost`，否則依品質與尺寸估算），自己的金鑰與本機 Qwen 不計。設定頁新增 OpenRouter 圖片模型、「CGU Air 圖片替代」選單（顯示自動目前選到誰），額度區塊改顯示已用／上限並加進度條。測試：後端圖片／額度相關 129/129、前端設定 21/21＋i18n 25/25、前後端 tsc 與 vite build 通過。demo16 確認該帳號圖片現走 OpenRouter `openai/gpt-image-2`（用自己的金鑰，不計額度）。**demo16 尚未設定系統 OpenRouter 金鑰**（`.env` 的 `OPENROUTER_API_KEY`），沒有自己金鑰的使用者目前不會用到 OpenRouter。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端已自動重啟 | feat/image-fallback-model → master／worktree/demo16 |
+| 2026-11-11 | （使用者要求）驗證系統 OpenRouter 金鑰：demo16 `.env` 的 `OPENROUTER_API_KEY` 已設（11:00:06），服務 11:00:21 重啟後生效。以沒有自己金鑰的測試帳號 `quota-probe-20261111`（LLM 設 CGU Air、只改記憶體不寫檔）實測：圖片自動改走 OpenRouter `openai/gpt-image-2`、實際產出正確中文圖（24.5 秒，OpenRouter 回報 $0.004945），共用額度由 $0 記為 $0.004945／$5；把本週用量設滿後再產圖，送出前即以 `DEFAULT_SOURCE_QUOTA_EXCEEDED` 擋下（0 ms，未呼叫 OpenRouter）。測試後已刪除該帳號的用量列，未留下帳號設定。純驗證，未改程式 | （驗證，無分支） |
+| 2026-11-11 | （使用者要求）「設定生成風格」對話框太高又無法捲動（手機上看不到下半部與「開始生成」）。對話框改為限制在視窗高度內的直欄：標題、供應商停用提示與底部按鈕固定，中間設定區 `overflow-y-auto` 自己捲動；降低高度：提示詞輸入框 4→3 行、各區塊間距 mt-3→mt-2、手機上三顆按鈕改成同一列。新增 `PromptModal.scroll.test.ts` 3 條，前端 tsc 通過；以 SSR 渲染＋Playwright 在 390×700 實際截圖確認：對話框 676px 不超出視窗、設定區可捲到底、按鈕固定，可捲動區由 440px 增為 530px。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（純前端改動） | fix/prompt-dialog-scroll → master／worktree/demo16 |
+| 2026-11-11 | （使用者回報）新產生的 `2PNJf28PqS` 後設定頁額度沒更新。查證：擁有者 `105666534953208121774` 自己設了 CGU Air 與 OpenRouter 金鑰；LLM 走 CGU Air（自己的金鑰，成功）、2 頁圖片走 OpenRouter `openai/gpt-image-2`（自己的金鑰，200）、語音因 TTS 選 OpenAI 但帳號與伺服器都沒有 OpenAI 金鑰而整段略過。三者都沒用到系統金鑰，依設計不計入共用額度，`account_weekly_usage` 因此仍為空。純調查，未改程式 | （調查，無分支） |
+| 2026-11-12 | （使用者回報）設定頁把 OpenRouter 金鑰清空後儲存，沒有真的存下來。原因：前端把空白金鑰送成 `undefined`（＝不更動）；而且設定頁讀到的是「帳號＋系統預設」合併後的值，沒有自己金鑰的帳號會在欄位裡看到（瀏覽器也收到）系統金鑰，誤以為是自己的。修正：`/api/system/ai-settings` 的 GET／PATCH 只回傳帳號自己的金鑰（新增 `getAccountOwnApiKeys`，`has_*_key` 照舊表示可不可用）；前端照實送出金鑰欄位，清空＝移除自己的金鑰，存完欄位顯示存下來的值而非一律清空；空白金鑰在記憶體快取（與 OpenAI 用戶端覆寫）立即退回系統金鑰，不必等重啟；欄位空白但仍可用時提示「使用系統預設金鑰（計入每週共用額度）」。新增 `settings-own-api-keys.test.ts`，後端相關 23/23、前端設定 13/13、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端已自動重啟。帳號 `105666534953208121774` 的 OpenRouter 金鑰仍在（未代為刪除），需使用者重新清空儲存 | fix/settings-clear-api-key → master／worktree/demo16 |
+| 2026-11-12 | （使用者要求）設定頁「CGU Air LLM Model」由文字框改為選單，列出 CGU Air 支援的所有模型。新增 `GET /api/system/cgu-air/models`（`services/cguAirModels.ts`）：用帳號目前的 CGU Air 金鑰（自己的或系統的）即時讀 CGU Air 的 `/models`，去掉 embedding／語音／圖片類非對話模型（`bge-m3`）、去重，每帳號快取 10 分鐘，CGU Air 金鑰或網址變更時清快取；讀不到（沒金鑰、連不上）時回傳 2026-11-12 實測的內建清單並附原因（遮蔽金鑰），失敗不快取。前端 `CguAirModelField` 依「OpenAI 模型／長庚自架模型」分組，已存但 CGU Air 不再列出的模型仍保留為選項、不會被默默換掉，存檔後重新讀清單。實測 CGU Air 目前列出 13 個對話模型：codex-auto-review、gpt-5.6-luna/sol/terra、gpt-6-luna/sol、gpt-6.1-sol/terra；自架 gemma-4-26b-a4b-it、gemma-4-e4b、gpt-oss-120b、nemotron-3-super-120b-a12b、nemotron-3.5-bolt-74b-a9b。新增後端 `cgu-air-models.test.ts` 3 條、前端 `CguAirModelField.test.ts` 2 條，i18n 43/43、前後端 tsc 通過；demo16 上有金鑰的帳號讀到即時清單、沒金鑰的帳號退回內建清單。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端已自動重啟 | feat/cgu-air-model-menu → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）CGU Air 模型選單只剩「gpt-5.6-luna（目前設定，CGU Air 未列出）」。原因：demo16 後端的 `tsx watch` 已不再偵測檔案變更，merge 後沒有重新載入，新路由 `/api/system/cgu-air/models` 回 404，前端因此得到空清單。以結束 `start.sh` 主行程（unit 為 `Restart=always`）完整重啟服務（08:36），新路由已載入。程式未改 | （部署修正，無分支） |
+| 2026-11-12 | （使用者回報）TTS 沒有可用的金鑰時沒有自動改用 OpenRouter 產生語音。原因：只有「選定供應商」與「次要供應商」兩層，帳號 TTS 選 `openai` 而帳號與伺服器都沒有 OpenAI 金鑰、也沒設次要供應商時，整份簡報的語音直接略過。新增自動替代（`providerAvailability.ts`：`ttsAutoFallbackProvider`／`effectiveTtsProvider`／`getTtsRuntimeAiSettings`）：選定的供應商沒有任何金鑰、且沒有帶金鑰的次要供應商時，依 openrouter → openai → gemini 先找帳號自己的金鑰，再用系統金鑰（實務上是系統 OpenRouter，計入每週共用額度）；CGU Air（已不提供 TTS）與 audio.cpp 不列入。`ttsAvailability` 把替代算作可用；合成、整份的語音與模型、為 TTS 寫的講稿風格、簡報語音對話框與上傳時的語音驗證都改看實際使用的供應商，存下的設定不變；設定頁 TTS 選單下顯示「{selected} 沒有可用的金鑰，語音會自動改用 {fallback}」。新增 `tts-auto-fallback.test.ts` 4 條，TTS 相關後端 132 條通過；`provider-availability.test.ts` 有 4 條在 master 上同樣失敗（本機 `.env` 有系統 `GEMINI_API_KEY`，測試假設沒有任何金鑰），與本次無關；前端設定／i18n 69/69、前後端 tsc 通過。demo16 確認帳號 `105666534953208121774`（TTS 仍為 openai）的語音實際改走 OpenRouter 系統金鑰。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 08:45 自動重新載入 | feat/tts-auto-fallback → master／worktree/demo16 |
+| 2026-11-12 | （使用者要求）檢查各步驟計費。以 demo16 帳號 `105666534953208121774` 當天兩份 2 頁簡報（`kRPQI383ie`、已刪的 `OIMIdp1tR3`）核對：LLM 走自己的 CGU Air 金鑰（gpt-6-luna），依設計不計；4 張圖走系統 OpenRouter `openai/gpt-image-2` low，按 OpenRouter 回報金額計約 $0.0065／張，正確；語音（第二份，OpenRouter `google/gemini-3.1-flash-tts-preview`，587 字、93 秒）以每百萬字 $15 計 $0.0088，但 Gemini TTS 按音訊輸出 token 計價（約 25 token／秒，$20／百萬），實際約 $0.047。額度記 $0.035，而系統 OpenRouter 金鑰當天實扣 $0.0728，吻合。修正：`estimateTtsCostUsd` 加入音訊長度，Gemini TTS（直連或經 OpenRouter）依模型的輸入＋音訊 token 計價（未知 Gemini 模型用最貴的 flash 費率），gpt-4o-mini-tts 依文字 token＋每分鐘約 $0.015，tts-1／-hd 與按字計價的 OpenRouter 模型照舊，audio.cpp 為 0；不知長度時以每秒 5 字估。`synthesizeAudio` 傳入實測長度。另發現試聽語音走系統金鑰時既不檢查也不計入額度，改為檢查並計費，額度用完回 429。前端價格參考表 Gemini／OpenRouter 語音由每千字 $0.0004（低估 200 倍）改為約 $0.08，並補上 OpenRouter／CGU Air／audio.cpp（原本 OpenRouter 會被當成 OpenAI 計價）。新增 `tts-quota-pricing.test.ts` 5 條，TTS／額度相關後端 135 條通過；前端 `costEstimate.test.ts` 原有「Gemini 比 OpenAI 便宜」的錯誤假設改正，19/19、前後端 tsc 通過。已記錄的 $0.035 未回溯調整。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 08:58 自動重新載入 | fix/tts-quota-pricing → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）CGU Air 整個 gateway 回 503（實測 4 個模型皆是），提示詞大綱對話直接失敗停住。原因：LLM 只在金鑰／額度錯誤時切換，且只切到手動設定的次要供應商。修正：`callChatJSON`／`streamChatText` 改走供應商鏈（選定 → 次要 → openrouter／openai／gemini／cgu-air 中有金鑰者，自己的金鑰優先），5xx／429（SDK 重試後）、連線錯誤、逾時、模型不存在也換下一個，取消與格式錯誤不換；失敗的供應商冷卻 2 分鐘排到最後；全部失敗時列出每家原因。新增 `llm-auto-failover.test.ts` 3 條（含本機假伺服器 503 → OpenRouter 實際回答），既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:04 自動重新載入 | fix/llm-auto-failover → master／worktree/demo16 |
+| 2026-11-12 | （使用者要求）LLM 自動替代改為：選定 → 次要 → 只用系統預設、受每週共用額度限制的 OpenRouter（`LLM_AUTO_FALLBACK_PROVIDER`），不再自動挑 openai／gemini／cgu-air；沒有 OpenRouter 金鑰就不替代。測試改寫，`llm-auto-failover.test.ts` 3/3、既有 failover 13/13、後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`；tsx watch 未偵測到變更，以結束主行程完整重啟（17:09:44 上線，重啟前確認無進行中的同步場次） | fix/llm-failover-system-openrouter → master／worktree/demo16 |
+| 2026-11-12 | （使用者要求）核對二頁簡報 `BGwrwes5_N` 花費（記入約 $0.08）。LLM 5 次全走系統 OpenRouter `openai/gpt-5.6-luna`（CGU Air 503），實際約 $0.0043，額度因模型不在價格表以備用價計 $0.0319（約 7.4 倍）；圖片 2 張用 OpenRouter 回報值、語音 75.7 秒計 $0.0384，兩者正確；實際合計約 $0.054。修正：LLM 呼叫保留 OpenRouter `usage.cost`（一般與串流），額度有回報值就用回報值。另修冷卻期間成功的供應商未設為 run 固定供應商。新增 `llm-quota-reported-cost.test.ts` 2 條，額度／failover 相關 44 條、後端 tsc 通過。已記入的多收約 $0.028 未回溯。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，後端 17:18 自動重新載入 | fix/llm-quota-reported-cost → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）上傳 PDF `qaRqxrGaaF` 失敗（`OPENAI_API_KEY is not set`）。CGU Air 503 → 大綱自動改走系統 OpenRouter 成功，但圖片跟著 run 的 LLM 供應商走，OpenRouter 文字依舊規則用 OpenAI 產圖，而 OpenAI 無任何金鑰。修正：此情況下改用 OpenRouter 產圖（有 OpenAI 金鑰時維持原規則）。`image-client-provider.test.ts` 新增 1 條，相關測試通過（1 條既有失敗與本次無關），後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，以結束主行程重啟（17:29:18）。該簡報未代為重產 | fix/image-follow-openrouter-failover → master／worktree/demo16 |
+| 2026-11-12 | （使用者回報）`XWa9U7auJD` 無語音頁的自訂動畫播到一半跳回第一點。原因：空白頁預先登記的 `pages/<uid>.m4a` 從未產生，API 仍給 `audio_url`；播放器對 404 每 0.83 秒重試，每次重載觸發 `timeupdate@0` 把播放時間拉回 0。修正：詳情 API 只在音檔存在時給 `audio_url`；語音不可用時忽略 `timeupdate`；無語音但有動畫的頁面播放按鈕不再停用。後端相關 30/30、前端 `pages/play` 200/200、前後端 tsc 通過；瀏覽器實測動畫連續播完不再跳回。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/missing-audio-resets-animation、fix/play-button-animation-only-page → master／worktree/demo16 |
+| 2026-11-13 | （使用者回報）`utnkoIhzum` TTS 選 cgu-air，CGU Air 回 `404 不支援 POST /v1/audio/speech`，全部頁面無語音，也沒改用 OpenRouter。原因：自動替補只在「沒有 key」時生效，執行期 failover 只切到有設定的次要 TTS。修正：新增 `ttsRuntimeFallbackProvider`，主要／次要失敗後依 openrouter → openai → gemini 找有 key 的 provider（自有 key 優先）並設為 sticky；錯誤訊息列出所有嘗試；log 的 attempts 改為實際次數。相關測試通過、tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/tts-runtime-auto-fallback → master／worktree/demo16 |
+| 2026-11-13 | （使用者回報）學生沒切到 CGU Air（OpenAI 欄位填 CGU key／MCP 網址 → 401，或 OpenAI 429 no credits）時圖片生成失敗、整份簡報失敗，不會自動切換。修正：新增 `failOverImageTarget`，任何非取消的失敗都依序試次要 LLM 對應的圖片 provider、openrouter → openai → gemini 中有 key 的（自有 key 優先），並設為 sticky；批次、重新生成、互動編輯都改為一路試到成功；釘選圖片供應商也會替補。LLM 的 `shouldFailOverLlm` 改為任何 provider 錯誤都切換。相關測試與 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` | fix/image-auto-fallback → master／worktree/demo16 |
+| 2026-11-13 | （使用者要求）PDF 頁數上限（`OPENAI_MAX_PAGES`=50）改為只限用系統額度的帳號；`POST /start` 開工前檢查頁數：系統額度超過回 400 `PAGE_LIMIT_EXCEEDED`（含頁數），用自己 key 超過回 409 `PAGE_COUNT_CONFIRMATION_REQUIRED`，對話框顯示「將產生 N 頁」確認框、確認後重送；pipeline 保留系統額度的後備檢查並改寫訊息；MCP `define_prompt` 加 `confirm_page_count`。後端新測試 4/4、前端相關 14/14、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 17:57 自動重新載入 | feat/page-cap-system-quota-only → master／worktree/demo16 |
+| 2026-11-13 | （使用者要求）新增同步測驗課堂壓力模擬 `e2e/specs/quiz-classroom-stress.spec.ts`：45 位學生各自登入的瀏覽器同時作答，混合 idle、斷線、交卷時斷線、重整、關分頁重開、離開、沒代碼、晚到、雙分頁、老師結束時未交卷，結束後逐人核對伺服器紀錄。45 人實跑大多正確，找到 6 個問題（交卷後可在第二分頁重考、學生可自行取得重進許可、返回全螢幕後 0.9 秒內離開不計違規、交卷時斷線顯示已完成但未存、分享連結學生播放頁不輪詢故不會自動進測驗、重整鎖卷訊息誤導），皆已重現、未修。順帶還原本機 playwright 版本漂移，並修正前一工作測試檔造成前端 build 失敗（fix/page-confirm-test-types） | test/quiz-classroom-stress、fix/page-confirm-test-types → master／worktree/demo16 |
+| 2026-11-14 | （使用者要求）同步測驗可靠性與防弊逐一修正（文件 docs/quiz-robustness-fixes.md）：重進許可限老師、一人一份作答、作答草稿存伺服器並於結束時自動提交、交卷佇列與離線提示、錄影上傳重試、作答鎖（上一頁手勢留在測驗頁且答案不失）、關掉下拉重整、鎖卷訊息分原因、全螢幕寬限內離開照計、分享連結學生播放頁輪詢、私人簡報分享連結學生可作答（新發現）、合併重複暫存；壓力模擬抓到的鎖卷畫面被覆蓋也已修。後端新測試 5/5＋相關 11 檔、前端相關測試與 tsc、e2e 4/4、45 人壓力模擬 0 個發現。各分支以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端 | fix/quiz-server-authority、fix/quiz-offline-submit、feat/quiz-navigation-lock、fix/quiz-grace-and-play-polling、fix/quiz-share-token-requests、refactor/quiz-answer-storage、fix/quiz-lock-not-overridden → master／worktree/demo16 |
+| 2026-11-14 | （使用者要求）設定 AWS Device Farm 實機測試：新增 `devicefarm/`（client-side Appium 經遠端操作工作階段控制 Android Chrome／iOS Safari，老師端在本機打 demo16 API；情境 nav-lock／pull-refresh／teacher-end，真實返回鍵、iOS 邊緣滑動、下拉手勢；專用測試帳號、簡報必刪、cleanup 停工作階段；最小權限 IAM policy 與 README）。本機行動版模擬對 demo16 17/17 通過、無遺留簡報。實機待使用者設定 AWS 憑證後執行。新發現：學生第一次登入時 API key 提示蓋住測驗頁（未修） | feat/devicefarm-real-device-tests → master |
+| 2026-11-15 | （使用者要求）AWS Device Farm 實機測試實跑與修正：iOS 27 Safari 導覽（Appium `Page.navigate` 不支援）、iOS 上一頁校正（左緣右滑無效改按 Safari 返回鍵，避免假通過）、登入 cookie 改在 `/api/health` 寫（避免與 Google 登入跳轉搶時間）、新增平板、記錄全螢幕、中斷時停掉排隊中的工作階段。實機 Pixel 10、iPhone 18 Pro Max、iPad 2022、Pixel Tablet 全部情境通過；共 108.98 裝置分鐘。發現：Android 返回鍵會先退出全螢幕觸發離開倒數；iPhone／iPad 沒有進入全螢幕（未修） | fix/devicefarm-ios-safari-navigation → master |
+| 2026-11-15 | （使用者回報 bug）老師開始測驗後離開超過 10 分鐘，非公開測驗從學生清單消失（切回、重整、重開、晚到的學生題目不見）：測驗進行中不看主控權租約；新增後端測試與瀏覽器 e2e `quiz-teacher-away.spec.ts`（真實 10 分鐘版通過） | fix/quiz-teacher-away-visibility → master |
+| 2026-11-15 | （使用者要求）測驗新增「考試時間」設定（預設 120 分鐘）：開始測驗起算，時間到伺服器自動結束並提交草稿（老師不在也會結束），老師與學生畫面顯示結束時刻；後端與 e2e 測試 | feat/quiz-exam-duration → master |
+| 2026-11-15 | （使用者要求）考場驗證碼：開考後老師右側顯示考試連結 QR code、每 2 分鐘更換的六位數驗證碼與現在時間（大字），學生輸入正確才能開始，伺服器端擋未驗證的草稿／交卷；測驗設定可關閉；後端、前端與 e2e 測試 | feat/quiz-access-code → master |
+| 2026-11-15 | （使用者要求）測驗加「延長 30 分鐘」按鍵（考場畫面與學員名單旁）；修正考場畫面驗證碼停在舊碼不會換 | feat/quiz-exam-extend → master |
+| 2026-11-15 | （順手修正）e2e 收尾只關 npx，tsx／node 後端變孤兒持續執行（累積 40 個約 10 GB）：後端改為獨立程序群組，收尾關整個群組；驗證跑完 e2e 後程序數不增加 | fix/e2e-backend-orphans → master |
+| 2026-11-15 | （使用者要求）學生作答中離開測驗畫面時，老師學員名單該列換玫瑰紅底色並標「離開畫面中」，回來後恢復；單元測試與 e2e | feat/quiz-away-highlight → master／worktree/demo16 |
+| 2026-11-15 | （使用者回報）學生明明回來了老師端仍顯示「尚未返回」：離開紀錄回報失敗重送並併入一般進度回報；監考事件改用 ref 不因重繪清掉離開狀態；e2e 重現並驗證 | fix/quiz-leave-return-lost → master／worktree/demo16 |
+| 2026-11-15 | （使用者要求）測驗學員全螢幕一屏顯示 50 人、名字完整顯示、進度條縮小；e2e 以 1280×720 與 1920×1080 驗證 | feat/quiz-students-fullscreen-dense → master／worktree/demo16 |
+| 2026-11-15 | （使用者回報）離開後重新載入被鎖、允許重進回來後老師端仍顯示「尚未返回」：進度回報帶作答頁打開時刻，伺服器補上舊頁面留下的未返回離開；新增 e2e 情境 | fix/quiz-leave-closed-on-reload → master／worktree/demo16 |
+| 2026-11-15 | （使用者要求）以 Chrome 模擬 60 人同時上線考 demo16 進行中的測驗：兩輪皆 60/60 交卷、無重複；發現完成畫面後關頁會遺失錄影、前端主程式未壓縮致開頁慢 | test/live-quiz-load → master |
+| 2026-11-15 | （使用者回報）60 人同時作答時交卷少題、老師名單顯示作答中：交卷快照同步寫入、進度回報依序送出、伺服器以正式作答為準；e2e 重現並驗證，demo16 重跑 60 人 0 不一致 | fix/quiz-attempt-stale-snapshot → master／worktree/demo16 |
+| 2026-11-15 | （部署時發現）老師離開後伺服器重啟會結束進行中的測驗：還原場次時保留進行中的測驗；後端測試 | fix/quiz-survives-restart-with-expired-master → master／worktree/demo16 |
+| 2026-11-15 | （壓測工具）loadtest-teacher 建立測試測驗並開考／清除的腳本 | test/live-quiz-setup → master |
+| 2026-11-15 | （使用者要求）錄影與拍照上傳顯示進度並提示請勿關閉頁面，上傳中關頁會確認；e2e 驗證 | fix/quiz-upload-progress → master／worktree/demo16 |
+| 2026-11-15 | （使用者要求）Device Farm 拍照上傳情境：Android 實機通過（照片全黑為機房環境），iPhone 腳本問題已修待重跑 | test/devicefarm-essay-photo → master |
+| 2026-11-15 | （60 人重跑發現）XHR 上傳沒帶分享 token，分享連結學生錄影／拍照上傳 403：修正並重跑 60 人全部正常交卷、錄影 60/60 | fix/xhr-upload-share-token → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）從試卷 PDF 新增測驗：新增 `POST /quizzes/import-pdf`，每頁文字層＋頁面圖片交給 LLM 依原卷分題、判斷單選／多選／問答（參考全卷作答說明、拆小題、保留選項順序、無答案卷時標記 AI 判斷），前端「從 PDF 匯入題目」＋配分選單（依原卷配分（預設，不更改）／換算成 100 分／平均分配），題目附加到編輯器。每題都有分數時滿分＝加總、可超過 100（作答分數、成績單、總分顯示同步）。後端 66／前端 211 項相關測試、前後端 tsc 通過；demo16 以使用者的 2026 期中考 PDF 實測匯入 20 題、配分 115 照原卷 | feat/quiz-import-from-pdf → master／worktree/demo16 |
+| 2026-11-16 | （使用者回報）試卷 PDF 匯入時問答題的 (a)(b) 小題被拆成多題。修正：小題整題保留成一題、配分加總、參考答案分小題。連帶修正漏標配分（期中考第 10 題）：AI 沿用同類題配分，前端列出仍沒配分的題號。相關測試、tsc 通過；demo16 實測 16 題、合計 115、可存檔 | fix/quiz-pdf-keep-subquestions → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）拍照批改紙本答卷：老師在問答題閱卷面板用手機拍答卷，AI 一次找姓名學號、讀卷上選擇題答案、逐題評問答題；老師確認／更正後才存——依學號併入線上作答（選擇題不動）或建立紙本作答（`paper-<quizId>` 場次），重拍覆寫。新增 `student_name` 欄位顯示手寫姓名。後端 65、前端 86 項相關測試與 tsc 通過；demo16 以模擬答卷實測辨識與評分正確，未存檔 | feat/paper-answer-sheet-grading → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）紙本答卷手機拍、電腦訂正：待確認答卷改存 `quiz_paper_sheets`，所有裝置每 5 秒同步顯示，可看照片、改學號姓名與各題分數（改過的存成老師分數）再存檔，放棄要按兩次；兩台同時存檔只算一次。問答題閱卷面板改成依學號分組的成績列表（學號、姓名、總分），點開看每一次作答明細（新增 `student-results`）。相關測試與 tsc 通過；demo16 兩分頁實測同步、改分、放棄、分組列表正常，未動使用者記錄 | feat/paper-sheets-shared-review → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）學生成績點開學號後逐題顯示：選擇題的作答／正解／得分、問答題的分數評語與改分，紙本答卷照片在作答上方顯示一次。`student-results` 多回 answers 與 question_scores。相關測試與 tsc 通過；demo16 實測正常。發現紙本答卷沒寫選擇題時空白多選題仍拿部分分數，待使用者決定 | feat/student-results-per-question → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）選擇題與問答題分別計分，照片中沒有選擇題則不計分：成績單／學生成績／紙本存檔一致——選擇題完全沒作答為「未作答」（null），不再讓空白多選題逐選項拿分；CSV 加兩個小計欄，列表並列「選擇題 x / 50　問答題 y / 65」。既有 3 筆紙本作答的 21.75 分清為未作答。相關測試與 tsc 通過；demo16 實測正確 | fix/separate-choice-essay-scores → master／worktree/demo16 |
+| 2026-11-16 | （使用者回報）問答題「修正評分標準」只有重新閱卷才會存。新增只儲存的 API 與「儲存評分標準」按鈕（顯示尚未儲存／已儲存），關閉面板時未存的也會存；之後拍照批改與學生上傳都沿用。測試與 tsc 通過；demo16 實測儲存後重新整理仍在，測完已還原 | fix/save-grading-instruction → master／worktree/demo16 |
+| 2026-11-16 | （使用者需求）修改學號和姓名：學生成績每列加「修改」，更正後套用到這位學生每份作答與問答題（新增 `PATCH /students`）；紙本作答的 key 跟著換，新學號已有紙本作答時擋下；有帳號者只能改學號。測試與 tsc 通過；demo16 實測表單正常，未改使用者資料 | feat/edit-student-id-name → master／worktree/demo16 |
+| 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
+| 2026-11-29 | （使用者要求）完成與遠端 master 的合併（本地 7 個 ChatGPT 方案登入相關 commit ↔ 遠端 223 個），解 5 個檔案的衝突：`openai.ts` 保留 ChatGPT codex/OAuth import 並採用遠端的圖片 sticky 與額度計費函式；`providerAvailability.ts` TTS 可用性沿用遠端的自動替代供應商並帶入 accountId；前端 `LlmProvider` 加上 `chatgpt`、`ImageProvider` 加上 `openrouter` 與 `CguAirImageFallback`；設定頁同時引入 `ChatGptLoginField` 與 `CguAirModelField`；TODO 兩邊章節與工作記錄依日期併入 | master（merge commit） |

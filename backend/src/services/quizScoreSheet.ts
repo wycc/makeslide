@@ -1,4 +1,4 @@
-import { calcQuestionScore, normalizeQuestionScores, QUIZ_TOTAL_SCORE, type ScorableQuestion } from './quizScoring';
+import { calcQuestionScore, normalizeQuestionScores, quizFullMark, type ScorableQuestion } from './quizScoring';
 
 /**
  * Per-student, per-question score sheet for one quiz — the rows behind the teacher's
@@ -44,6 +44,13 @@ export interface ScoreSheetRow {
   submitted_at: string;
   /** One entry per question, in quiz order. `null` = an essay nobody has graded yet. */
   scores: Array<number | null>;
+  /**
+   * 選擇題與問答題分開計分（使用者需求，2026-11-16）。選擇題一題都沒作答時（例如只拍了問答題的
+   * 紙本答卷）為 null＝未作答：不再讓空白的多選題靠「不該選的沒選」拿到部分分數。
+   */
+  choice_total: number | null;
+  essay_total: number;
+  /** 兩部分加總（未作答的部分算 0）。 */
   total: number;
   /** True when at least one essay on this row is still ungraded, so `total` is provisional. */
   has_ungraded: boolean;
@@ -64,6 +71,9 @@ export interface ScoreSheetRow {
 export interface ScoreSheet {
   /** Points each question is worth, in quiz order. */
   max_scores: number[];
+  /** 選擇題、問答題各自的滿分。 */
+  choice_max: number;
+  essay_max: number;
   rows: ScoreSheetRow[];
 }
 
@@ -87,7 +97,9 @@ export function buildQuizScoreSheet(input: {
     essayByKey.set(essayKey(essay.session_id, essay.client_id, essay.question_id), essay);
   }
 
+  const hasChoice = input.questions.some((q) => q.type !== 'essay');
   const rows = input.attempts.map((attempt): ScoreSheetRow => {
+    const choiceAnswered = input.questions.some((q) => q.type !== 'essay' && (attempt.answers[q.id]?.length ?? 0) > 0);
     let choiceRaw = 0;
     let essayTotal = 0;
     let hasUngraded = false;
@@ -103,20 +115,23 @@ export function buildQuizScoreSheet(input: {
         essayTotal += effective;
         return round2(effective);
       }
+      if (!choiceAnswered) return null;
       const earned = calcQuestionScore(question, attempt.answers[question.id] ?? [], maxScores[idx] ?? 0);
       choiceRaw += earned;
       return round2(earned);
     });
-    const choiceTotal = Math.min(QUIZ_TOTAL_SCORE, round2(choiceRaw));
+    const choiceTotal = hasChoice && choiceAnswered ? Math.min(quizFullMark(input.questions), round2(choiceRaw)) : null;
     const recorded = attempt.recorded_score;
     // The stored score never included essays, so it is compared with the choice part only.
-    const recordedDiffers = typeof recorded === 'number' && Math.abs(recorded - choiceTotal) > 0.005;
+    const recordedDiffers = choiceTotal != null && typeof recorded === 'number' && Math.abs(recorded - choiceTotal) > 0.005;
     return {
       name: attempt.display_name ?? '',
       code: attempt.code ?? '',
       submitted_at: attempt.submitted_at,
       scores,
-      total: round2(choiceTotal + essayTotal),
+      choice_total: choiceTotal,
+      essay_total: round2(essayTotal),
+      total: round2((choiceTotal ?? 0) + essayTotal),
       has_ungraded: hasUngraded,
       recorded_score: recordedDiffers ? recorded : null,
       tutor_answered: attempt.tutor_answered ?? null,
@@ -124,5 +139,6 @@ export function buildQuizScoreSheet(input: {
     };
   });
 
-  return { max_scores: maxScores.map(round2), rows };
+  const partMax = (essay: boolean) => round2(maxScores.reduce((acc, m, i) => acc + ((input.questions[i]!.type === 'essay') === essay ? m : 0), 0));
+  return { max_scores: maxScores.map(round2), choice_max: partMax(false), essay_max: partMax(true), rows };
 }

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { uploadQuizRecording } from '../lib/api';
 
@@ -16,11 +16,19 @@ export interface QuizRecorder {
   videoRef: RefObject<HTMLVideoElement>;
   status: QuizRecorderStatus;
   error: string | null;
+  /** 上傳進度 0～1（上傳中才有值）；重試中歸零重來。 */
+  uploadProgress: number | null;
+  /** 失敗後下一次重試的時間（epoch ms），沒有排重試時為 null。 */
+  retryAt: number | null;
   /** 請求相機並開始錄影；使用者拒絕或不支援時 reject（呼叫端可據此擋下作答）。 */
   start: () => Promise<void>;
   /** 停止錄影、關閉相機並上傳；可重複呼叫（idempotent）。 */
   stopAndUpload: () => Promise<void>;
 }
+
+/** 錄影上傳的重試：第 n 次失敗後等待的毫秒數（超過陣列長度沿用最後一個），最多嘗試的次數。 */
+const RECORDING_UPLOAD_RETRY_MS = [5_000, 15_000, 30_000, 60_000];
+const RECORDING_UPLOAD_MAX_ATTEMPTS = 12;
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
@@ -51,6 +59,16 @@ export function useQuizRecorder({ pdfId, quizId, sessionId, clientId, resolveCod
   latestRef.current = { pdfId, quizId, sessionId, clientId, resolveCode };
   const [status, setStatus] = useState<QuizRecorderStatus>('idle');
   const [error, setError] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [retryAt, setRetryAt] = useState<number | null>(null);
+  // 上傳還沒完成（含等待重試）時關分頁，影片就沒了（影片只在記憶體裡）：讓瀏覽器跳出確認。
+  // 60 人壓力模擬裡，看到完成畫面 8 秒就關頁的 13 人錄影全部遺失。
+  useEffect(() => {
+    if (status !== 'uploading') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [status]);
 
   const start = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -116,15 +134,40 @@ export function useQuizRecorder({ pdfId, quizId, sessionId, clientId, resolveCod
       return;
     }
     setStatus('uploading');
-    try {
-      const code = await latestRef.current.resolveCode();
-      await uploadQuizRecording(ctx.pdfId, ctx.quizId, { client_id: ctx.clientId, session_id: ctx.sessionId, code, blob: finalBlob });
-      setStatus('done');
-    } catch {
-      setError('upload_failed');
-      setStatus('error');
-    }
+    // 上傳失敗不再直接丟掉影片（docs/quiz-robustness-fixes.md #7）：依退避間隔重試，連線恢復時立刻再試，
+    // 直到成功或用完次數。影片留在記憶體裡，分頁關掉才會遺失。
+    let attemptNo = 0;
+    let timer: number | null = null;
+    const tryUpload = async (): Promise<void> => {
+      if (timer !== null) { window.clearTimeout(timer); timer = null; }
+      attemptNo += 1;
+      setRetryAt(null);
+      setUploadProgress(0);
+      try {
+        const code = await latestRef.current.resolveCode();
+        await uploadQuizRecording(ctx.pdfId, ctx.quizId, { client_id: ctx.clientId, session_id: ctx.sessionId, code, blob: finalBlob }, setUploadProgress);
+        window.removeEventListener('online', onOnline);
+        setError(null);
+        setUploadProgress(null);
+        setStatus('done');
+      } catch {
+        setUploadProgress(null);
+        if (attemptNo >= RECORDING_UPLOAD_MAX_ATTEMPTS) {
+          window.removeEventListener('online', onOnline);
+          setError('upload_failed');
+          setStatus('error');
+          return;
+        }
+        setError('upload_retrying');
+        const delay = RECORDING_UPLOAD_RETRY_MS[Math.min(attemptNo - 1, RECORDING_UPLOAD_RETRY_MS.length - 1)] ?? 60_000;
+        setRetryAt(Date.now() + delay);
+        timer = window.setTimeout(() => { void tryUpload(); }, delay);
+      }
+    };
+    const onOnline = () => { void tryUpload(); };
+    window.addEventListener('online', onOnline);
+    await tryUpload();
   }, []);
 
-  return { videoRef, status, error, start, stopAndUpload };
+  return { videoRef, status, error, uploadProgress, retryAt, start, stopAndUpload };
 }

@@ -27,7 +27,7 @@ test('the quiz-taking view shows the student code (and login name), and warns wh
 test("the student's own progress reports carry the user code so the teacher's list shows it; the master's re-entry report does not", () => {
   assert.match(SRC, /const reportOwnProgress = useCallback\([\s\S]*?resolveConfiguredUserCode\(\);[\s\S]*?user_code: code \|\| undefined/, 'helper resolves and attaches the code');
   const own = SRC.match(/reportOwnProgress\(pdfId, clientId, \{/g) ?? [];
-  assert.equal(own.length, 5, 'debounced progress, leave log, finish, re-entry reset, answer reset');
+  assert.equal(own.length, 6, 'debounced progress, leave log, finish, re-entry reset, answer reset, camera failure (2026-11-03)');
   assert.equal((SRC.match(/submitSyncQuizProgress\(pdfId, clientId, \{/g) ?? []).length, 0, 'no student report bypasses the helper');
   assert.match(SRC, /submitSyncQuizProgress\(pdfId, progress\.client_id, \{/, "the master's allow-reentry report stays code-less");
 });
@@ -37,7 +37,7 @@ test('without a code the quiz cannot start until one is entered and saved', () =
   assert.match(gate, /const needsCode = takerCode === '';/);
   // Still loading counts as "not yet": a student with a code must not see the box flash, and one
   // without must not slip past it.
-  assert.match(gate, /disabled=\{rulesBlocks === null \|\| starting \|\| takerCode === null \|\| \(needsCode && !codeInput\.trim\(\)\)\}/);
+  assert.match(gate, /disabled=\{rulesBlocks === null \|\| starting \|\| takerCode === null \|\| \(needsCode && !codeInput\.trim\(\)\) \|\| !accessCodeReady\}/);
   const saveAt = gate.indexOf('if (needsCode) await onSaveTakerCode(codeInput.trim());');
   assert.ok(saveAt > 0 && saveAt < gate.indexOf('markQuizStarted(sessionKey);\n                  enterFullscreen();'), 'saved before the quiz starts');
   assert.match(SRC, /takerCode=\{takerIdentity\?\.code \?\? null\}/);

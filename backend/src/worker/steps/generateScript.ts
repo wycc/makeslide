@@ -12,6 +12,7 @@ import { callChatJSON, type TokenUsage } from '../../services/openai';
 import { getReadonlyAiTools } from '../../services/aiTools';
 import { currentAccountId } from '../../services/accountContext';
 import { getRuntimeAiSettings, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
+import { effectiveTtsProvider } from '../../services/providerAvailability';
 import { contentLanguageInstruction, promptLanguageVars, scriptLengthFor } from '../../services/contentLanguage';
 import { loadPromptTemplate, renderPromptTemplate } from '../../services/promptTemplates';
 import { pageScriptPath, pdfDir } from '../../services/storage';
@@ -549,7 +550,7 @@ function buildDeckRewriteSystemPrompt(
   const minimalRequested = isMinimalSlideStyleRequested(userPrompt);
   const rewriteCharLimitInstruction = deckRewriteCharLimitInstruction(targetChars, minimalRequested, runtime.contentLanguage);
   const minimalInstruction = minimalSlideStyleInstruction(minimalRequested);
-  const scriptStyle = scriptStyleForTtsProvider(runtime.ttsProvider, runtime);
+  const scriptStyle = scriptStyleForTtsProvider(effectiveTtsProvider(runtime), runtime);
   // The rewrite pass rereads every page and rewrites it wholesale, so a missing language line here
   // undoes whatever the generate pass produced.
   const languageInstruction = contentLanguageInstruction(runtime.contentLanguage);
@@ -771,7 +772,7 @@ export async function generateScript(
   const targetChars = opts.maxCharsPerPage ?? config.openaiScriptTargetChars;
   const runtime = getRuntimeAiSettings();
   const hostMode = getPdfHostMode(pdfId);
-  const scriptStyle = scriptStyleForTtsProvider(runtime.ttsProvider, runtime);
+  const scriptStyle = scriptStyleForTtsProvider(effectiveTtsProvider(runtime), runtime);
   const system = buildSystemPrompt(
     userPrompt,
     targetChars,

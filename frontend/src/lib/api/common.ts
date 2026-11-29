@@ -80,6 +80,15 @@ export function isApiKeyMissingError(err: unknown): err is ApiError {
  * should treat it as a benign no-op (the PDF is already processing or done) rather than a
  * failure that should be shown to the user as an error to retry.
  */
+/**
+ * True when `POST /api/pdfs/:id/start` wants the user to confirm the page count first: the PDF is
+ * over the page threshold and the account pays with its own key (on system quota it is refused
+ * outright with PAGE_LIMIT_EXCEEDED instead). Resend with `confirmPageCount` once confirmed.
+ */
+export function isPageCountConfirmationRequired(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.code === 'PAGE_COUNT_CONFIRMATION_REQUIRED';
+}
+
 export function isAlreadyProcessingConflict(err: unknown): err is ApiError {
   return err instanceof ApiError && err.status === 409 && err.code === 'INVALID_STATE';
 }

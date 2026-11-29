@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildApp } from '../src/server';
 import { db } from '../src/db';
+import { __getSyncSessionForTest } from '../src/routes/pdfs/sync';
 import { config } from '../src/config';
 import { setSystemAuthSettings } from '../src/services/aiSettings';
 import { setOpenAIClientForTest } from '../src/services/openai';
@@ -162,6 +163,67 @@ test('POST /quizzes/generate edits an existing quiz by patch: only named questio
     const added = out.questions.filter((q) => !['q1', 'q2', 'q4'].includes(q.id));
     assert.equal(added.length, 1);
     assert.equal(added[0]?.question, '全新題?');
+    await app.close();
+  } finally {
+    setOpenAIClientForTest(null);
+  }
+});
+
+// 2026-10-20 使用者回報：用修改指示把題目改寫成 LaTeX 後，問答題的參考答案不見了。模型回傳的 essay 沒帶
+// reference_answer，整題覆蓋掉原題；自訂分數與對應頁碼同樣會被清掉。
+test('POST /quizzes/generate edit mode: a rewritten question keeps its reference answer, score and page when the model omits them', async () => {
+  seedQuizPdf('quiz-edit-keep-01', 'private');
+  setOpenAIClientForTest({
+    chat: {
+      completions: {
+        create: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title: '改過的測驗',
+                  changed_questions: [
+                    { id: 'q1', type: 'single', question: '$A^{T}$ 改寫?', options: ['甲', '乙'], answer_indices: [1], explanation: '新解釋' },
+                    { id: 'q2', type: 'essay', question: '$\\dim N(A)$ 改寫?', options: [], answer_indices: [], explanation: '' },
+                    { id: 'q3', type: 'essay', question: '改寫且重寫參考答案?', options: [], answer_indices: [], explanation: '', reference_answer: '新的參考答案' },
+                  ],
+                  removed_question_ids: [],
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      },
+    },
+  } as never);
+  try {
+    const app = await buildApp();
+    const resp = await app.inject({
+      method: 'POST',
+      url: '/api/pdfs/quiz-edit-keep-01/quizzes/generate',
+      headers: OWNER_HEADERS,
+      payload: {
+        prompt: '把所有數學改用 LaTeX 寫',
+        existing_questions: [
+          { id: 'q1', type: 'single', question: 'Q1?', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 30, page_number: 5 },
+          { id: 'q2', type: 'essay', question: '申論題?', options: [], answer_indices: [], reference_answer: '原本的參考答案', explanation: '', score: 40, page_number: 7 },
+          { id: 'q3', type: 'essay', question: '另一題?', options: [], answer_indices: [], reference_answer: '舊參考答案', explanation: '' },
+        ],
+      },
+    });
+    assert.equal(resp.statusCode, 200);
+    const out = resp.json() as { questions: Array<{ id: string; question: string; reference_answer?: string; score?: number | null; page_number?: number | null }> };
+    const byId = new Map(out.questions.map((q) => [q.id, q]));
+    assert.equal(byId.get('q1')?.question, '$A^{T}$ 改寫?');
+    assert.equal(byId.get('q1')?.score, 30, 'the explicit score survives a rewrite');
+    assert.equal(byId.get('q1')?.page_number, 5, 'the page link survives a rewrite');
+    assert.equal(byId.get('q2')?.question, '$\\dim N(A)$ 改寫?');
+    assert.equal(byId.get('q2')?.reference_answer, '原本的參考答案', 'an omitted reference answer keeps the original');
+    assert.equal(byId.get('q2')?.score, 40);
+    assert.equal(byId.get('q2')?.page_number, 7);
+    assert.equal(byId.get('q3')?.reference_answer, '新的參考答案', 'a reference answer the model did write wins');
     await app.close();
   } finally {
     setOpenAIClientForTest(null);
@@ -951,7 +1013,9 @@ test('PUT /quizzes/:quizId persists a custom per-question score that GET /quizze
   }
 });
 
-test('POST /quizzes rejects explicit per-question scores that sum to more than 100', async () => {
+// 每題都有分數時滿分就是加總、可以超過 100（從試卷 PDF 依原配分匯入，2026-11-16）；只有部分題目
+// 有分數時，其餘題目平分剩下的 100 分，這時加總仍不能超過 100。
+test('POST /quizzes rejects explicit scores above 100 when some questions are left to share the 100-point pool', async () => {
   seedQuizPdf('quiz-score-cap-create-01', 'public');
   const app = await buildApp();
   try {
@@ -965,6 +1029,7 @@ test('POST /quizzes rejects explicit per-question scores that sum to more than 1
         questions: [
           { id: 'q1', type: 'single', question: 'Q1', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
           { id: 'q2', type: 'single', question: 'Q2', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
+          { id: 'q3', type: 'single', question: 'Q3', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '' },
         ],
       },
     });
@@ -977,7 +1042,7 @@ test('POST /quizzes rejects explicit per-question scores that sum to more than 1
   }
 });
 
-test('PUT /quizzes/:quizId rejects explicit per-question scores that sum to more than 100 and leaves the stored quiz unchanged', async () => {
+test('PUT /quizzes/:quizId rejects explicit scores above 100 on a partly scored quiz and leaves the stored quiz unchanged', async () => {
   seedQuizPdf('quiz-score-cap-update-01', 'public');
   const app = await buildApp();
   try {
@@ -999,6 +1064,7 @@ test('PUT /quizzes/:quizId rejects explicit per-question scores that sum to more
         questions: [
           { id: 'q1', type: 'single', question: 'Q1', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 60 },
           { id: 'q2', type: 'single', question: 'Q2', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 60 },
+          { id: 'q3', type: 'single', question: 'Q3', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '' },
         ],
       },
     });
@@ -1055,7 +1121,7 @@ test('POST /quizzes/:quizId/copy-to/:targetId copies quiz to target PDF (201), 4
   }
 });
 
-test('POST /quizzes/:quizId/attempts never awards more than 100 points even if a stored quiz predates the score-sum cap', async () => {
+test('POST /quizzes/:quizId/attempts never awards more than the full mark even if a stored quiz predates the score-sum cap', async () => {
   // A quiz_sets row can carry per-question scores summing above 100 if it was written before the
   // SaveQuizBodySchema sum validation existed (or edited directly in the database). Bypass the
   // (now-enforced) POST/PUT validation by inserting the row directly to simulate that legacy state,
@@ -1065,6 +1131,8 @@ test('POST /quizzes/:quizId/attempts never awards more than 100 points even if a
   const legacyQuestions = [
     { id: 'q1', type: 'single', question: 'Q1', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
     { id: 'q2', type: 'single', question: 'Q2', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '', score: 80 },
+    // Left unscored, so the full mark is the 100-point pool (not the 160 the two scores add up to).
+    { id: 'q3', type: 'single', question: 'Q3', options: [{ text: 'A' }, { text: 'B' }], answer_indices: [0], explanation: '' },
   ];
   const insertResult = db
     .prepare(`INSERT INTO quiz_sets (pdf_id, title, prompt, questions_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
@@ -1077,7 +1145,7 @@ test('POST /quizzes/:quizId/attempts never awards more than 100 points even if a
       method: 'POST',
       url: `/api/pdfs/quiz-score-cap-legacy-01/quizzes/${quizId}/attempts`,
       headers: OTHER_HEADERS,
-      payload: { client_id: 'client-legacy-allcorrect', session_id: 'session-legacy', answers: { q1: [0], q2: [0] } },
+      payload: { client_id: 'client-legacy-allcorrect', session_id: 'session-legacy', answers: { q1: [0], q2: [0], q3: [0] } },
     });
     assert.equal(attemptResp.statusCode, 201);
     assert.equal((attemptResp.json() as { score: number }).score, 100, 'awarded score must be clamped to the 100-point total');
@@ -1109,6 +1177,78 @@ test('GET /quizzes hides non-public quizzes from read-only users but shows them 
   } finally {
     db.prepare('DELETE FROM quiz_sets WHERE pdf_id = ?').run('quiz-public-vis-01');
     db.prepare('DELETE FROM pdfs WHERE id = ?').run('quiz-public-vis-01');
+    await app.close();
+  }
+});
+
+test('GET /quizzes keeps showing the running non-public quiz after the teacher left past the master lease', async () => {
+  // 老師開始測驗後關掉分頁（不會送 /sync/leave），超過 10 分鐘沒有輪詢：記憶體中的租約也過期了，但測驗
+  // 仍在進行。學生切回分頁、重整、重開或晚到時重抓清單，題目不能消失（e2e/specs/quiz-teacher-away.spec.ts）。
+  const pdfId = 'quiz-teacher-away-01';
+  seedQuizPdf(pdfId, 'public');
+  db.prepare('DELETE FROM pdf_sync_sessions WHERE pdf_id = ?').run(pdfId);
+  const app = await buildApp();
+  try {
+    const created = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes`, headers: OWNER_HEADERS, payload: { ...validQuizPayload(), title: '備課測驗' } });
+    const quizId = (created.json() as { id: number }).id;
+    await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/sync/join`, headers: OWNER_HEADERS, payload: { client_id: 'master-away' } });
+    const push = (extra: Record<string, unknown>) => app.inject({
+      method: 'POST', url: `/api/pdfs/${pdfId}/sync/state`, headers: OWNER_HEADERS,
+      payload: { client_id: 'master-away', page_number: 1, is_playing: false, current_time: 0, ...extra },
+    });
+    assert.equal((await push({ quiz_mode: true, active_quiz_id: quizId, quiz_session_reset: true })).statusCode, 200);
+    const studentIds = async () => ((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes`, headers: OTHER_HEADERS })).json() as { quizzes: Array<{ id: number }> }).quizzes.map((q) => q.id);
+
+    const session = __getSyncSessionForTest(pdfId);
+    assert.ok(session);
+    session.masterExpiresAt = Date.now() - 60_000;
+    db.prepare(`UPDATE pdf_sync_sessions SET master_expires_at = ? WHERE pdf_id = ?`).run(new Date(Date.now() - 60_000).toISOString(), pdfId);
+    assert.deepEqual(await studentIds(), [quizId], 'the running quiz stays visible after the master lease expired');
+
+    // 老師回來、結束測驗後，不公開的測驗才對學生隱藏。
+    assert.equal((await push({ quiz_mode: false, active_quiz_id: null })).statusCode, 200);
+    assert.deepEqual(await studentIds(), [], 'hidden once the teacher ends the quiz');
+  } finally {
+    db.prepare('DELETE FROM pdf_sync_sessions WHERE pdf_id = ?').run(pdfId);
+    db.prepare('DELETE FROM quiz_sets WHERE pdf_id = ?').run(pdfId);
+    db.prepare('DELETE FROM pdfs WHERE id = ?').run(pdfId);
+    await app.close();
+  }
+});
+
+test('GET /quizzes keeps showing the running non-public quiz to students while the master only polls (stale DB lease)', async () => {
+  // 回報（2026-10-21，`_X77oTTrEG` 測驗 33）：老師開始測驗後沒換頁，靠輪詢 GET /sync/state 續租只更新記憶體，
+  // 資料庫的 master_expires_at 十分鐘後就過期；學生重新抓清單時作答中的測驗消失、被踢出作答畫面。
+  const pdfId = 'quiz-live-lease-01';
+  seedQuizPdf(pdfId, 'public');
+  db.prepare('DELETE FROM pdf_sync_sessions WHERE pdf_id = ?').run(pdfId);
+  const app = await buildApp();
+  try {
+    const created = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes`, headers: OWNER_HEADERS, payload: { ...validQuizPayload(), title: '備課測驗' } });
+    const quizId = (created.json() as { id: number }).id;
+    const join = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/sync/join`, headers: OWNER_HEADERS, payload: { client_id: 'master-1' } });
+    assert.equal(join.statusCode, 200);
+    const start = await app.inject({
+      method: 'POST', url: `/api/pdfs/${pdfId}/sync/state`, headers: OWNER_HEADERS,
+      payload: { client_id: 'master-1', page_number: 1, is_playing: false, current_time: 0, quiz_mode: true, active_quiz_id: quizId, quiz_session_reset: true },
+    });
+    assert.equal(start.statusCode, 200);
+    const studentIds = async () => ((await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes`, headers: OTHER_HEADERS })).json() as { quizzes: Array<{ id: number }> }).quizzes.map((q) => q.id);
+    assert.deepEqual(await studentIds(), [quizId], 'the running quiz is visible to students');
+
+    // 十分鐘後：資料庫的租約已過期，但 master 一直在輪詢（記憶體中的租約仍有效）。
+    db.prepare(`UPDATE pdf_sync_sessions SET master_expires_at = ? WHERE pdf_id = ?`).run(new Date(Date.now() - 60_000).toISOString(), pdfId);
+    const poll = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/sync/state?client_id=master-1`, headers: OWNER_HEADERS });
+    assert.equal(poll.statusCode, 200);
+    assert.deepEqual(await studentIds(), [quizId], 'still visible while the master is alive in memory');
+
+    // master 真的離開後，不公開的測驗才對學生隱藏。
+    await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/sync/leave`, headers: OWNER_HEADERS, payload: { client_id: 'master-1' } });
+    assert.deepEqual(await studentIds(), [], 'hidden again once the master has left');
+  } finally {
+    db.prepare('DELETE FROM pdf_sync_sessions WHERE pdf_id = ?').run(pdfId);
+    db.prepare('DELETE FROM quiz_sets WHERE pdf_id = ?').run(pdfId);
+    db.prepare('DELETE FROM pdfs WHERE id = ?').run(pdfId);
     await app.close();
   }
 });

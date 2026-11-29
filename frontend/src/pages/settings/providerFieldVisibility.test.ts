@@ -76,3 +76,14 @@ test('image fields follow the LLM providers by default and the pinned image prov
   assert.equal(gemini.image('openai'), false);
   assert.equal(providerFieldVisibility({ ...base, showAll: true }).image('qwen'), true);
 });
+
+test('the CGU Air image substitute brings its credentials and image fields, but only while CGU Air is an LLM role and images are not pinned', () => {
+  const base = { llmProvider: 'cgu-air', ttsProvider: 'audiocpp', secondaryLlmProvider: '', secondaryTtsProvider: '' };
+  const v = providerFieldVisibility({ ...base, imageProvider: '', cguAirImageSubstitute: 'openrouter' });
+  assert.equal(v.credentials('openrouter'), true);
+  assert.equal(v.image('openrouter'), true);
+  assert.equal(v.llm('openrouter'), false, 'its LLM model field stays hidden');
+  assert.equal(providerFieldVisibility({ ...base, imageProvider: 'openai', cguAirImageSubstitute: 'openrouter' }).credentials('openrouter'), false);
+  assert.equal(providerFieldVisibility({ ...base, llmProvider: 'openai', imageProvider: '', cguAirImageSubstitute: 'openrouter' }).credentials('openrouter'), false);
+  assert.equal(providerFieldVisibility({ ...base, imageProvider: '', cguAirImageSubstitute: '' }).credentials(''), false);
+});

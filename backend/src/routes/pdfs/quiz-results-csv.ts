@@ -39,6 +39,8 @@ const SCORE_SHEET_LABELS = {
     code: '代碼',
     submittedAt: '作答時間',
     question: (n: number, max: number) => `第${n}題（${max}分）`,
+    choiceTotal: (max: number) => `選擇題（${max}分）`,
+    essayTotal: (max: number) => `問答題（${max}分）`,
     total: '總分',
     tutorAnswered: '課後輔導答題數',
     tutorLevel: '課後輔導能力落點',
@@ -51,6 +53,8 @@ const SCORE_SHEET_LABELS = {
     code: 'Code',
     submittedAt: 'Submitted at',
     question: (n: number, max: number) => `Q${n} (${max} pts)`,
+    choiceTotal: (max: number) => `Multiple choice (${max} pts)`,
+    essayTotal: (max: number) => `Essay (${max} pts)`,
     total: 'Total',
     tutorAnswered: 'Practice answered',
     tutorLevel: 'Practice ability level',
@@ -92,6 +96,7 @@ interface ScoreSheetAttemptRow {
   client_id: string;
   code: string | null;
   sub: string | null;
+  student_name: string | null;
   answers_json: string;
   score: number | null;
   submitted_at: string;
@@ -198,7 +203,7 @@ export async function registerQuizResultsCsvRoutes(app: FastifyInstance): Promis
 
     const attemptRows = db
       .prepare(
-        `SELECT session_id, client_id, code, sub, answers_json, score, submitted_at, tutor_answered, tutor_level_estimate
+        `SELECT session_id, client_id, code, sub, student_name, answers_json, score, submitted_at, tutor_answered, tutor_level_estimate
            FROM quiz_attempts WHERE quiz_id = ? AND pdf_id = ?
           ORDER BY submitted_at ASC, id ASC`,
       )
@@ -216,7 +221,7 @@ export async function registerQuizResultsCsvRoutes(app: FastifyInstance): Promis
       session_id: a.session_id,
       client_id: a.client_id,
       code: a.code,
-      display_name: a.sub ? names.get(a.sub) ?? null : null,
+      display_name: (a.sub ? names.get(a.sub) : undefined) ?? a.student_name ?? null,
       submitted_at: a.submitted_at,
       answers: parseAnswers(a.answers_json),
       recorded_score: a.score,
@@ -237,6 +242,8 @@ export async function registerQuizResultsCsvRoutes(app: FastifyInstance): Promis
       labels.code,
       labels.submittedAt,
       ...sheet.max_scores.map((max, idx) => labels.question(idx + 1, max)),
+      labels.choiceTotal(sheet.choice_max),
+      labels.essayTotal(sheet.essay_max),
       labels.total,
       labels.tutorAnswered,
       labels.tutorLevel,
@@ -250,6 +257,9 @@ export async function registerQuizResultsCsvRoutes(app: FastifyInstance): Promis
           csvEscape(r.code),
           csvEscape(formatSheetTime(r.submitted_at, timeZone)),
           ...r.scores.map((score) => csvEscape(score)),
+          // 空白＝這部分沒作答（例如只拍了問答題的紙本答卷）。
+          csvEscape(r.choice_total),
+          csvEscape(r.essay_total),
           csvEscape(r.total),
           // 空白＝沒按過「合併課後輔導」或未登入；0＝合併時查過、沒做過。
           csvEscape(r.tutor_answered),

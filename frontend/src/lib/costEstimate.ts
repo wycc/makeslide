@@ -9,7 +9,13 @@
 /** TTS cost in USD per 1 000 characters. */
 export const TTS_PRICE_PER_1K_CHARS: Record<string, number> = {
   openai: 0.015,   // OpenAI TTS-1: $15 / 1M chars
-  gemini: 0.0004,  // Gemini TTS via Live API: rough estimate ~$0.4 / 1M chars
+  'cgu-air': 0.015, // OpenAI's TTS behind the CGU Air gateway
+  // Gemini TTS bills its audio output (~25 tokens/s at $20 / 1M for 3.1 Flash), which works out
+  // to about $0.08 per 1K Chinese characters — measured on OpenRouter's bill, 2026-11-12. The old
+  // $0.0004 figure was 200× too low. OpenRouter's default TTS model is Gemini's.
+  gemini: 0.08,
+  openrouter: 0.08,
+  audiocpp: 0,     // runs locally
 };
 
 /**

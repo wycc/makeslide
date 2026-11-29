@@ -106,6 +106,7 @@ import {
   shouldStartAutoplay,
 } from './play/playbackReadiness';
 import { isQuizFinished, isQuizLockedOut } from '../lib/quizProctor';
+import { clearFollowerFullscreen, markFollowerFullscreen, readFollowerFullscreen, readShareToken, rememberShareToken } from '../lib/followerSession';
 import type {
   PdfDetail,
   PdfDetailPage,
@@ -284,6 +285,10 @@ export default function PlayPage() {
   const [remoteCursor, setRemoteCursor] = useState<{ x: number; y: number } | null>(null);
   const [syncDrawingState, setSyncDrawingState] = useState<{ pageNumber: number; strokes: DrawingStroke[] } | null>(null);
   const syncClientIdRef = useRef<string>('');
+  // syncClientIdRef 的 state 版本：ref 改了不會讓 effect 重跑。分享連結進來的學生，同步啟用時 detail
+  // 還沒載入、輪詢 effect 看到空的 client id 就 return；之後 join 設好 ref，但輪詢的相依都沒變，
+  // 整個播放頁從此不輪詢——看不到換頁、測驗開始也不會被導向測驗頁（docs/quiz-robustness-fixes.md #13）。
+  const [syncJoinedClientId, setSyncJoinedClientId] = useState('');
   const applyingRemoteSyncRef = useRef(false);
   const [imageOnlyFullscreen, setImageOnlyFullscreen] = useState(false);
   // 全螢幕版面：'image' = 純圖片（字幕單行疊在下方）；'split' = 左圖右整頁字幕；'edit' = 左圖右逐字稿編輯；'animation' = 左圖右動畫效果編輯。
@@ -510,8 +515,14 @@ export default function PlayPage() {
     [clearAudioRetryTimer],
   );
 
-  const currentShareToken = searchParams.get('share')?.trim() || '';
-  const shouldAutoFullscreen = searchParams.get('fullscreen') === '1';
+  // 分享 token 與「全螢幕跟隨」記在這個分頁的 sessionStorage：學生從測驗頁返回、或打開沒帶參數的
+  // 簡報網址時，仍視為分享連結進入並自動全螢幕，才會被導回進行中的測驗（使用者回報，2026-10-20）。
+  const urlShareToken = searchParams.get('share')?.trim() || '';
+  const currentShareToken = urlShareToken || readShareToken(pdfId ?? '');
+  useEffect(() => {
+    if (pdfId && urlShareToken) rememberShareToken(pdfId, urlShareToken);
+  }, [pdfId, urlShareToken]);
+  const shouldAutoFullscreen = searchParams.get('fullscreen') === '1' || readFollowerFullscreen(pdfId ?? '');
   // `?autoplay=1`：開啟後自動開始播放。給的是「不需要人來按播放鍵」的情境——MCP 產生的除錯
   // 連結（Playwright／VSCode 內建瀏覽器）開啟後要能直接看到動畫在跑，否則自動化那端得自己
   // 去找播放鍵在哪、按鈕換了位置就壞掉。
@@ -1544,6 +1555,7 @@ export default function PlayPage() {
     const next = existing || `sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     window.sessionStorage.setItem(storageKey, next);
     syncClientIdRef.current = next;
+    setSyncJoinedClientId(next);
     let cancelled = false;
     void (async () => {
       try {
@@ -1620,6 +1632,7 @@ export default function PlayPage() {
       setSyncRole('follower');
       const clientId = syncClientIdRef.current;
       syncClientIdRef.current = '';
+      setSyncJoinedClientId('');
       if (clientId) {
         void leavePlaybackSync(pdfId, clientId).catch(() => undefined);
       }
@@ -1799,6 +1812,7 @@ export default function PlayPage() {
             setSyncEnabled(false);
             setSyncRole('follower');
             syncClientIdRef.current = '';
+            setSyncJoinedClientId('');
             setSyncError(null);
             return;
           }
@@ -1885,6 +1899,7 @@ export default function PlayPage() {
             const quizSessionKey = `${state.active_quiz_id}:${state.quiz_session_id ?? ''}`;
             const blocked = isQuizFinished(quizSessionKey) || isQuizLockedOut(quizSessionKey);
             if (!blocked || state.quiz_show_answers || state.quiz_allow_reentry) {
+              markFollowerFullscreen(pdfId);
               navigate(`/play/${encodeURIComponent(pdfId)}/quizzes`, { replace: true });
               return;
             }
@@ -1928,7 +1943,7 @@ export default function PlayPage() {
       });
       window.clearInterval(timer);
     };
-  }, [syncEnabled, pdfId, imageOnlyFullscreen, navigate, syncRole, currentIdx, currentShareToken, isSyncMasterEligible]);
+  }, [syncEnabled, pdfId, imageOnlyFullscreen, navigate, syncRole, currentIdx, currentShareToken, isSyncMasterEligible, syncJoinedClientId]);
 
   const handleSubmitFollowerQuestion = useCallback(async () => {
     if (!pdfId || !syncClientIdRef.current) return;
@@ -2240,7 +2255,10 @@ export default function PlayPage() {
         }
         if (imageOnlyFullscreen) {
           ev.preventDefault();
-          if (!isLockedFullscreen) setImageOnlyFullscreen(false);
+          if (!isLockedFullscreen) {
+            if (pdfId) clearFollowerFullscreen(pdfId);
+            setImageOnlyFullscreen(false);
+          }
           return;
         }
         const isFullscreen = Boolean(getAnyFullscreenElement());
@@ -2279,6 +2297,7 @@ export default function PlayPage() {
     const handleFullscreenChange = () => {
       const isFullscreen = Boolean(getAnyFullscreenElement());
       if (!isFullscreen && imageOnlyFullscreen && fullscreenLayout !== 'edit' && fullscreenLayout !== 'animation' && !isLockedFullscreen) {
+        if (pdfId) clearFollowerFullscreen(pdfId);
         setImageOnlyFullscreen(false);
       }
     };
@@ -2292,7 +2311,7 @@ export default function PlayPage() {
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       document.removeEventListener('msfullscreenchange', handleFullscreenChange);
     };
-  }, [imageOnlyFullscreen, fullscreenLayout, isLockedFullscreen]);
+  }, [imageOnlyFullscreen, fullscreenLayout, isLockedFullscreen, pdfId]);
 
   const currentScript =
     currentPage != null ? scripts[currentPage.page_number] ?? '' : '';
@@ -2531,7 +2550,6 @@ export default function PlayPage() {
   const slideState = useSlideManagement({
     pdfId,
     currentPage,
-    currentIdx,
     totalPages,
     isReadOnlyProcessing,
     deckTitle: detail?.title ?? null,
@@ -2539,6 +2557,9 @@ export default function PlayPage() {
     reloadDetail,
     setCurrentIdx,
     setRegenSelectedPages: regenState.setRegenSelectedPages,
+    selectedPages: regenState.regenSelectedPages,
+    deckPages,
+    scripts,
     // A split starts its own regenerate job on the server; adopting it here is what gives the user
     // the progress banner and the page refresh that any other regeneration would have.
     onRegenerateStarted: adoptRunningRegenerateJob,
@@ -3561,7 +3582,13 @@ export default function PlayPage() {
             });
           }
         }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
+        onTimeUpdate={(e) => {
+          // 這頁的語音載不起來時，播放時間由動畫計時器推進；每次重試載入音檔，瀏覽器都會送出
+          // currentTime=0 的 timeupdate，若照單全收，動畫每 ~0.8 秒就被拉回第一個畫面
+          // （2026-11-12，XWa9U7auJD）。
+          if (!currentPageAudioUsable) return;
+          setCurrentTime(e.currentTarget.currentTime || 0);
+        }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={handleEnded}

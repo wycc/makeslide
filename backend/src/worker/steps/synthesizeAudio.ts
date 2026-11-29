@@ -15,8 +15,9 @@ import { config } from '../../config';
 import { logger } from '../../logger';
 import { getOpenAIClient, transcribeAudioBufferWithWordTimestamps } from '../../services/openai';
 import { isGeminiVoiceName, normalizeGeminiVoiceName, parseMimeRateAndChannels, synthesizeGeminiSpeech } from '../../services/gemini';
-import { audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech } from '../../services/audiocpp';
-import { CGU_AIR_DEFAULT_TTS_MODEL, getRuntimeAiSettings, accountHasOwnProviderKey, globalSpeakerVoicesFor, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
+import { audioCppSettingsOf, audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech, withAudioCppDefaultSpeakerVoices } from '../../services/audiocpp';
+import { CGU_AIR_DEFAULT_TTS_MODEL, accountHasOwnProviderKey, globalSpeakerVoicesFor, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
+import { getTtsRuntimeAiSettings, ttsRuntimeFallbackProvider } from '../../services/providerAvailability';
 import {
   defaultTtsTone,
   ttsLanguageInstruction,
@@ -710,7 +711,7 @@ async function synthesizeOnePageInner(
     throw new Error(`Page ${pageNumber} has empty script after removing tone markers, cannot synthesize`);
   }
 
-  const runtime = getRuntimeAiSettings();
+  const runtime = getTtsRuntimeAiSettings();
   const provider = getStickyTtsProvider() ?? runtime.ttsProvider;
   const progressId = registerProgress(input, provider);
   const result = await synthesizeOnePageWithProvider(
@@ -738,30 +739,47 @@ async function synthesizeOnePageInner(
     if (!perSegment.skipped) return perSegment;
   }
 
-  // The primary provider exhausted every retry (see the loop below) — if this account has a
-  // secondary TTS provider configured, switch to it for the rest of this run (setStickyTtsProvider)
-  // instead of letting every remaining page in the deck fail the same way.
-  const secondary = runtime.secondaryTtsProvider;
-  if (secondary && secondary !== provider && getStickyTtsProvider() !== secondary) {
+  // The primary provider exhausted every retry (see the loop below) — switch to the configured
+  // secondary TTS provider, then to an automatic substitute with a key (ttsRuntimeFallbackProvider),
+  // for the rest of this run (setStickyTtsProvider) instead of letting every remaining page in the
+  // deck fail the same way.
+  const failures: Array<{ provider: TtsProvider; error: string | null }> = [{ provider, error: result.error }];
+  const tryNext = async (next: TtsProvider, kind: 'secondary' | 'auto'): Promise<SynthesizeAudioPageResult> => {
+    const from = failures[failures.length - 1]!;
     logger.warn(
-      { pdfId, pageNumber, from: provider, to: secondary, error: result.error },
-      'synthesizeAudio: primary TTS provider failed after exhausting retries — failing over to secondary provider for the rest of this run',
+      { pdfId, pageNumber, from: from.provider, to: next, kind, error: from.error },
+      'synthesizeAudio: TTS provider failed after exhausting retries — failing over to the next provider for the rest of this run',
     );
-    setStickyTtsProvider(secondary);
-    const secondaryResult = await synthesizeOnePageWithProvider(
+    setStickyTtsProvider(next);
+    const nextResult = await synthesizeOnePageWithProvider(
       { pdfId, pageNumber, pageUid, script, voice, speaker1Voice, speaker2Voice, speed, input, targetPath, isPageAudio: !params.targetPathOverride, progressId },
       runtime,
-      secondary,
+      next,
     );
-    if (!secondaryResult.skipped) return secondaryResult;
-    // Both attempts failed — say so explicitly, so error_message doesn't read identically to
-    // "failover never triggered" (see openai.ts's describeFailoverExhausted for the same reasoning).
-    return {
-      ...secondaryResult,
-      error: `主要供應商（${provider}）失敗：${result.error}；已自動切換至次要供應商（${secondary}），但也失敗：${secondaryResult.error}`,
-    };
+    if (nextResult.skipped) failures.push({ provider: next, error: nextResult.error });
+    return nextResult;
+  };
+  let last = result;
+  const secondary = runtime.secondaryTtsProvider;
+  if (secondary && secondary !== provider && getStickyTtsProvider() !== secondary) {
+    last = await tryNext(secondary, 'secondary');
+    if (!last.skipped) return last;
   }
-  return result;
+  const auto = ttsRuntimeFallbackProvider(runtime, [runtime.ttsProvider, ...failures.map((f) => f.provider)]);
+  if (auto) {
+    last = await tryNext(auto, 'auto');
+    if (!last.skipped) return last;
+  }
+  if (failures.length === 1) return result;
+  // Every attempt failed — say so explicitly, so error_message doesn't read identically to
+  // "failover never triggered" (see openai.ts's describeFailoverExhausted for the same reasoning).
+  const [first, ...rest] = failures;
+  return {
+    ...last,
+    error: `主要供應商（${first!.provider}）失敗：${first!.error}；已依序自動切換至 ${rest
+      .map((f) => `${f.provider}（${f.error}）`)
+      .join('、')}，但都失敗了`,
+  };
 }
 
 async function synthesizeOnePageWithProvider(
@@ -874,7 +892,11 @@ async function synthesizeOnePageWithProvider(
       const { speaker, text: stripped } = splitSpeakerPrefix(seg.text);
       text = stripped;
       segSpeaker = speaker;
-      const { speaker1Voice: globalS1, speaker2Voice: globalS2 } = globalSpeakerVoicesFor(provider, runtime);
+      const providerVoices = globalSpeakerVoicesFor(provider, runtime);
+      // audio.cpp: an empty pair on Qwen3-TTS gets the package's default male/female speakers,
+      // otherwise both hosts would collapse onto the one fallback speaker.
+      const { speaker1Voice: globalS1, speaker2Voice: globalS2 } =
+        provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices) : providerVoices;
       const resolved = resolveSpeakerVoiceDetailed({
         speaker,
         deckVoice: voice,
@@ -943,6 +965,7 @@ async function synthesizeOnePageWithProvider(
   }
 
   let lastErr: unknown;
+  let attemptsMade = 0;
   let delayMs = TTS_RETRY_INITIAL_DELAY_MS;
 
   for (let attempt = 1; attempt <= TTS_MAX_ATTEMPTS; attempt++) {
@@ -1147,7 +1170,8 @@ async function synthesizeOnePageWithProvider(
       if (usingDefaultKey) {
         recordDefaultSourceCost(
           accountId,
-          estimateTtsCostUsd(provider, ttsModelLabelFor(provider, runtime), input.length),
+          // The audio's length prices token-billed TTS (Gemini, gpt-4o-mini-tts) — see llmUsage.ts.
+          estimateTtsCostUsd(provider, ttsModelLabelFor(provider, runtime), input.length, duration),
         );
       }
 
@@ -1167,6 +1191,7 @@ async function synthesizeOnePageWithProvider(
       };
     } catch (err) {
       lastErr = err;
+      attemptsMade = attempt;
       const latencyMs = Date.now() - startedAt;
       const apiErr = err instanceof APIError ? err : null;
       const retryable = isRetryableTtsError(err);
@@ -1205,7 +1230,7 @@ async function synthesizeOnePageWithProvider(
     {
       pdfId,
       pageNumber,
-      attempts: TTS_MAX_ATTEMPTS,
+      attempts: attemptsMade,
       error: errorMessage,
     },
     'synthesizeAudio: page failed after max retries, skipping page',
@@ -1261,11 +1286,14 @@ export async function synthesizeAudio(
   const speaker1Voice = opts.speaker1Voice?.trim() || deckRow?.tts_speaker1_voice?.trim() || null;
   const speaker2Voice = opts.speaker2Voice?.trim() || deckRow?.tts_speaker2_voice?.trim() || null;
   const speed = opts.speed ?? config.openaiTtsSpeed;
-  const runtime = getRuntimeAiSettings();
+  const runtime = getTtsRuntimeAiSettings();
   const ttsModel =
     runtime.ttsProvider === 'gemini' ? 'gemini-tts' : ttsModelLabelFor(runtime.ttsProvider, runtime);
+  const runProviderVoices = globalSpeakerVoicesFor(runtime.ttsProvider, runtime);
   const { speaker1Voice: globalSpeaker1Voice, speaker2Voice: globalSpeaker2Voice } =
-    globalSpeakerVoicesFor(runtime.ttsProvider, runtime);
+    runtime.ttsProvider === 'audiocpp'
+      ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, runProviderVoices)
+      : runProviderVoices;
   const recordVoiceUsable =
     runtime.ttsProvider === 'openrouter' ? isGeminiVoiceName
     : runtime.ttsProvider === 'audiocpp' ? isAudioCppVoiceUsable

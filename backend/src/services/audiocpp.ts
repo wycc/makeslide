@@ -17,6 +17,14 @@ import {
   writeVoiceRefTranscript,
 } from './audiocppVoiceRef';
 import { currentAccountId } from './accountContext';
+import {
+  findBuiltAudioCppCli,
+  inferAudioCppFamily,
+  listInstalledAudioCppModels,
+  pickDefaultAudioCppModel,
+  resolveAudioCppCheckout,
+  type InstalledAudioCppModel,
+} from './audiocppModels';
 import { isGeminiVoiceName } from './gemini';
 
 /**
@@ -157,6 +165,35 @@ export function isBreezeTtsFamily(family: string): boolean {
  * produced with *some* voice and a warning rather than failing.
  */
 export const AUDIOCPP_QWEN3_FALLBACK_SPEAKER = 'vivian';
+
+/**
+ * The two hosts' built-in speakers when a dual-host deck reaches Qwen3-TTS with neither configured:
+ * a male and a female Mandarin speaker from the package's own table, matching the pair the other
+ * providers ship with (沉穩男聲／活潑女聲). Without this both hosts fell through to
+ * AUDIOCPP_QWEN3_FALLBACK_SPEAKER and the dialogue was one person talking to herself.
+ */
+export const AUDIOCPP_QWEN3_DEFAULT_SPEAKER_VOICES = { speaker1Voice: 'uncle_fu', speaker2Voice: 'vivian' } as const;
+
+/**
+ * Global speaker voices with Qwen3-TTS's defaults filled into the empty boxes. A box that is set is
+ * kept; an empty one gets its default unless that would make both hosts the same speaker, in which
+ * case it gets the other default. Other families are returned unchanged (Breeze has no speaker
+ * table; its voice comes from the 人設).
+ */
+export function withAudioCppDefaultSpeakerVoices(
+  family: string,
+  voices: { speaker1Voice: string; speaker2Voice: string },
+): { speaker1Voice: string; speaker2Voice: string } {
+  if (!isQwen3TtsFamily(family)) return voices;
+  const { speaker1Voice: d1, speaker2Voice: d2 } = AUDIOCPP_QWEN3_DEFAULT_SPEAKER_VOICES;
+  const s1 = voices.speaker1Voice.trim() ? voices.speaker1Voice : '';
+  const s2 = voices.speaker2Voice.trim() ? voices.speaker2Voice : '';
+  const pick = (own: string, preferred: string, other: string, otherDefault: string): string => {
+    if (own) return own;
+    return other.trim().toLowerCase() === preferred ? otherDefault : preferred;
+  };
+  return { speaker1Voice: pick(s1, d1, s2, d2), speaker2Voice: pick(s2, d2, s1, d1) };
+}
 
 /**
  * `voice`, or the fallback speaker when this family cannot synthesize without one.
@@ -660,18 +697,99 @@ export interface AudioCppSettings {
   seed: string;
 }
 
-/** The account's audio.cpp settings, with the operator-level env defaults filled in. */
+/** Whether a bare command name resolves on PATH (what spawn would find). */
+function isOnPath(command: string, envPath: string = process.env.PATH ?? ''): boolean {
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd'] : [''];
+  return envPath.split(path.delimiter).some((dir) => dir && exts.some((ext) => fs.existsSync(path.join(dir, command + ext))));
+}
+
+/** What this machine has installed, for filling in blank settings. */
+export interface AudioCppMachineDefaults {
+  /** A built CLI to use when the configured one is the bare default and not on PATH. */
+  binPath: string | null;
+  installed: InstalledAudioCppModel[];
+  model: InstalledAudioCppModel | null;
+}
+
+const MACHINE_DEFAULTS_TTL_MS = 60_000;
+const machineDefaultsCache = new Map<string, { at: number; value: AudioCppMachineDefaults }>();
+
+/**
+ * Probes the audio.cpp checkout(s) for a built CLI and the installed models. Cached for a minute:
+ * it is consulted per synthesized segment, and a model installed meanwhile shows up soon after
+ * without a restart.
+ */
+export function audioCppMachineDefaults(binPath: string, backend: string): AudioCppMachineDefaults {
+  const key = `${binPath}\0${backend}`;
+  const hit = machineDefaultsCache.get(key);
+  if (hit && Date.now() - hit.at < MACHINE_DEFAULTS_TTL_MS) return hit.value;
+  const checkout = resolveAudioCppCheckout(binPath);
+  const installed = listInstalledAudioCppModels(checkout);
+  const value: AudioCppMachineDefaults = {
+    binPath: findBuiltAudioCppCli(checkout, backend),
+    installed,
+    model: pickDefaultAudioCppModel(installed),
+  };
+  machineDefaultsCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** Test seam: forget the cached machine probe. */
+export function resetAudioCppMachineDefaultsCache(): void {
+  machineDefaultsCache.clear();
+}
+
+/**
+ * Fills the blanks in raw audio.cpp settings from what the machine has (pure, for tests).
+ *
+ * Every one of these blanks used to be a failure with nothing to show for it: the default CLI name
+ * `audiocpp_cli` is not on PATH after the build script runs (it leaves the binary under
+ * `.audiocpp/build/<platform>-<backend>-release/bin/`), and an empty model failed every page with
+ * "尚未設定模型路徑" although a model sat installed next to the CLI. Only the CLI transport is filled
+ * in — a server's model ids are the server's business — and an explicit value always wins.
+ */
+export function applyAudioCppMachineDefaults(
+  raw: { mode: 'cli' | 'server'; binPath: string; model: string; family: string; backend: AudioCppBackendSetting },
+  machine: AudioCppMachineDefaults,
+  binOnPath: (bin: string) => boolean = isOnPath,
+): { binPath: string; model: string; family: string; backend: AudioCppBackendSetting } {
+  let { binPath, model, family, backend } = raw;
+  const isBareName = !binPath.includes('/') && !binPath.includes('\\');
+  if (raw.mode === 'cli' && isBareName && machine.binPath && !binOnPath(binPath)) {
+    binPath = machine.binPath;
+    // The build we fell back to is CPU-only (the GPU build is absent or unfinished): asking it for
+    // the auto-detected CUDA would fail every segment once before the CPU retry kicks in.
+    if (backend === 'auto' && /[\\/][^\\/]*\bcpu\b[^\\/]*[\\/]bin[\\/]/i.test(binPath)) backend = 'cpu';
+  }
+  if (raw.mode === 'cli' && !model && machine.model) {
+    model = machine.model.path;
+    if (!family) family = machine.model.family;
+  }
+  if (!family) family = inferAudioCppFamily(model, machine.installed);
+  return { binPath, model, family, backend };
+}
+
+/** The account's audio.cpp settings, with the operator-level env defaults and machine defaults filled in. */
 export function audioCppSettingsOf(runtime: RuntimeAiSettings): AudioCppSettings {
-  const mode = runtime.audiocppTtsMode.trim() as AudioCppMode;
+  const rawMode = runtime.audiocppTtsMode.trim() as AudioCppMode;
+  const mode: AudioCppMode = rawMode === 'cli' || rawMode === 'server' ? rawMode : 'auto';
+  const baseUrl = runtime.audiocppTtsBaseUrl.trim();
+  const backend = (runtime.audiocppTtsBackend.trim() || 'auto') as AudioCppBackendSetting;
+  const configuredBin = runtime.audiocppTtsBinPath.trim() || config.audiocppTtsBinPath;
+  const transport = mode === 'auto' ? (baseUrl ? 'server' : 'cli') : mode;
+  const filled = applyAudioCppMachineDefaults(
+    { mode: transport, binPath: configuredBin, model: runtime.audiocppTtsModel.trim(), family: runtime.audiocppTtsFamily.trim(), backend },
+    audioCppMachineDefaults(configuredBin, resolveAudioCppBackend(backend)),
+  );
   return {
-    mode: mode === 'cli' || mode === 'server' ? mode : 'auto',
-    baseUrl: runtime.audiocppTtsBaseUrl.trim(),
-    binPath: runtime.audiocppTtsBinPath.trim() || config.audiocppTtsBinPath,
-    model: runtime.audiocppTtsModel.trim(),
-    family: runtime.audiocppTtsFamily.trim(),
-    backend: (runtime.audiocppTtsBackend.trim() || 'auto') as AudioCppBackendSetting,
+    mode,
+    baseUrl,
+    binPath: filled.binPath,
+    model: filled.model,
+    family: filled.family,
+    backend: filled.backend,
     language: audioCppLanguageFor({
-      family: runtime.audiocppTtsFamily.trim(),
+      family: filled.family,
       contentLanguage: runtime.contentLanguage,
       setting: config.audiocppTtsLanguage,
     }),

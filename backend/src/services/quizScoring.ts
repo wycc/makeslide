@@ -31,6 +31,16 @@ export function normalizeQuestionScores(questions: ScorableQuestion[]): number[]
 }
 
 /**
+ * The quiz's full mark: the 100-point pool, or — when every question carries its own score — their
+ * sum, which may be above 100 (a paper imported from PDF with its original 115 points). Mirrors
+ * the frontend quizFullMark().
+ */
+export function quizFullMark(questions: ScorableQuestion[]): number {
+  const scored = questions.length > 0 && questions.every((q) => typeof q.score === 'number' && Number.isFinite(q.score) && q.score >= 0);
+  return scored ? questions.reduce((acc, q) => acc + (q.score as number), 0) : QUIZ_TOTAL_SCORE;
+}
+
+/**
  * Points earned for one question: single = all-or-nothing; multiple = per-option
  * partial credit where each option whose selected-state matches the answer key
  * earns an equal share. Mirrors the frontend calcQuestionScore().

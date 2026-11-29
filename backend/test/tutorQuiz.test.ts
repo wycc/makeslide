@@ -267,6 +267,12 @@ test('buildAssessmentPrompt 帶入落點、正確率、趨勢與逐題對錯', (
   assert.ok(prompt.includes('排序演算法'));
 });
 
+// 2026-10-20 使用者回報：題目沒有公式。課後輔導對話框同樣以 MarkdownMath 顯示，提示詞也要說支援 LaTeX。
+test('the tutor question prompt tells the model math is rendered as LaTeX', () => {
+  assert.match(buildTutorQuestionSystemPrompt('zh-TW'), /LaTeX/);
+  assert.match(buildTutorQuestionSystemPrompt('zh-TW'), /\$\.\.\.\$/);
+});
+
 test('出題、主題、評估的 system 訊息都跟隨輸出語言，且結尾重申', () => {
   // 出題原本是寫死的中文常數：英文簡報的學習者拿到中文題目。只在開頭點名語言不夠，規則本身是中文。
   for (const build of [buildTutorQuestionSystemPrompt, buildTutorTopicsSystemPrompt, buildTutorAssessmentSystemPrompt]) {
