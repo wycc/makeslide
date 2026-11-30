@@ -35,26 +35,38 @@ test('buildInsertionContext returns empty string for no pages', () => {
   assert.equal(buildInsertionContext([], 3), '');
 });
 
-test('buildInsertionContext focuses on pages around the insertion point and labels them', () => {
-  const pages = Array.from({ length: 10 }, (_, i) => ({ page_number: i + 1, text: `text ${i + 1}` }));
-  const ctx = buildInsertionContext(pages, 5);
-  // Head pages (1,2) plus the 5 before (1-5) and 5 after (6-10) the insertion point.
-  assert.ok(ctx.includes('[第 5 頁]'));
-  assert.ok(ctx.includes('[第 6 頁]'));
-  // De-duplicated and sorted ascending: page 1 appears once, before page 2.
-  assert.equal(ctx.indexOf('[第 1 頁]'), ctx.lastIndexOf('[第 1 頁]'));
-  assert.ok(ctx.indexOf('[第 1 頁]') < ctx.indexOf('[第 2 頁]'));
+test('buildInsertionContext sends the current page plus 3 pages before and after', () => {
+  const pages = Array.from({ length: 12 }, (_, i) => ({ page_number: i + 1, text: `text ${i + 1}` }));
+  const ctx = buildInsertionContext(pages, 6);
+  for (const n of [3, 4, 5, 6, 7, 8, 9]) assert.ok(ctx.includes(`[第 ${n} 頁`), `page ${n} missing`);
+  for (const n of [1, 2, 10, 11, 12]) assert.ok(!ctx.includes(`[第 ${n} 頁`), `page ${n} should be excluded`);
+  // The current page is labelled and the insertion marker sits between page 6 and page 7.
+  assert.ok(ctx.includes('[第 6 頁｜目前頁面'));
+  const marker = ctx.indexOf('>>> 新頁面將插入在此處');
+  assert.ok(ctx.indexOf('[第 6 頁') < marker && marker < ctx.indexOf('[第 7 頁]'));
+  assert.ok(ctx.indexOf('[第 3 頁]') < ctx.indexOf('[第 9 頁]'));
 });
 
-test('buildInsertionContext skips blank pages and honours maxChars', () => {
+test('buildInsertionContext clamps the window at the deck edges', () => {
+  const pages = Array.from({ length: 4 }, (_, i) => ({ page_number: i + 1, text: `text ${i + 1}` }));
+  const ctx = buildInsertionContext(pages, 1);
+  for (const n of [1, 2, 3, 4]) assert.ok(ctx.includes(`[第 ${n} 頁`));
+  const atStart = buildInsertionContext(pages, 0);
+  assert.ok(atStart.startsWith('>>> 新頁面將插入在此處（簡報最前面）'));
+  assert.ok(!atStart.includes('[第 4 頁]'));
+});
+
+test('buildInsertionContext keeps blank pages visible and truncates each page on its own', () => {
   const pages = [
     { page_number: 1, text: '   ' },
-    { page_number: 2, text: 'kept' },
+    { page_number: 2, text: 'x'.repeat(50) },
+    { page_number: 3, text: 'after' },
   ];
-  const ctx = buildInsertionContext(pages, 1);
-  assert.ok(!ctx.includes('[第 1 頁]'));
-  assert.ok(ctx.includes('[第 2 頁]'));
-  assert.equal(buildInsertionContext(pages, 1, 12, 5).length, 5);
+  const ctx = buildInsertionContext(pages, 2, 3, 10);
+  assert.ok(ctx.includes('[第 1 頁]\n（此頁沒有文字內容）'));
+  assert.ok(ctx.includes(`${'x'.repeat(10)}…（以下省略）`));
+  // Truncating page 2 must not drop the page after the insertion point.
+  assert.ok(ctx.includes('[第 3 頁]\nafter'));
 });
 
 test('renderNewSlideTexts renders sequential Slide N: headers with bullet lines', () => {

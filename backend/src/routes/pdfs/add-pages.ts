@@ -212,6 +212,7 @@ export async function registerAddPagesRoutes(app: FastifyInstance): Promise<void
         messages: parsedBody.data.messages,
         existingContext,
         existingPageCount: pageCount,
+        insertAfterPage: insertAfter,
       });
       return reply.code(200).send(result);
     } catch (err) {
