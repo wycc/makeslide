@@ -3460,6 +3460,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 前端 tsc 通過；未做瀏覽器實測。
 - 分支 `feat/delete-selected-slides`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
 
+## 「從大綱新增多頁投影片」把目前頁與前後三頁送給 LLM（使用者需求，2026-12-01）★ 使用者需求，不計入計數
+
+- [x] 原本送的是開頭 2 頁＋插入點前後各 5 頁，整段截到 8000 字（會先截掉插入點之後的頁），也沒告訴 LLM 哪一頁是目前頁，所以「把這一頁拆成三頁」只能用猜的（截圖中 AI 挑了「最後提到的」內容）。改為送目前頁＋前後各 3 頁，目前頁標明「使用者說的『這一頁』就是此頁」，其後加插入點標記；每頁各自截到 2500 字；空白頁也列出並註明沒有文字。對話與直接產生大綱兩處 prompt 都寫明插入頁碼。
+- 驗證：後端 tsc；addPagesOutline＋add-pages 三支測試 28/28（新增 3 組：前後三頁的範圍與標記、簡報邊界、逐頁截斷）。prompt-language 的 1 個失敗在 master 上相同（cutoutDetect 等 4 檔，與此無關）。
+- 分支 `feat/add-pages-neighbor-context`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（僅後端變更）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4066,3 +4072,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者回報）問答題「修正評分標準」只有重新閱卷才會存。新增只儲存的 API 與「儲存評分標準」按鈕（顯示尚未儲存／已儲存），關閉面板時未存的也會存；之後拍照批改與學生上傳都沿用。測試與 tsc 通過；demo16 實測儲存後重新整理仍在，測完已還原 | fix/save-grading-instruction → master／worktree/demo16 |
 | 2026-11-16 | （使用者需求）修改學號和姓名：學生成績每列加「修改」，更正後套用到這位學生每份作答與問答題（新增 `PATCH /students`）；紙本作答的 key 跟著換，新學號已有紙本作答時擋下；有帳號者只能改學號。測試與 tsc 通過；demo16 實測表單正常，未改使用者資料 | feat/edit-student-id-name → master／worktree/demo16 |
 | 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
+| 2026-12-01 | （使用者需求）「從大綱新增多頁投影片」送給 LLM 的上下文改為目前頁＋前後各三頁，標明哪一頁是「這一頁」與插入位置，改為逐頁截斷（原本整段截斷會先丟掉插入點之後的頁）。tsc＋相關測試 28/28 | feat/add-pages-neighbor-context → master／worktree/demo16 |
