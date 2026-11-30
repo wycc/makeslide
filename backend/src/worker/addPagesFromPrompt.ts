@@ -168,6 +168,7 @@ async function generateOutlineForNewPages(params: {
   existingContext: string;
   userPrompt: string;
   existingPageCount: number;
+  insertAfterPage: number;
 }): Promise<Array<{ title: string; bullets: string[] }>> {
   const result = await callChatJSON({
     messages: [
@@ -188,7 +189,7 @@ async function generateOutlineForNewPages(params: {
       {
         role: 'user',
         content: [
-          `現有簡報共 ${params.existingPageCount} 頁，部分頁面內容摘要如下：`,
+          `現有簡報共 ${params.existingPageCount} 頁。以下是第 ${params.insertAfterPage} 頁（新頁面插入點）與其前後各 3 頁的內容：`,
           '',
           params.existingContext,
           '',
@@ -216,8 +217,9 @@ export async function continueAddPagesOutlineChat(params: {
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   existingContext: string;
   existingPageCount: number;
+  insertAfterPage: number;
 }): Promise<z.infer<typeof AddPagesOutlineChatSchema>> {
-  const { messages, existingContext, existingPageCount } = params;
+  const { messages, existingContext, existingPageCount, insertAfterPage } = params;
   const conversation = messages
     .map((m) => `${m.role === 'user' ? '使用者' : 'AI'}：${m.content}`)
     .join('\n\n');
@@ -231,7 +233,8 @@ export async function continueAddPagesOutlineChat(params: {
         content: [
           `你是簡報大綱規劃助理，協助使用者為現有 ${existingPageCount} 頁簡報追加新的投影片頁面。`,
           outlineLanguageRule(outlineLanguage),
-          '現有部分頁面摘要如下：',
+          `以下是目前頁面（第 ${insertAfterPage} 頁）與其前後各 3 頁的內容，新頁面會插入在第 ${insertAfterPage} 頁之後：`,
+          '使用者提到「這一頁」「目前這頁」時，指的就是第 ' + insertAfterPage + ' 頁。',
           '',
           existingContext,
           '',
@@ -365,6 +368,7 @@ async function runAddPagesJob(
         existingContext,
         userPrompt: prompt,
         existingPageCount,
+        insertAfterPage: insertAfter,
       });
     }
 

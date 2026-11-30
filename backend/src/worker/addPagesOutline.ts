@@ -50,38 +50,49 @@ export function parseOutlineText(text: string): OutlineSlide[] {
 }
 
 /**
- * Build insertion context: focus on pages surrounding the insertion point.
+ * Build insertion context: the current page (the one new pages are inserted
+ * after) plus the `radius` pages before and after it, in page order.
+ *
+ * The current page is labelled explicitly and an insertion marker sits between
+ * it and the next page, so a request like "split this page into three" refers to
+ * a page the model can actually see. Each page is truncated on its own
+ * (`maxCharsPerPage`) rather than truncating the joined string, which used to
+ * silently drop the pages *after* the insertion point first.
  */
 export function buildInsertionContext(
   pageTexts: Array<{ page_number: number; text: string }>,
   insertAfter: number,
-  maxPages = 12,
-  maxChars = 8000,
+  radius = 3,
+  maxCharsPerPage = 2500,
 ): string {
   if (pageTexts.length === 0) return '';
 
-  const before = pageTexts.filter((p) => p.page_number <= insertAfter);
-  const after = pageTexts.filter((p) => p.page_number > insertAfter);
+  const selected = pageTexts
+    .filter((p) => p.page_number >= insertAfter - radius && p.page_number <= insertAfter + radius)
+    .sort((a, b) => a.page_number - b.page_number);
+  if (selected.length === 0) return '';
 
-  const headPages = pageTexts.slice(0, 2);
-  const beforePages = before.slice(-5);
-  const afterPages = after.slice(0, 5);
-
-  const seen = new Set<number>();
-  const selected: Array<{ page_number: number; text: string }> = [];
-  for (const p of [...headPages, ...beforePages, ...afterPages]) {
-    if (!seen.has(p.page_number) && p.text.trim()) {
-      seen.add(p.page_number);
-      selected.push(p);
+  const blocks: string[] = [];
+  for (const p of selected) {
+    const raw = p.text.trim();
+    const body = raw
+      ? raw.length > maxCharsPerPage
+        ? `${raw.slice(0, maxCharsPerPage)}…（以下省略）`
+        : raw
+      : '（此頁沒有文字內容）';
+    const label =
+      p.page_number === insertAfter
+        ? `[第 ${p.page_number} 頁｜目前頁面，使用者說的「這一頁」就是此頁]`
+        : `[第 ${p.page_number} 頁]`;
+    blocks.push(`${label}\n${body}`);
+    if (p.page_number === insertAfter) {
+      blocks.push('>>> 新頁面將插入在此處（第 ' + insertAfter + ' 頁之後） <<<');
     }
   }
-  selected.sort((a, b) => a.page_number - b.page_number);
-
-  return selected
-    .slice(0, maxPages)
-    .map((p) => `[第 ${p.page_number} 頁]\n${p.text.trim()}`)
-    .join('\n\n---\n\n')
-    .slice(0, maxChars);
+  if (insertAfter < (selected[0]?.page_number ?? 0)) {
+    blocks.unshift('>>> 新頁面將插入在此處（簡報最前面） <<<');
+  }
+  return blocks.join('\n\n---\n\n');
 }
 
 export function renderNewSlideTexts(
