@@ -3481,6 +3481,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：前後端 `tsc`＋`vite build`；後端新增 3 組路由測試（多選完整集合判對且不外洩正解、重整還原、部分選對判錯、未勾選時維持單選並擋多個答案）與 3 組純函式測試，課後輔導相關後端測試 73/73；前端相關測試 28/28、i18n 43/43。未做瀏覽器實測，也未實際呼叫 LLM 確認多選題的比例。
 - 分支 `feat/tutor-quiz-multi-select`，以 `--no-ff` merge 回 master（尚未同步 `worktree/demo16`）。
 
+## 課後輔導測試：多選題比例提高到一半（使用者要求，2026-12-02）★ 使用者要求，不計入計數
+
+- [x] 勾選「包含多選題」時，多選題比例由約三分之一提高到約一半。做法改為後端逐題抽籤（`pickQuestionType`，`TUTOR_MULTI_QUESTION_RATIO = 0.5`），在出題 user 訊息加上「本題題型：單選題／多選題」；system 提示詞不再寫比例。原因：每題都是獨立的 LLM 呼叫，模型看不到整輪題型分布，在提示詞寫比例並不可靠。勾選框說明文字同步改為「約一半」。
+- 驗證：前後端 `tsc`；新增 1 組純函式測試（抽籤邊界、提示詞帶入題型、未指定時不帶），課後輔導相關後端測試 67/67。未實際呼叫 LLM 確認模型遵守指定題型。
+- 分支 `feat/tutor-quiz-multi-half`，以 `--no-ff` merge 回 master（尚未同步 `worktree/demo16`）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4091,3 +4097,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
 | 2026-11-29 | （使用者要求）完成與遠端 master 的合併（本地 7 個 ChatGPT 方案登入相關 commit ↔ 遠端 223 個），解 5 個檔案的衝突：`openai.ts` 保留 ChatGPT codex/OAuth import 並採用遠端的圖片 sticky 與額度計費函式；`providerAvailability.ts` TTS 可用性沿用遠端的自動替代供應商並帶入 accountId；前端 `LlmProvider` 加上 `chatgpt`、`ImageProvider` 加上 `openrouter` 與 `CguAirImageFallback`；設定頁同時引入 `ChatGptLoginField` 與 `CguAirModelField`；TODO 兩邊章節與工作記錄依日期併入 | master（merge commit） |
 | 2026-12-02 | （使用者要求）課後輔導測試開始前可自行勾選「包含多選題」：session 新增 `allow_multi`，勾選時出題提示詞改用 `correct_indices` 並混入約三分之一的多選題；題目另存完整正解／作答集合（`correct_indices_json`／`answered_indices_json`），`correct_index`／`answered_index` 仍填第一個以相容既有統計。判分以集合完全相同為準；單選題送多個答案回 400；未勾選時模型多給的正解只留一個。前端加勾選框、多選題標籤與可勾多個選項、逐選項標示對錯；使用記錄列出所有選擇與正解。驗證：前後端 tsc＋vite build、後端課後輔導測試 73/73、前端相關 28/28＋i18n 43/43 | feat/tutor-quiz-multi-select（已 merge 回 master） |
+| 2026-12-02 | （使用者要求）課後輔導多選題比例由約三分之一提高到約一半：改由後端逐題以 50% 抽籤決定單選／多選（`pickQuestionType`），並在出題訊息指定本題題型，因為每題獨立呼叫、模型無法自行掌握整輪比例；勾選框說明同步更新。驗證：前後端 tsc、課後輔導後端測試 67/67 | feat/tutor-quiz-multi-half（已 merge 回 master） |
