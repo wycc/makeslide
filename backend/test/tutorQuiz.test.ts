@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  pickQuestionType,
   isSameAnswerSet,
   normalizeAnswerIndices,
   TUTOR_ASSESSMENT_INTERVAL,
@@ -303,4 +304,13 @@ test('出題 system 提示詞：勾選多選題才要求 correct_indices，預�
   assert.match(buildTutorQuestionSystemPrompt('zh-TW', true), /correct_indices/);
   assert.match(buildTutorQuestionSystemPrompt('zh-TW', true), /多選題/);
   assert.doesNotMatch(buildTutorQuestionSystemPrompt('zh-TW'), /correct_indices/);
+});
+
+test('pickQuestionType：以 50% 為界抽單選／多選；出題提示詞帶入指定題型', () => {
+  assert.equal(pickQuestionType(() => 0.49), 'multiple');
+  assert.equal(pickQuestionType(() => 0.5), 'single');
+  const base = { level: 2, context: '內容', topics: [], askedQuestions: [] };
+  assert.match(buildQuestionPrompt({ ...base, questionType: 'multiple' }), /本題題型：多選題/);
+  assert.match(buildQuestionPrompt({ ...base, questionType: 'single' }), /本題題型：單選題/);
+  assert.doesNotMatch(buildQuestionPrompt(base), /本題題型/);
 });
