@@ -1143,3 +1143,161 @@ test('主題分析時 LLM 失敗，仍回 200 讓使用者自行輸入，但附�
     await app.close();
   }
 });
+
+// ── 多選題（開始前由使用者選擇是否包含）──────────────────────────────────────
+
+/** 模型回 correct_indices（選項A、選項C 為正解），並記下 system 提示詞以驗證有沒有切到多選版本。 */
+function mockMultiLlm(): { systems: string[] } {
+  const systems: string[] = [];
+  setOpenAIClientForTest({
+    chat: {
+      completions: {
+        create: async (params: { messages: Array<{ role: string; content: string }> }) => {
+          const system = params.messages.find((m) => m.role === 'system')?.content ?? '';
+          systems.push(system);
+          return {
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  question: '關於遞迴，下列哪些正確？',
+                  options: ['選項A', '選項B', '選項C', '選項D'],
+                  correct_indices: [0, 2],
+                  explanation: 'A 與 C 都成立。',
+                  page_number: 1,
+                }),
+              },
+              finish_reason: 'stop',
+            }],
+            usage: { prompt_tokens: 20, completion_tokens: 60, total_tokens: 80 },
+          };
+        },
+      },
+    },
+  } as never);
+  return { systems };
+}
+
+async function startSessionWith(
+  app: Awaited<ReturnType<typeof buildApp>>,
+  id: string,
+  allowMulti: boolean,
+): Promise<{ sid: number; allowMulti: boolean }> {
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/pdfs/${id}/tutor-quiz/session`,
+    headers: OWNER_HEADERS,
+    payload: { client_id: CLIENT_ID, topics: [], allow_multi: allowMulti },
+  });
+  assert.equal(res.statusCode, 200, res.body.slice(0, 200));
+  const session = (res.json() as { session: { id: number; allow_multi: boolean } }).session;
+  return { sid: session.id, allowMulti: session.allow_multi };
+}
+
+async function nextQuestion(app: Awaited<ReturnType<typeof buildApp>>, id: string, sid: number) {
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/pdfs/${id}/tutor-quiz/session/${sid}/next`,
+    headers: OWNER_HEADERS,
+    payload: { client_id: CLIENT_ID },
+  });
+  assert.equal(res.statusCode, 200, res.body.slice(0, 200));
+  return { raw: res.body, question: (res.json() as { question: QuestionResponse['question'] & { multiple: boolean } }).question };
+}
+
+test('包含多選題：出題標示 multiple、不外洩正解，選中完整集合才算對', async () => {
+  const id = `tq-multi-${Date.now()}`;
+  seedPdf(id);
+  const { systems } = mockMultiLlm();
+  const app = await buildApp();
+  try {
+    const { sid, allowMulti } = await startSessionWith(app, id, true);
+    assert.equal(allowMulti, true);
+    const { raw, question } = await nextQuestion(app, id, sid);
+    assert.match(systems[0] ?? '', /correct_indices/, '勾選多選題時要用多選版提示詞');
+    assert.equal(question.multiple, true);
+    assert.ok(!raw.includes('correct_ind'), '未作答前不得帶出正解');
+
+    const want = ['選項A', '選項C'].map((o) => question.options.indexOf(o)).sort((a, b) => a - b);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/pdfs/${id}/tutor-quiz/session/${sid}/answer`,
+      headers: OWNER_HEADERS,
+      // 故意倒序送，驗證判分與順序無關
+      payload: { client_id: CLIENT_ID, seq: question.seq, answer_indices: [...want].reverse() },
+    });
+    assert.equal(res.statusCode, 200, res.body.slice(0, 200));
+    const body = res.json() as { correct: boolean; correct_indices: number[]; answered_indices: number[] };
+    assert.equal(body.correct, true);
+    assert.deepEqual(body.correct_indices, want);
+
+    // 重整後還原：已答題目帶完整的作答與正解集合
+    const state = await app.inject({ method: 'GET', url: `/api/pdfs/${id}/tutor-quiz/session?client_id=${CLIENT_ID}`, headers: OWNER_HEADERS });
+    const restored = (state.json() as { questions: Array<{ multiple: boolean; answered_indices: number[]; correct_indices: number[] }> }).questions[0];
+    assert.equal(restored?.multiple, true);
+    assert.deepEqual(restored?.answered_indices, want);
+    assert.deepEqual(restored?.correct_indices, want);
+  } finally {
+    setOpenAIClientForTest(null);
+    cleanup(id);
+    await app.close();
+  }
+});
+
+test('包含多選題：只選到部分正解判為答錯（不部分給分）', async () => {
+  const id = `tq-multi-partial-${Date.now()}`;
+  seedPdf(id);
+  mockMultiLlm();
+  const app = await buildApp();
+  try {
+    const { sid } = await startSessionWith(app, id, true);
+    const { question } = await nextQuestion(app, id, sid);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/pdfs/${id}/tutor-quiz/session/${sid}/answer`,
+      headers: OWNER_HEADERS,
+      payload: { client_id: CLIENT_ID, seq: question.seq, answer_indices: [question.options.indexOf('選項A')] },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal((res.json() as { correct: boolean }).correct, false);
+  } finally {
+    setOpenAIClientForTest(null);
+    cleanup(id);
+    await app.close();
+  }
+});
+
+test('未勾選多選題：用單選版提示詞，模型多給的正解只留一個，送多個答案回 400', async () => {
+  const id = `tq-single-only-${Date.now()}`;
+  seedPdf(id);
+  const { systems } = mockMultiLlm();
+  const app = await buildApp();
+  try {
+    const { sid, allowMulti } = await startSessionWith(app, id, false);
+    assert.equal(allowMulti, false);
+    const { question } = await nextQuestion(app, id, sid);
+    assert.doesNotMatch(systems[0] ?? '', /correct_indices/);
+    assert.equal(question.multiple, false);
+
+    const both = await app.inject({
+      method: 'POST',
+      url: `/api/pdfs/${id}/tutor-quiz/session/${sid}/answer`,
+      headers: OWNER_HEADERS,
+      payload: { client_id: CLIENT_ID, seq: question.seq, answer_indices: [0, 1] },
+    });
+    assert.equal(both.statusCode, 400);
+
+    const one = await app.inject({
+      method: 'POST',
+      url: `/api/pdfs/${id}/tutor-quiz/session/${sid}/answer`,
+      headers: OWNER_HEADERS,
+      payload: { client_id: CLIENT_ID, seq: question.seq, answer_index: question.options.indexOf('選項A') },
+    });
+    const body = one.json() as { correct: boolean; correct_indices: number[] };
+    assert.equal(body.correct, true);
+    assert.equal(body.correct_indices.length, 1);
+  } finally {
+    setOpenAIClientForTest(null);
+    cleanup(id);
+    await app.close();
+  }
+});

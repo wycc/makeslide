@@ -9,6 +9,8 @@ export interface TutorQuizSession {
   id: number;
   /** 這輪練習聚焦的主題；空陣列代表整份簡報。 */
   topics: string[];
+  /** 這輪練習是否包含多選題（開始前由使用者選擇）。 */
+  allow_multi?: boolean;
   current_level: number;
   asked_count: number;
   correct_count: number;
@@ -23,10 +25,16 @@ export interface TutorQuizQuestion {
   question: string;
   options: string[];
   page_number: number | null;
+  /** 多選題（正解不只一個）：作答時可勾選多個選項，需全部選對才算對。 */
+  multiple?: boolean;
   /** 以下欄位只有「已作答」的題目才有——未作答前正解留在後端。 */
   answered_index?: number | null;
+  /** 完整作答集合（單選題為單一元素）。 */
+  answered_indices?: number[];
   is_correct?: boolean;
   correct_index?: number;
+  /** 完整正解集合（單選題為單一元素）。 */
+  correct_indices?: number[];
   explanation?: string;
 }
 
@@ -53,6 +61,8 @@ export interface TutorQuizState {
 export interface TutorQuizAnswerResult {
   correct: boolean;
   correct_index: number;
+  correct_indices: number[];
+  answered_indices: number[];
   explanation: string;
   page_number: number | null;
   level: number;
@@ -109,9 +119,17 @@ export async function fetchTutorQuizSession(id: string, clientId: string): Promi
   return (await resp.json()) as TutorQuizState;
 }
 
-/** 開始一輪新的練習（會把先前未結束的收掉）。`topics` 為空陣列時從整份簡報出題。 */
-export async function startTutorQuizSession(id: string, clientId: string, topics: string[]): Promise<TutorQuizState> {
-  return postJson<TutorQuizState>(`${base(id)}/session`, { client_id: clientId, topics });
+/**
+ * 開始一輪新的練習（會把先前未結束的收掉）。`topics` 為空陣列時從整份簡報出題；
+ * `allowMulti` 為 true 時題目會混入多選題。
+ */
+export async function startTutorQuizSession(
+  id: string,
+  clientId: string,
+  topics: string[],
+  allowMulti = false,
+): Promise<TutorQuizState> {
+  return postJson<TutorQuizState>(`${base(id)}/session`, { client_id: clientId, topics, allow_multi: allowMulti });
 }
 
 /** 出下一題；上一題未作答時回同一題。 */
@@ -125,12 +143,12 @@ export async function submitTutorQuizAnswer(
   sessionId: number,
   clientId: string,
   seq: number,
-  answerIndex: number,
+  answerIndices: number[],
 ): Promise<TutorQuizAnswerResult> {
   return postJson<TutorQuizAnswerResult>(`${base(id)}/session/${sessionId}/answer`, {
     client_id: clientId,
     seq,
-    answer_index: answerIndex,
+    answer_indices: answerIndices,
   });
 }
 

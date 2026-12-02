@@ -240,6 +240,11 @@ function TotalsCells({ totals, duration }: { totals: TutorQuizUsageTotals; durat
   );
 }
 
+/** 把一組選項索引轉成選項文字；多選題以「、」串接。 */
+function optionTexts(options: string[], indices: number[]): string {
+  return indices.map((i) => options[i] ?? '—').join('、');
+}
+
 function formatWhen(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -368,10 +373,10 @@ function RoundCard({ round, duration }: { round: TutorQuizUsageRound; duration: 
                           {t('play.tutorQuiz.usage.round.chosen')}：
                           {q.answered_index === null || q.answered_index === undefined
                             ? t('play.tutorQuiz.usage.round.unanswered')
-                            : q.options[q.answered_index] ?? '—'}
+                            : optionTexts(q.options, q.answered_indices ?? [q.answered_index])}
                           {q.is_correct !== true && q.correct_index !== undefined && (
                             <span className="ml-3">
-                              {t('play.tutorQuiz.usage.round.correctAnswer')}：{q.options[q.correct_index] ?? '—'}
+                              {t('play.tutorQuiz.usage.round.correctAnswer')}：{optionTexts(q.options, q.correct_indices ?? [q.correct_index])}
                             </span>
                           )}
                         </div>
