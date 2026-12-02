@@ -3472,6 +3472,15 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 前端 tsc 通過；未做瀏覽器實測。
 - 分支 `feat/delete-selected-slides`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
 
+## 課後輔導測試：開始前可選擇是否包含多選題（使用者要求，2026-12-02）★ 使用者要求，不計入計數
+
+- [x] 開始練習的主題選擇畫面新增「包含多選題」勾選框（預設不勾，行為與原本相同）。勾選後出題提示詞改要求回傳 `correct_indices`，整輪約三分之一為多選題（二到三個正解），題幹不得寫出正解個數。
+- [x] 資料：`tutor_quiz_sessions.allow_multi`；`tutor_quiz_questions.correct_indices_json`／`answered_indices_json`（僅多選題填寫）。`correct_index`／`answered_index` 仍寫入第一個，所以既有「已作答」查詢、使用記錄與合併測驗記錄都不必改；舊資料一律視為單選題。
+- [x] 判分：集合完全相同才算對（不部分給分、與順序無關），共用純函式 `normalizeAnswerIndices`／`isSameAnswerSet`。單選題送多個答案回 400；沒勾選多選題的練習若模型多給正解，只留一個。作答端點同時接受舊的 `answer_index` 與新的 `answer_indices`。
+- [x] 前端：多選題顯示「多選題」標籤與「可選多個答案」提示，選項可勾選多個（沿用 `toggleAnswerIndex`）；作答後逐選項標示，選錯的標紅、漏選的正解標綠。使用記錄逐題列出所有選擇與所有正解。
+- 驗證：前後端 `tsc`＋`vite build`；後端新增 3 組路由測試（多選完整集合判對且不外洩正解、重整還原、部分選對判錯、未勾選時維持單選並擋多個答案）與 3 組純函式測試，課後輔導相關後端測試 73/73；前端相關測試 28/28、i18n 43/43。未做瀏覽器實測，也未實際呼叫 LLM 確認多選題的比例。
+- 分支 `feat/tutor-quiz-multi-select`，以 `--no-ff` merge 回 master（尚未同步 `worktree/demo16`）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4081,3 +4090,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者需求）修改學號和姓名：學生成績每列加「修改」，更正後套用到這位學生每份作答與問答題（新增 `PATCH /students`）；紙本作答的 key 跟著換，新學號已有紙本作答時擋下；有帳號者只能改學號。測試與 tsc 通過；demo16 實測表單正常，未改使用者資料 | feat/edit-student-id-name → master／worktree/demo16 |
 | 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
 | 2026-11-29 | （使用者要求）完成與遠端 master 的合併（本地 7 個 ChatGPT 方案登入相關 commit ↔ 遠端 223 個），解 5 個檔案的衝突：`openai.ts` 保留 ChatGPT codex/OAuth import 並採用遠端的圖片 sticky 與額度計費函式；`providerAvailability.ts` TTS 可用性沿用遠端的自動替代供應商並帶入 accountId；前端 `LlmProvider` 加上 `chatgpt`、`ImageProvider` 加上 `openrouter` 與 `CguAirImageFallback`；設定頁同時引入 `ChatGptLoginField` 與 `CguAirModelField`；TODO 兩邊章節與工作記錄依日期併入 | master（merge commit） |
+| 2026-12-02 | （使用者要求）課後輔導測試開始前可自行勾選「包含多選題」：session 新增 `allow_multi`，勾選時出題提示詞改用 `correct_indices` 並混入約三分之一的多選題；題目另存完整正解／作答集合（`correct_indices_json`／`answered_indices_json`），`correct_index`／`answered_index` 仍填第一個以相容既有統計。判分以集合完全相同為準；單選題送多個答案回 400；未勾選時模型多給的正解只留一個。前端加勾選框、多選題標籤與可勾多個選項、逐選項標示對錯；使用記錄列出所有選擇與正解。驗證：前後端 tsc＋vite build、後端課後輔導測試 73/73、前端相關 28/28＋i18n 43/43 | feat/tutor-quiz-multi-select（已 merge 回 master） |
