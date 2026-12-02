@@ -212,8 +212,22 @@ export function buildQuestionPrompt(input: BuildQuestionPromptInput): string {
  * 出題的 system 訊息。題目、選項與解說都是直接顯示給學習者的，所以跟隨簡報的輸出語言；
  * 規則本身是中文，語言要在開頭點名、結尾再重申一次，否則英文簡報仍會拿到中文題目。
  */
-export function buildTutorQuestionSystemPrompt(language: AppLanguage): string {
+export function buildTutorQuestionSystemPrompt(language: AppLanguage, allowMulti = false): string {
   const lang = assistantLanguage(language);
+  if (allowMulti) {
+    return `你是${lang.name}課後輔導老師，正在對一位學習者進行自適應練習。請依指定難度等級，根據簡報內容出一道四選項選擇題，` +
+      '可以是單選題（恰好一個正解）或多選題（二到三個正解）；整輪練習中大約三分之一的題目應為多選題，' +
+      '而且只有當內容真的有多個同時成立的敘述時才出多選題。' +
+      '只回傳 JSON：{"question":"...","options":["A","B","C","D"],"correct_indices":[0,2],"explanation":"...","page_number":1,"topic":"..."}。' +
+      `question、options、explanation 一律使用${lang.name}，即使簡報內容是其他語言也一樣。` +
+      'correct_indices 是所有正確選項的索引陣列（0–3），單選題就只放一個。題幹不要寫出正解有幾個。' +
+      'explanation 用一到三句話說明每個正解為什麼對、主要的錯誤選項為什麼錯。' +
+      'page_number 是這題主要依據的投影片頁碼（整數，不確定就給最相關的一頁）。' +
+      'topic 是這題所屬的主題，**必須原文照抄**訊息中「可選主題」列出的其中一個，不要自己改寫或另外發明。' +
+      '四個選項長度要接近，錯誤選項必須是有人真的會選的合理誤解，不要出明顯湊數的選項。所有欄位必填。\n' +
+      `${QUIZ_MARKDOWN_PROMPT}\n` +
+      lang.closing;
+  }
   return `你是${lang.name}課後輔導老師，正在對一位學習者進行自適應練習。請依指定難度等級，根據簡報內容出一道四選項單選題。` +
     '只回傳 JSON：{"question":"...","options":["A","B","C","D"],"correct_index":0,"explanation":"...","page_number":1,"topic":"..."}。' +
     `question、options、explanation 一律使用${lang.name}，即使簡報內容是其他語言也一樣。` +
@@ -304,4 +318,20 @@ export function buildAssessmentPrompt(input: BuildAssessmentPromptInput): string
     `本輪作答明細：\n${lines.join('\n')}`,
     `各難度定義：\n${Object.values(TUTOR_LEVEL_RUBRIC).join('\n')}`,
   ].filter(Boolean).join('\n\n');
+}
+
+/**
+ * 整理一組選項索引：只留範圍內的整數、去重、升冪排序。正解與作答都先過這一關再比對，
+ * 否則 [2,0] 與 [0,2]、或重複送同一個選項，會被誤判成答錯。
+ */
+export function normalizeAnswerIndices(indices: readonly number[], optionCount: number): number[] {
+  const valid = indices.filter((i) => Number.isInteger(i) && i >= 0 && i < optionCount);
+  return Array.from(new Set(valid)).sort((a, b) => a - b);
+}
+
+/** 多選題以「選的集合與正解集合完全相同」才算對（沒有部分給分）；單選題自然退化成索引相等。 */
+export function isSameAnswerSet(answer: readonly number[], correct: readonly number[], optionCount: number): boolean {
+  const a = normalizeAnswerIndices(answer, optionCount);
+  const c = normalizeAnswerIndices(correct, optionCount);
+  return a.length > 0 && a.length === c.length && a.every((v, i) => v === c[i]);
 }

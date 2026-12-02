@@ -8,6 +8,7 @@ import { usePlayPageContext } from './PlayPageContext';
 import { OPEN_AI_TUTOR_EVENT } from './notebookTabs';
 import { addReviewItems } from '../../lib/reviewList';
 import { getOrCreateViewerId } from '../../lib/viewerId';
+import { toggleAnswerIndex } from '../../lib/toggleAnswerIndex';
 import {
   ApiError,
   endTutorQuizSession,
@@ -94,8 +95,11 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
   // 選取的主題（複選）；空陣列代表整份簡報。
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [customTopic, setCustomTopic] = useState('');
+  // 這輪是否包含多選題；開始前由使用者決定，預設只出單選題。
+  const [includeMulti, setIncludeMulti] = useState(false);
   const [question, setQuestion] = useState<TutorQuizQuestion | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  // 目前勾選的選項；單選題最多一個，多選題可以多個。
+  const [selected, setSelected] = useState<number[]>([]);
   const [result, setResult] = useState<TutorQuizAnswerResult | null>(null);
   const [answeredCount, setAnsweredCount] = useState(0);
   const [correctCount, setCorrectCount] = useState(0);
@@ -119,6 +123,7 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
         if (cancelled) return;
         setSession(state.session);
         setSelectedTopics(state.session?.topics ?? []);
+        setIncludeMulti(state.session?.allow_multi ?? false);
         setAnsweredCount(countAnswered(state.questions));
         setCorrectCount(state.session?.correct_count ?? 0);
         setAssessment(latestAssessment(state.assessments));
@@ -164,7 +169,7 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
     try {
       const next = await fetchNextTutorQuizQuestion(pdfId, sessionId, clientId);
       setQuestion(next);
-      setSelected(null);
+      setSelected([]);
       setResult(null);
       setReviewAdded(false);
     } catch (err) {
@@ -179,7 +184,7 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
     setBusy(true);
     setError(null);
     try {
-      const state = await startTutorQuizSession(pdfId, clientId, selectedTopics);
+      const state = await startTutorQuizSession(pdfId, clientId, selectedTopics, includeMulti);
       setChoosing(false);
       setSession(state.session);
       setAnsweredCount(0);
@@ -187,6 +192,7 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
       setAssessment(null);
       setResult(null);
       setQuestion(null);
+      setSelected([]);
       onSessionChange?.();
       if (state.session) await requestNext(state.session.id);
     } catch (err) {
@@ -197,7 +203,7 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
   };
 
   const handleSubmit = async () => {
-    if (!pdfId || !session || !question || selected === null) return;
+    if (!pdfId || !session || !question || selected.length === 0) return;
     setBusy(true);
     setError(null);
     try {
@@ -414,6 +420,19 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
                   {t('play.tutorQuiz.topicAdd')}
                 </button>
               </div>
+
+              <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={includeMulti}
+                  onChange={(e) => setIncludeMulti(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5"
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium text-text">{t('play.tutorQuiz.includeMulti')}</span>
+                  <span className="block text-[11px] text-muted">{t('play.tutorQuiz.includeMultiHint')}</span>
+                </span>
+              </label>
             </div>
           ) : (
             <div className="space-y-4">
@@ -424,13 +443,21 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
                     <span className={`rounded border px-1.5 py-0.5 ${levelToneClass(question.level)}`}>
                       L{question.level} {t(levelNameKey(question.level))}
                     </span>
+                    {question.multiple && (
+                      <span className="rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-amber-800 dark:text-amber-200">
+                        {t('play.tutorQuiz.multipleBadge')}
+                      </span>
+                    )}
+                    {question.multiple && !result && <span>{t('play.tutorQuiz.multipleHint')}</span>}
                   </div>
                   <MarkdownMath content={question.question} raw={rawMarkdown} className="text-sm font-medium leading-relaxed text-text" />
                   <div className="space-y-2">
                     {question.options.map((option, idx) => {
-                      const isPicked = selected === idx;
-                      const isAnswer = result !== null && idx === result.correct_index;
-                      const isWrongPick = result !== null && isPicked && !result.correct;
+                      const isPicked = selected.includes(idx);
+                      const correctSet = result ? (result.correct_indices ?? [result.correct_index]) : [];
+                      const isAnswer = result !== null && correctSet.includes(idx);
+                      // 逐選項標示：多選題選錯的那幾個標紅，漏選的正解仍以綠色顯示。
+                      const isWrongPick = result !== null && isPicked && !isAnswer;
                       const tone = isAnswer
                         ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
                         : isWrongPick
@@ -443,9 +470,13 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
                           key={`${question.seq}-${idx}`}
                           type="button"
                           disabled={result !== null || busy}
-                          onClick={() => setSelected(idx)}
+                          aria-pressed={isPicked}
+                          onClick={() => setSelected((prev) => toggleAnswerIndex(prev, idx, !question.multiple))}
                           className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:cursor-default ${tone}`}
                         >
+                          {question.multiple && (
+                            <span aria-hidden className="shrink-0 font-semibold">{isPicked ? '☑' : '☐'}</span>
+                          )}
                           <span className="shrink-0 font-semibold">{OPTION_LETTERS[idx] ?? idx + 1}</span>
                           <MarkdownMath content={option} raw={rawMarkdown} className="min-w-0 flex-1" />
                         </button>
@@ -596,7 +627,7 @@ export function TutorQuizDialog({ onClose, onSessionChange }: TutorQuizDialogPro
               <button
                 type="button"
                 onClick={() => void handleSubmit()}
-                disabled={busy || selected === null}
+                disabled={busy || selected.length === 0}
                 className="rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50"
               >
                 {t('play.tutorQuiz.submitAnswer')}

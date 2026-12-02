@@ -12,7 +12,7 @@ import { isApiKeyMissingError } from '../../services/apiKeyErrors';
 import { safeJoinPdfPath, pageScriptPath, pageTextPath } from '../../services/storage';
 import { logger } from '../../logger';
 import { errorResponse, IdParamSchema } from './shared';
-import { shuffleSingleChoice } from '../../services/quizShuffle';
+import { shuffleChoices } from '../../services/quizShuffle';
 import { getAccountDisplayNames } from '../../services/accountProfiles';
 import { buildTutorQuizUsage, tutorSnapshotsBySub } from '../../services/tutorQuizUsage';
 import {
@@ -29,7 +29,9 @@ import {
   buildTopicsPrompt,
   clampLevel,
   estimateAbility,
+  isSameAnswerSet,
   nextLevel,
+  normalizeAnswerIndices,
   normalizeTopics,
   resolveQuestionTopic,
   segmentRecords,
@@ -44,6 +46,8 @@ interface TutorSessionRow {
   /** 舊欄位（單一主題），只由 migration 搬進 topics_json 後保留；程式一律讀 topics_json。 */
   topic: string;
   topics_json: string;
+  /** 1＝這輪練習包含多選題（開始前由使用者選擇）。舊資料預設 0。 */
+  allow_multi: number;
   current_level: number;
   asked_count: number;
   correct_count: number;
@@ -62,6 +66,10 @@ interface TutorQuestionRow {
   page_number: number | null;
   answered_index: number | null;
   is_correct: number | null;
+  /** 多選題的完整正解（JSON 陣列）；單選題為 NULL，正解看 correct_index。 */
+  correct_indices_json: string | null;
+  /** 多選題的完整作答（JSON 陣列）；單選題為 NULL。 */
+  answered_indices_json: string | null;
 }
 
 interface PageScriptRow {
@@ -81,6 +89,8 @@ const CreateSessionBodySchema = z.object({
   client_id: ClientIdSchema,
   /** 選取的主題；空陣列或省略代表整份簡報。 */
   topics: z.array(z.string().max(200)).max(20).optional().default([]),
+  /** 這輪是否包含多選題；省略為 false（只出單選題，與舊行為相同）。 */
+  allow_multi: z.boolean().optional().default(false),
 });
 
 const NextQuestionBodySchema = z.object({ client_id: ClientIdSchema });
@@ -88,17 +98,25 @@ const NextQuestionBodySchema = z.object({ client_id: ClientIdSchema });
 const AnswerBodySchema = z.object({
   client_id: ClientIdSchema,
   seq: z.number().int().min(1).max(TUTOR_MAX_QUESTIONS),
-  answer_index: z.number().int().min(0).max(3),
+  /** 單選題用；多選題請送 answer_indices。兩者擇一。 */
+  answer_index: z.number().int().min(0).max(3).optional(),
+  answer_indices: z.array(z.number().int().min(0).max(3)).min(1).max(4).optional(),
+}).refine((b) => b.answer_index !== undefined || (b.answer_indices?.length ?? 0) > 0, {
+  message: 'answer_index or answer_indices is required',
 });
 
 const GeneratedQuestionSchema = z.object({
   question: z.string().trim().min(1).max(400),
   options: z.array(z.string().trim().min(1).max(200)).length(4),
-  correct_index: z.number().int().min(0).max(3),
+  // 單選模式回 correct_index，包含多選題的模式回 correct_indices；模型偶爾會用錯欄位，所以兩個都收。
+  correct_index: z.number().int().min(0).max(3).optional(),
+  correct_indices: z.array(z.number().int().min(0).max(3)).min(1).max(4).optional(),
   explanation: z.string().trim().max(600).optional().default(''),
   page_number: z.number().int().min(1).max(9999).nullable().optional(),
   // 模型回報的主題；對不上主題清單時這題就不歸因（見 resolveQuestionTopic）。
   topic: z.string().max(200).nullable().optional(),
+}).refine((q) => q.correct_index !== undefined || (q.correct_indices?.length ?? 0) > 0, {
+  message: 'correct_index or correct_indices is required',
 });
 
 // 刻意寬鬆：空字串、重複、過長的主題交給 normalizeTopics 整理，不在這裡擋。
@@ -174,6 +192,7 @@ function publicSession(row: TutorSessionRow): Record<string, unknown> {
   return {
     id: row.id,
     topics: sessionTopics(row),
+    allow_multi: row.allow_multi === 1,
     current_level: row.current_level,
     asked_count: row.asked_count,
     correct_count: row.correct_count,
@@ -181,6 +200,32 @@ function publicSession(row: TutorSessionRow): Record<string, unknown> {
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+}
+
+function parseIndices(raw: string | null): number[] | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((n): n is number => Number.isInteger(n)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 這題的正解集合。單選題（含所有舊資料）就是 [correct_index]。 */
+function correctIndicesOf(row: TutorQuestionRow): number[] {
+  return parseIndices(row.correct_indices_json) ?? [row.correct_index];
+}
+
+/** 這題的作答集合；未作答回空陣列。 */
+function answeredIndicesOf(row: TutorQuestionRow): number[] {
+  if (row.answered_index === null) return [];
+  return parseIndices(row.answered_indices_json) ?? [row.answered_index];
+}
+
+/** 多選題＝正解不只一個。前端要在作答前就知道，才能改成可勾選多個選項。 */
+function isMultipleQuestion(row: TutorQuestionRow): boolean {
+  return correctIndicesOf(row).length > 1;
 }
 
 /** 對外的題目形狀——刻意不含 correct_index / explanation，未作答前正解只留在後端。 */
@@ -191,6 +236,7 @@ function publicQuestion(row: TutorQuestionRow): Record<string, unknown> {
     question: row.question,
     options: JSON.parse(row.options_json) as string[],
     page_number: row.page_number,
+    multiple: isMultipleQuestion(row),
   };
 }
 
@@ -199,8 +245,10 @@ function answeredQuestion(row: TutorQuestionRow): Record<string, unknown> {
   return {
     ...publicQuestion(row),
     answered_index: row.answered_index,
+    answered_indices: answeredIndicesOf(row),
     is_correct: row.is_correct === 1,
     correct_index: row.correct_index,
+    correct_indices: correctIndicesOf(row),
     explanation: row.explanation,
   };
 }
@@ -208,7 +256,8 @@ function answeredQuestion(row: TutorQuestionRow): Record<string, unknown> {
 function listQuestions(sessionId: number): TutorQuestionRow[] {
   return db
     .prepare(
-      `SELECT seq, level, question, options_json, correct_index, explanation, page_number, answered_index, is_correct
+      `SELECT seq, level, question, options_json, correct_index, explanation, page_number, answered_index, is_correct,
+              correct_indices_json, answered_indices_json
          FROM tutor_quiz_questions WHERE session_id = ? ORDER BY seq ASC`,
     )
     .all(sessionId) as TutorQuestionRow[];
@@ -508,10 +557,10 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
 
     const info = db
       .prepare(
-        `INSERT INTO tutor_quiz_sessions (pdf_id, sub, client_id, topic, topics_json, current_level, asked_count, correct_count, status, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,0,0,'active',?,?)`,
+        `INSERT INTO tutor_quiz_sessions (pdf_id, sub, client_id, topic, topics_json, allow_multi, current_level, asked_count, correct_count, status, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,0,0,'active',?,?)`,
       )
-      .run(id, sub, body.data.client_id, '', JSON.stringify(topics), TUTOR_DEFAULT_LEVEL, t, t);
+      .run(id, sub, body.data.client_id, '', JSON.stringify(topics), body.data.allow_multi ? 1 : 0, TUTOR_DEFAULT_LEVEL, t, t);
 
     const row = db.prepare(`SELECT * FROM tutor_quiz_sessions WHERE id = ?`).get(info.lastInsertRowid) as TutorSessionRow;
     return reply.send({ session: publicSession(row), questions: [], assessments: [] });
@@ -557,7 +606,7 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
         maxTokens: 700,
         temperature: 0.7,
         messages: [
-          { role: 'system', content: buildTutorQuestionSystemPrompt(getRuntimeAiSettings().contentLanguage) },
+          { role: 'system', content: buildTutorQuestionSystemPrompt(getRuntimeAiSettings().contentLanguage, session.allow_multi === 1) },
           {
             role: 'user',
             content: buildQuestionPrompt({
@@ -582,14 +631,27 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
         .send(errorResponse('LLM_PROVIDER_ERROR', formatLlmFailureForUser(err, currentLlmProviderLabel())));
     }
 
+    // 正解集合：模型兩種欄位都可能回，優先用 correct_indices。沒勾選多選題的練習一律收斂成
+    // 單一正解——即使模型多給了幾個，也不能讓學生在單選畫面上碰到「怎麼選都錯」的題目。
+    const rawCorrect = result.data.correct_indices ?? (result.data.correct_index !== undefined ? [result.data.correct_index] : []);
+    let correctIndices = normalizeAnswerIndices(rawCorrect, result.data.options.length);
+    if (correctIndices.length === 0) {
+      logger.warn({ pdfId: id, sessionId: session.id, raw: rawCorrect }, 'tutor quiz question has no valid correct option');
+      return reply.code(502).send(errorResponse('LLM_PROVIDER_ERROR', 'The generated question had no valid answer; please retry'));
+    }
+    if (session.allow_multi !== 1) correctIndices = correctIndices.slice(0, 1);
+
     // 模型很偏好把正解放在第一個選項（實際體感就是「答案幾乎都是 A」），所以存檔前自己重排。
-    const shuffled = shuffleSingleChoice(result.data.options, result.data.correct_index);
+    const shuffledChoices = shuffleChoices(result.data.options, correctIndices);
+    const shuffledCorrect = normalizeAnswerIndices(shuffledChoices.answerIndices, shuffledChoices.options.length);
+    const shuffled = { options: shuffledChoices.options, correctIndex: shuffledCorrect[0] ?? 0 };
+    const multiple = shuffledCorrect.length > 1;
 
     const seq = existing.length + 1;
     const t = nowIso();
     db.prepare(
-      `INSERT INTO tutor_quiz_questions (session_id, seq, level, question, options_json, correct_index, explanation, page_number, topic, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO tutor_quiz_questions (session_id, seq, level, question, options_json, correct_index, correct_indices_json, explanation, page_number, topic, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       session.id,
       seq,
@@ -597,6 +659,7 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
       result.data.question,
       JSON.stringify(shuffled.options),
       shuffled.correctIndex,
+      multiple ? JSON.stringify(shuffledCorrect) : null,
       result.data.explanation ?? '',
       result.data.page_number ?? null,
       resolveQuestionTopic(result.data.topic, topicChoices),
@@ -612,6 +675,7 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
         // 必須是重排後的順序：回傳原順序而正解索引是重排後的，等於使用者選對了卻被判錯。
         options: shuffled.options,
         page_number: result.data.page_number ?? null,
+        multiple,
       },
     });
   });
@@ -634,7 +698,8 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
 
     const question = db
       .prepare(
-        `SELECT seq, level, question, options_json, correct_index, explanation, page_number, answered_index, is_correct
+        `SELECT seq, level, question, options_json, correct_index, explanation, page_number, answered_index, is_correct,
+              correct_indices_json, answered_indices_json
            FROM tutor_quiz_questions WHERE session_id = ? AND seq = ?`,
       )
       .get(session.id, body.data.seq) as TutorQuestionRow | undefined;
@@ -643,11 +708,24 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
       return reply.code(409).send(errorResponse('ALREADY_ANSWERED', 'This question has already been answered'));
     }
 
-    const correct = body.data.answer_index === question.correct_index;
+    const optionCount = (JSON.parse(question.options_json) as unknown[]).length;
+    const multiple = isMultipleQuestion(question);
+    const answered = normalizeAnswerIndices(
+      body.data.answer_indices ?? (body.data.answer_index !== undefined ? [body.data.answer_index] : []),
+      optionCount,
+    );
+    if (answered.length === 0) return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Answer is out of range'));
+    // 單選題只能選一個；送多個多半是前端狀態錯亂，擋下來而不是默默判錯。
+    if (!multiple && answered.length > 1) {
+      return reply.code(400).send(errorResponse('INVALID_REQUEST', 'This question accepts a single answer'));
+    }
+    const correctIndices = correctIndicesOf(question);
+    const correct = isSameAnswerSet(answered, correctIndices, optionCount);
     const t = nowIso();
     db.prepare(
-      `UPDATE tutor_quiz_questions SET answered_index = ?, is_correct = ?, answered_at = ? WHERE session_id = ? AND seq = ?`,
-    ).run(body.data.answer_index, correct ? 1 : 0, t, session.id, body.data.seq);
+      `UPDATE tutor_quiz_questions SET answered_index = ?, answered_indices_json = ?, is_correct = ?, answered_at = ?
+        WHERE session_id = ? AND seq = ?`,
+    ).run(answered[0], multiple ? JSON.stringify(answered) : null, correct ? 1 : 0, t, session.id, body.data.seq);
 
     const level = clampLevel(question.level);
     const newLevel = nextLevel(level, correct);
@@ -666,6 +744,8 @@ export async function registerTutorQuizRoutes(app: FastifyInstance): Promise<voi
     return reply.send({
       correct,
       correct_index: question.correct_index,
+      correct_indices: correctIndices,
+      answered_indices: answered,
       explanation: question.explanation,
       page_number: question.page_number,
       level,

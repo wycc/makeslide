@@ -1013,6 +1013,19 @@ function migrate(): void {
     logger.info('Added column tutor_quiz_sessions.topics_json');
   }
 
+  // 多選題：使用者開始練習前自行選擇是否包含。單選題沿用 correct_index／answered_index；
+  // 多選題另把完整的正解與作答集合存成 JSON（correct_index／answered_index 仍填第一個，
+  // 讓既有「answered_index IS NOT NULL＝已作答」的查詢與統計不必改）。
+  if (tableExists('tutor_quiz_sessions') && !columnExists('tutor_quiz_sessions', 'allow_multi')) {
+    db.exec(`ALTER TABLE tutor_quiz_sessions ADD COLUMN allow_multi INTEGER NOT NULL DEFAULT 0`);
+    logger.info('Added column tutor_quiz_sessions.allow_multi');
+  }
+  if (tableExists('tutor_quiz_questions') && !columnExists('tutor_quiz_questions', 'correct_indices_json')) {
+    db.exec(`ALTER TABLE tutor_quiz_questions ADD COLUMN correct_indices_json TEXT`);
+    db.exec(`ALTER TABLE tutor_quiz_questions ADD COLUMN answered_indices_json TEXT`);
+    logger.info('Added columns tutor_quiz_questions.correct_indices_json / answered_indices_json');
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS account_weekly_usage (
       account_id TEXT NOT NULL,
