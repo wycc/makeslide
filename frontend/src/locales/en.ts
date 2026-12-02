@@ -2114,7 +2114,7 @@ export const en = {
   'play.tutorQuiz.topicCustomLabel': 'Or add your own topic (optional)',
   'play.tutorQuiz.topicAdd': 'Add',
   'play.tutorQuiz.includeMulti': 'Include multiple-answer questions',
-  'play.tutorQuiz.includeMultiHint': 'About a third of the questions will have two or three correct answers; you must pick all of them to get it right.',
+  'play.tutorQuiz.includeMultiHint': 'About half of the questions will have two or three correct answers; you must pick all of them to get it right.',
   'play.tutorQuiz.multipleBadge': 'Multiple answers',
   'play.tutorQuiz.multipleHint': 'Select all that apply',
   'play.tutorQuiz.topicSelectedCount': '{count} topics selected — questions will rotate between them.',

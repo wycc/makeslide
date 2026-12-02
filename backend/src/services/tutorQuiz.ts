@@ -176,6 +176,21 @@ export interface BuildQuestionPromptInput {
    * 通常是使用者選取的主題；沒選主題時就給整份簡報的主題清單。
    */
   topicChoices?: readonly string[];
+  /**
+   * 包含多選題的練習才會指定：這一題要出單選還是多選。題型由後端逐題抽籤決定——每題都是
+   * 獨立的一次呼叫，模型看不到整輪的題型分布，叫它自己抓比例並不可靠。
+   */
+  questionType?: TutorQuestionType;
+}
+
+export type TutorQuestionType = 'single' | 'multiple';
+
+/** 包含多選題時，每題抽中多選題的機率。 */
+export const TUTOR_MULTI_QUESTION_RATIO = 0.5;
+
+/** 抽這一題的題型；亂數來源可注入，測試才能斷言兩種結果。 */
+export function pickQuestionType(rng: () => number = Math.random): TutorQuestionType {
+  return rng() < TUTOR_MULTI_QUESTION_RATIO ? 'multiple' : 'single';
 }
 
 /** 已出題清單塞進提示詞的上限；太長會擠掉簡報內容本身。 */
@@ -190,6 +205,13 @@ export function buildQuestionPrompt(input: BuildQuestionPromptInput): string {
   const level = clampLevel(input.level);
   const parts: string[] = [];
   parts.push(`難度等級：${TUTOR_LEVEL_RUBRIC[level]}`);
+  if (input.questionType) {
+    parts.push(
+      input.questionType === 'multiple'
+        ? '本題題型：多選題——correct_indices 必須放二到三個正確選項的索引。'
+        : '本題題型：單選題——correct_indices 只能放一個索引。',
+    );
+  }
   const focus = formatTopicFocus(input.topics);
   if (focus) parts.push(focus);
   const asked = input.askedQuestions.slice(-MAX_ASKED_IN_PROMPT);
@@ -216,8 +238,7 @@ export function buildTutorQuestionSystemPrompt(language: AppLanguage, allowMulti
   const lang = assistantLanguage(language);
   if (allowMulti) {
     return `你是${lang.name}課後輔導老師，正在對一位學習者進行自適應練習。請依指定難度等級，根據簡報內容出一道四選項選擇題，` +
-      '可以是單選題（恰好一個正解）或多選題（二到三個正解）；整輪練習中大約三分之一的題目應為多選題，' +
-      '而且只有當內容真的有多個同時成立的敘述時才出多選題。' +
+      '題型（單選題：恰好一個正解；多選題：二到三個正解）由訊息中的「本題題型」指定，請照指定出題。' +
       '只回傳 JSON：{"question":"...","options":["A","B","C","D"],"correct_indices":[0,2],"explanation":"...","page_number":1,"topic":"..."}。' +
       `question、options、explanation 一律使用${lang.name}，即使簡報內容是其他語言也一樣。` +
       'correct_indices 是所有正確選項的索引陣列（0–3），單選題就只放一個。題幹不要寫出正解有幾個。' +
