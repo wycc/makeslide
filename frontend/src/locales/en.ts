@@ -1213,7 +1213,7 @@ export const en = {
   'play.addPages.aiModeTitle': 'Generate outline with AI',
   'play.addPages.aiModeDescription': 'Describe the topic you want to add, and AI will generate an outline from the current presentation.',
   'play.addPages.manualInstructionsPrefix': 'Start each slide with a title, then use',
-  'play.addPages.manualInstructionsSuffix': 'on following lines for bullet points. Separate slides with blank lines.',
+  'play.addPages.manualInstructionsSuffix': 'on following lines for bullet points (plain sentences work too — at least 2 lines per slide). Separate slides with blank lines.',
   'play.addPages.manualExampleTitle1': 'Deep learning applications',
   'play.addPages.manualExampleBullet1': 'CNN image recognition',
   'play.addPages.manualExampleBullet2': 'RNN sequence processing',

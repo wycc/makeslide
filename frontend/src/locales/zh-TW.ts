@@ -1212,7 +1212,7 @@ export const zhTW = {
   'play.addPages.aiModeTitle': 'AI 生成大綱',
   'play.addPages.aiModeDescription': '描述你想補充的主題，AI 根據現有簡報內容生成大綱',
   'play.addPages.manualInstructionsPrefix': '每個投影片以標題開頭，下一行起用',
-  'play.addPages.manualInstructionsSuffix': '列重點，空白行分隔各頁。',
+  'play.addPages.manualInstructionsSuffix': '列重點（不一定要條列，直接寫句子也可以，每頁至少 2 行內容），空白行分隔各頁。',
   'play.addPages.manualExampleTitle1': '深度學習應用',
   'play.addPages.manualExampleBullet1': 'CNN 圖像辨識',
   'play.addPages.manualExampleBullet2': 'RNN 序列處理',
