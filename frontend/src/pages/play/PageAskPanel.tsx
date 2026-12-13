@@ -9,6 +9,7 @@ import { interpolateTemplate } from '../../lib/interpolateTemplate';
 import { extractCitedPages } from '../../lib/extractCitedPages';
 import { MarkdownMath } from '../../components/MarkdownMath';
 import { useRawMarkdownPref } from '../../hooks/useRawMarkdownPref';
+import { buildTutorAddPagesSeed } from '../../lib/tutorAddPagesSeed';
 
 export function PageAskPanel() {
   const { t } = useI18n();
@@ -24,7 +25,34 @@ export function PageAskPanel() {
     deckPages, setCurrentIdx,
     pageAskVerbosity, setPageAskVerbosity,
     pageAskAllowOutside, setPageAskAllowOutside,
+    detail, setShowAddPagesModal, setAddPagesSeed, isReadOnlyProcessing, slideBusy,
   } = usePlayPageContext();
+
+  // 「根據對話新增頁面」：把導師對話＋輸入框裡的需求帶進「從大綱新增多頁」對話框，
+  // 由大綱 AI 規劃要插在這一頁之後的頁面，使用者可再追問或直接改大綱後開始生成。
+  // 只有可編輯這份簡報的人看得到（後端 add-pages 也要求編輯權）。
+  const canAddPages = Boolean(pdfId && (detail?.access_level === 'edit' || detail?.is_owner));
+  const handleAddPagesFromTutor = () => {
+    const request = pageAskInput.trim();
+    const seed = buildTutorAddPagesSeed(
+      pageAskMessages.map((m) => ({ role: m.role, content: m.content })),
+      request,
+      {
+        conversationIntro: t('play.sidebar.pageAsk.addPagesSeedIntro'),
+        user: t('play.sidebar.pageAsk.you'),
+        tutor: t('play.sidebar.pageAsk.tutor'),
+        requestLabel: t('play.sidebar.pageAsk.addPagesSeedRequestLabel'),
+        defaultRequest: t('play.sidebar.pageAsk.addPagesSeedDefaultRequest'),
+        omitted: t('play.sidebar.pageAsk.addPagesSeedOmitted'),
+      },
+    );
+    const display = seed.includedMessages > 0
+      ? `${interpolateTemplate(t('play.sidebar.pageAsk.addPagesSeedDisplay'), { n: seed.includedMessages })}\n${seed.request}`
+      : seed.request;
+    setAddPagesSeed({ content: seed.content, display });
+    setShowAddPagesModal(true);
+    if (request) setPageAskInput('');
+  };
 
   // 把 AI 導師答案中引用的「第 N 頁」轉成可點擊捷徑：只保留實際存在、且非目前頁的頁碼，
   // 點擊即切換到該頁（透過 deckPages 對應的索引）。
@@ -261,6 +289,17 @@ export function PageAskPanel() {
             className="w-full rounded-md border border-transparent bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {hasConversation ? t('play.sidebar.pageAsk.followUp') : t('play.sidebar.pageAsk.ask')}
+          </button>
+        )}
+        {canAddPages && (
+          <button
+            type="button"
+            onClick={handleAddPagesFromTutor}
+            disabled={pageAskBusy || isReadOnlyProcessing || slideBusy || (!hasConversation && !pageAskInput.trim())}
+            title={t('play.sidebar.pageAsk.addPagesTitle')}
+            className="mt-2 w-full rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-indigo-500/50 dark:bg-indigo-500/10 dark:text-indigo-200 dark:hover:bg-indigo-500/20"
+          >
+            {t('play.sidebar.pageAsk.addPages')}
           </button>
         )}
       </div>

@@ -238,6 +238,8 @@ export default function PlayPage() {
   const sourcePdfInputRef = useRef<HTMLInputElement>(null);
 
   const [showAddPagesModal, setShowAddPagesModal] = useState(false);
+  // 從 AI 導師開啟「新增多頁」時帶入的第一則大綱訊息（含導師對話）；從投影片管理開啟時為 null。
+  const [addPagesSeed, setAddPagesSeed] = useState<{ content: string; display: string } | null>(null);
   const imageEditRegionOverlayRef = useRef<HTMLDivElement>(null);
   const imageEditDragRef = useRef<{ startX: number; startY: number } | null>(null);
   const [draggingPage, setDraggingPage] = useState<number | null>(null);
@@ -3360,7 +3362,7 @@ export default function PlayPage() {
     handleClearPlaybackProgress, scheduleAudioReload, clearAudioRetryTimer, reloadDetail,
     // slide nav
     audioError, ...slideState,
-    showAddPagesModal, setShowAddPagesModal, draggingPage, setDraggingPage,
+    showAddPagesModal, setShowAddPagesModal, addPagesSeed, setAddPagesSeed, draggingPage, setDraggingPage,
     thumbLoadUntilIdx, setThumbLoadUntilIdx,
     // script / editor (from useScriptEditor)
     ...scriptEditorState,
