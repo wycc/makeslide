@@ -12,6 +12,7 @@ import { FusionFailedDialog } from './FusionFailedDialog';
 import { ScriptPatchDialog } from './ScriptPatchDialog';
 import { ReactSlideInspectorPanel } from './ReactSlideInspectorPanel';
 import { useI18n } from '../../i18n';
+import { interpolateTemplate as formatMessage } from '../../lib/interpolateTemplate';
 
 export function PlayPageDialogs() {
   const { t } = useI18n();
@@ -43,7 +44,7 @@ export function PlayPageDialogs() {
     setShareMessage, setShareError,
     accessDialogOpen, setAccessDialogOpen,
     // AddPages
-    showAddPagesModal, setShowAddPagesModal, addPagesSeed, setAddPagesSeed, pdfId, currentPage, totalPages,
+    showAddPagesModal, setShowAddPagesModal, addPagesSeed, setAddPagesSeed, setSlideMessage, pdfId, currentPage, totalPages,
     reloadDetail, setCurrentIdx,
     detail, setDetail,
     pageTypeDialogOpen, setPageTypeDialogOpen,
@@ -236,9 +237,12 @@ export function PlayPageDialogs() {
           insertAfterPage={currentPage?.page_number ?? totalPages}
           initialRequest={addPagesSeed ?? undefined}
           onClose={() => { setShowAddPagesModal(false); setAddPagesSeed(null); }}
-          onDone={async (totalPagesAfter) => {
+          onDone={async (totalPagesAfter, info) => {
             setShowAddPagesModal(false);
             setAddPagesSeed(null);
+            if (info.imagesOnly) {
+              setSlideMessage(formatMessage(t('play.addPages.imagesOnlyDoneMessage'), { count: info.addedCount }));
+            }
             await reloadDetail();
             setCurrentIdx(totalPagesAfter - 1);
           }}

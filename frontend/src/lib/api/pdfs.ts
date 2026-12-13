@@ -3038,6 +3038,8 @@ export interface AddPagesJobState {
   totalPagesAfter: number | null;
   insertAfterPage: number | null;
   pageResults: AddPagesPageResult[];
+  /** 只新增頁面與圖片，沒有產生逐字稿與語音（舊後端沒有此欄位）。 */
+  imagesOnly?: boolean;
   error: string | null;
   startedAt: string;
   updatedAt: string;
@@ -3047,6 +3049,8 @@ export interface StartAddPagesOptions {
   prompt?: string;
   outlineText?: string;
   insertAfterPage?: number;
+  /** 只新增頁面與圖片，不產生逐字稿與語音。 */
+  imagesOnly?: boolean;
 }
 
 export async function startAddPagesFromPrompt(
@@ -3060,6 +3064,7 @@ export async function startAddPagesFromPrompt(
       prompt: opts.prompt ?? '',
       outline_text: opts.outlineText,
       insert_after_page: opts.insertAfterPage,
+      ...(opts.imagesOnly ? { images_only: true } : {}),
     }),
   });
   if (!resp.ok) throw await parseErrorBody(resp);

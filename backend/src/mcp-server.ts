@@ -822,6 +822,11 @@ export const TOOLS = [
           type: 'number',
           description: '選填：新頁面插在第幾頁之後（0 表示插到最前面）。省略時附加到簡報最後。',
         },
+        images_only: {
+          type: 'boolean',
+          description:
+            '選填：true 時只新增頁面與圖片，不產生逐字稿與語音（適合分多次新增，之後在網頁投影片管理按「產生逐字稿與語音」一次產生）。預設 false。',
+        },
       },
       required: ['id'],
     },
@@ -2595,6 +2600,7 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
     if (outlineText) body.outline_text = outlineText;
     const insertAfter = optionalInsertPosition(args.insert_after_page, 'insert_after_page');
     if (insertAfter !== undefined) body.insert_after_page = insertAfter;
+    if (args.images_only === true) body.images_only = true;
     const state = (await apiPost(
       `/api/pdfs/${encodeURIComponent(id)}/add-pages-from-prompt`,
       body,

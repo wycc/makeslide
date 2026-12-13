@@ -675,6 +675,7 @@ export function PlayPageSidebar() {
     handleExportCurrentPageNotebook,
     handleImportNotebookFile,
     setShowAddPagesModal,
+    missingNarrationPages, openGenerateMissingNarration,
     draggingPage, setDraggingPage,
     thumbLoadUntilIdx, setThumbLoadUntilIdx,
     withImageBust, handleReplaceImageFile,
@@ -917,6 +918,17 @@ export function PlayPageSidebar() {
               >
                 {t('play.sidebar.addMultiple')}
               </button>
+              {missingNarrationPages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={openGenerateMissingNarration}
+                  disabled={isReadOnlyProcessing || slideBusy || regenJobRunning}
+                  className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                  title={t('play.sidebar.generateMissingNarrationTitle')}
+                >
+                  {t('play.sidebar.generateMissingNarration').replace('{n}', String(missingNarrationPages.length))}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setPageTypeDialogOpen(true)}

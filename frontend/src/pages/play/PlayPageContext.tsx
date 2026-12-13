@@ -143,6 +143,10 @@ export interface PlayPageContextValue {
   showAddPagesModal: boolean;
   setShowAddPagesModal: Dispatch<SetStateAction<boolean>>;
   addPagesSeed: { content: string; display: string } | null;
+  /** 還沒有逐字稿的頁碼（新增多頁選「只產生頁面與圖片」後留下的頁）。 */
+  missingNarrationPages: number[];
+  /** 選取所有沒有逐字稿的頁面，開啟批次重生並預先只勾逐字稿＋語音。 */
+  openGenerateMissingNarration: () => void;
   setAddPagesSeed: Dispatch<SetStateAction<{ content: string; display: string } | null>>;
   draggingPage: number | null;
   setDraggingPage: Dispatch<SetStateAction<number | null>>;

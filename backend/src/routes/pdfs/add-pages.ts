@@ -39,6 +39,8 @@ const AddPagesFromPromptBodySchema = z.object({
     .max(MAX_ADD_PAGES_PROMPT_CHARS, `outline_text 不可超過 ${MAX_ADD_PAGES_PROMPT_CHARS} 字`)
     .optional(),
   insert_after_page: z.number().int().min(0).optional(),
+  /** 只新增頁面與圖片，不產生逐字稿與語音。 */
+  images_only: z.boolean().optional(),
 });
 
 const AddPagesOutlineChatBodySchema = z.object({
@@ -75,7 +77,7 @@ export async function registerAddPagesRoutes(app: FastifyInstance): Promise<void
         );
     }
 
-    const { prompt, outline_text, insert_after_page } = parsedBody.data;
+    const { prompt, outline_text, insert_after_page, images_only } = parsedBody.data;
 
     if (!outline_text && prompt.length < 5) {
       return reply
@@ -97,6 +99,7 @@ export async function registerAddPagesRoutes(app: FastifyInstance): Promise<void
         prompt,
         outlineText: outline_text,
         insertAfterPage: insert_after_page,
+        imagesOnly: images_only === true,
       });
       return reply.code(202).send(state);
     } catch (err) {

@@ -18,7 +18,7 @@ interface Props {
   pdfId: string;
   insertAfterPage: number;
   onClose: () => void;
-  onDone: (totalPagesAfter: number) => void;
+  onDone: (totalPagesAfter: number, info: { imagesOnly: boolean; addedCount: number }) => void;
   /**
    * 從「AI 導師問這一頁」開啟時帶入的第一則訊息：直接進入 AI 大綱對話並自動送出。
    * `content` 送給大綱 LLM（含導師對話記錄），`display` 是對話框裡顯示的精簡版本。
@@ -39,6 +39,15 @@ const STEP_LABEL_KEYS: Record<string, TranslationKey> = {
 };
 
 const POLL_INTERVAL_MS = 2000;
+const IMAGES_ONLY_PREF_KEY = 'makeslide.addPages.imagesOnly';
+
+function readImagesOnlyPref(): boolean {
+  try {
+    return window.localStorage.getItem(IMAGES_ONLY_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export default function AddPagesFromPromptModal({
   pdfId,
@@ -64,6 +73,16 @@ export default function AddPagesFromPromptModal({
 
   // Review phase
   const [outlineText, setOutlineText] = useState('');
+  // 只新增頁面與圖片，逐字稿與語音之後在投影片管理一次產生（記住上次的選擇）。
+  const [imagesOnly, setImagesOnly] = useState<boolean>(readImagesOnlyPref);
+  const changeImagesOnly = (value: boolean) => {
+    setImagesOnly(value);
+    try {
+      window.localStorage.setItem(IMAGES_ONLY_PREF_KEY, value ? '1' : '0');
+    } catch {
+      // 無法存偏好（隱私模式等）時只影響這次
+    }
+  };
 
   // Generation phase
   const [jobState, setJobState] = useState<AddPagesJobState | null>(null);
@@ -88,7 +107,10 @@ export default function AddPagesFromPromptModal({
       setJobState(state);
       if (state.status === 'done') {
         stopPolling();
-        onDone(state.totalPagesAfter ?? 0);
+        onDone(state.totalPagesAfter ?? 0, {
+          imagesOnly: state.imagesOnly === true,
+          addedCount: state.addedPageNumbers.length,
+        });
       } else if (state.status === 'failed') {
         stopPolling();
         setError(state.error ?? t('play.addPages.error.addFailed'));
@@ -171,6 +193,7 @@ export default function AddPagesFromPromptModal({
         prompt: '',
         outlineText: text,
         insertAfterPage,
+        imagesOnly,
       });
       setJobState(state);
       setPhase('generating');
@@ -372,6 +395,18 @@ export default function AddPagesFromPromptModal({
                 rows={14}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-sm leading-6 text-slate-100 outline-none focus:border-indigo-400"
               />
+              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={imagesOnly}
+                  onChange={(e) => changeImagesOnly(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-indigo-500"
+                />
+                <span>
+                  <span className="block text-sm text-slate-100">{t('play.addPages.imagesOnly')}</span>
+                  <span className="mt-0.5 block text-xs text-slate-400">{t('play.addPages.imagesOnlyHint')}</span>
+                </span>
+              </label>
               {error && <p className="mt-2 text-xs text-rose-400">{error}</p>}
             </>
           )}
@@ -438,7 +473,9 @@ export default function AddPagesFromPromptModal({
                               {pr.scriptPreview}
                             </p>
                           ) : (
-                            <p className="text-xs text-slate-600">{t('play.addPages.scriptGenerating')}</p>
+                            <p className="text-xs text-slate-600">
+                              {jobState?.imagesOnly ? t('play.addPages.scriptLater') : t('play.addPages.scriptGenerating')}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -449,7 +486,7 @@ export default function AddPagesFromPromptModal({
 
               {isDone && (
                 <p className="text-sm text-emerald-300">
-                  {formatMessage(t('play.addPages.success'), {
+                  {formatMessage(t(jobState.imagesOnly ? 'play.addPages.successImagesOnly' : 'play.addPages.success'), {
                     count: jobState.addedPageNumbers.length,
                     total: jobState.totalPagesAfter ?? 0,
                   })}
