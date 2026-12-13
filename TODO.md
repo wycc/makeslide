@@ -3502,6 +3502,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：前後端 tsc；`addPagesOutline.test.ts` 新增 3 條（以使用者例題重建的數學式大綱為 2 頁、明確標記下空行不分頁、只有標題的段落併入下一段），新增端點測試 2 條；相關 31/31。已插入的第 18–28 頁（1 張已出圖、10 張 pending）未代為刪除。
 - 分支 `fix/outline-math-blocks`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端 22:49 重新載入。
 
+## 大綱有 Slide 標記時只依 Slide 分頁（使用者需求，2026-12-13）★ 使用者需求，不計入計數
+
+- [x] 只要大綱任何一行是 `Slide:` 或 `Slide N:`（冒號必須有，可包在 `##`、`**` 裡），就只用這些行分頁：兩個標記之間的空行、`##` 小標、`---`、數學式、一般段落都屬於同一頁；`Slide 3:` 單獨一行時下一行當標題；有標題且至少 1 行內容就成頁；第一個標記之前的文字略過。沒有 Slide 標記才沿用前一版規則（`##`／`第 N 頁`／粗體標記、空行分段＋延續判斷）。`Slides:` 或句中出現的 Slide 不算標記。手動模式說明同步補上。
+- 驗證：後端 tsc、前端 tsc；`addPagesOutline.test.ts` 改寫 1 條、新增 2 條，相關 31/31。
+- 分支 `feat/outline-slide-marker-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端 23:00 重新載入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4115,3 +4121,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者需求）更換底圖改為貼上面板：Ctrl+V／右鍵貼上／拖放／「從剪貼簿貼上」，預覽後確認才套用，檔案選擇器僅作備援；剪貼簿取圖抽成共用 `lib/clipboardImage.ts`。tsc＋新增 4 條測試 | feat/replace-base-paste → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）新增多頁的大綱不一定要 `-` 條列：每頁標題＋至少 2 行內容即可（句子、編號、markdown 標題皆可），舊格式相容。後端 tsc＋outline 11/11＋add-pages 33/33 | feat/outline-relaxed-bullets → master／worktree/demo16 |
 | 2026-12-13 | （使用者回報）含 `\[ … \]` 數學式的例題大綱被拆成 11 頁：數學式收成一行並跟著所在頁、延續段落不再自成一頁、明確標記時空行不分頁；確認大綱時先顯示將新增的頁數與標題（新 dry-run 端點）。tsc＋相關 31/31 | fix/outline-math-blocks → master／worktree/demo16 |
+| 2026-12-13 | （使用者需求）大綱只要有 `Slide:`／`Slide N:` 就只依它分頁（之間的空行、標題、數學式都屬同頁，1 行內容即可），沒有才用原規則。tsc＋相關 31/31 | feat/outline-slide-marker-only → master／worktree/demo16 |
