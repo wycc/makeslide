@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { usePlayPageContext } from './PlayPageContext';
 import { CutoutRegionsPanel } from './CutoutRegionsPanel';
+import { ReplaceBasePastePanel } from './ReplaceBasePastePanel';
 import {
   ELEMENT_FONT_FAMILIES,
   ELEMENT_SHAPES,
@@ -65,8 +66,8 @@ export function PageElementsTab() {
     canUndoBeautify,
   } = usePlayPageContext();
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const baseInputRef = useRef<HTMLInputElement>(null);
   const [beautifyOpen, setBeautifyOpen] = useState(false);
+  const [replaceBaseOpen, setReplaceBaseOpen] = useState(false);
   const [beautifyInstruction, setBeautifyInstruction] = useState('');
   const [wantBackground, setWantBackground] = useState(true);
   const [wantRelayout, setWantRelayout] = useState(true);
@@ -120,22 +121,15 @@ export function PageElementsTab() {
         <button type="button" className={toolButton} disabled={disabled} onClick={() => addLineElement('arrow')}>
           → {t('play.elements.addArrow')}
         </button>
-        <button type="button" className={toolButton} disabled={disabled} onClick={() => baseInputRef.current?.click()} title={t('play.elements.replaceBaseTitle')}>
+        <button
+          type="button"
+          className={`${toolButton} ${replaceBaseOpen ? 'border-brand text-brand' : ''}`}
+          disabled={disabled}
+          onClick={() => setReplaceBaseOpen((open) => !open)}
+          title={t('play.elements.replaceBaseTitle')}
+        >
           🗔 {t('play.elements.replaceBase')}
         </button>
-        <input
-          ref={baseInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (!file) return;
-            // The server composes the saved elements onto the new base: make sure the draft is saved first.
-            void flushElementsSave().then(() => handleReplaceImageFile(file, currentPage.page_number));
-          }}
-        />
         <button
           type="button"
           className={toolButton}
@@ -156,6 +150,18 @@ export function PageElementsTab() {
           <SaveStatus status={elementsSaveStatus} error={elementsSaveError} onRetry={retryElementsSave} />
         </span>
       </div>
+
+      {replaceBaseOpen ? (
+        <ReplaceBasePastePanel
+          disabled={disabled}
+          onCancel={() => setReplaceBaseOpen(false)}
+          onApply={(file) => {
+            setReplaceBaseOpen(false);
+            // The server composes the saved elements onto the new base: make sure the draft is saved first.
+            void flushElementsSave().then(() => handleReplaceImageFile(file, currentPage.page_number));
+          }}
+        />
+      ) : null}
 
       {beautifyOpen ? (
         <div className="space-y-2 rounded-md border border-border bg-surface p-3">
