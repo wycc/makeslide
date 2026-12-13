@@ -26,6 +26,7 @@ import {
   defaultReactSlideConfig,
   defaultSlideTheme,
   generateReactSlideCode,
+  ReactSlideTruncatedError,
   generateSlideTheme,
   parseStoredReactSlideConfig,
   parseStoredSlideTheme,
@@ -622,6 +623,16 @@ export async function registerReactSlideRoutes(app: FastifyInstance): Promise<vo
       });
     } catch (err) {
       request.log.warn({ err, id, n }, 'react slide generation failed');
+      if (err instanceof ReactSlideTruncatedError) {
+        return reply
+          .code(502)
+          .send(
+            errorResponse(
+              'REACT_SLIDE_GENERATION_FAILED',
+              'AI 產生的程式碼太長，寫到一半被截斷。請把描述縮小（例如一頁只放一個重點或少一些卡片）後再試',
+            ),
+          );
+      }
       return reply
         .code(502)
         .send(errorResponse('REACT_SLIDE_GENERATION_FAILED', 'AI 產生 React 投影片失敗，請稍後再試'));

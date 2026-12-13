@@ -635,6 +635,9 @@ export function buildReactSlideSystemPrompt(
     '7. 顏色、字體、字級、圓角、間距一律使用主題變數（例如 `var(--slide-accent)`），不要寫死色碼。',
     '8. 不要在元件內畫滿版底色，背景由外層負責。',
     '9. 投影片是「要點」不是逐字稿：文字精簡，一頁最多 6 個重點，字級要在 3 公尺外看得清楚。',
+    // Output that runs past the token limit is cut off before `window.SlideComponent = Slide;`
+    // and is unusable, so ask for compact code up front rather than only after a failure.
+    '11. 程式碼要精簡（約 200 行以內）：共用樣式抽成變數，重複的卡片或列表用陣列 `.map()` 產生，不要逐一手寫重複的區塊，也不要加只為裝飾的元素。',
     // The words in this component are the slide's own text, and are read by the audience.
     `10. 投影片上的所有文字請使用${contentLanguageName(getRuntimeAiSettings().contentLanguage)}；來源若是其他語言，請翻譯後再放上投影片（專有名詞可保留原文）。`,
     '',
@@ -669,26 +672,61 @@ export function buildReactSlideMessages(input: ReactSlideGenerationInput): ChatC
  * the `window.SlideComponent` line, a stray import, a JSX typo) are exactly the kind a model fixes
  * when told what broke.
  */
+/**
+ * Output budget for one generation. A rich page (cards, math, a step list) runs 11–14k characters
+ * of JSX — about 4000 tokens on its own — and reasoning models (gpt-5.x) spend part of
+ * `max_completion_tokens` on thinking before any code is written. The old 4000 cut such pages off
+ * mid-file (finish_reason "length") on both attempts, so they always failed.
+ */
+export const REACT_SLIDE_MAX_TOKENS = 16000;
+
+/** Thrown when every attempt was cut off by the output limit, so the route can say so plainly. */
+export class ReactSlideTruncatedError extends Error {
+  readonly code = 'REACT_SLIDE_TRUNCATED';
+  constructor() {
+    super('React slide generation failed: the AI output hit the length limit before the code was complete');
+  }
+}
+
 export async function generateReactSlideCode(
   input: ReactSlideGenerationInput,
 ): Promise<{ code: string; compiled: string }> {
   const messages = buildReactSlideMessages(input);
   let lastMessage = 'unknown error';
+  let allTruncated = true;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let output = '';
-    await streamChatText({
+    const result = await streamChatText({
       label: 'generate_react_slide',
       messages,
-      maxTokens: 4000,
+      maxTokens: REACT_SLIDE_MAX_TOKENS,
       temperature: 0.4,
       onDelta: (delta) => {
         output += delta;
       },
     });
+    const truncated = result?.finishReason === 'length';
     const code = extractJsxFromLlmOutput(output);
     const validation = await validateAndCompileReactSlide(code);
     if (validation.ok && validation.compiled) {
       return { code, compiled: validation.compiled };
+    }
+    if (!truncated) allTruncated = false;
+    if (truncated) {
+      // A cut-off file fails validation on whatever it never reached (usually the
+      // `window.SlideComponent` line). Telling the model *that* sends it off to "fix" a line it
+      // did write — the real problem is length, and resending the truncated text only crowds the
+      // context, so ask for a shorter rewrite instead.
+      lastMessage = 'output truncated at the length limit';
+      messages.push({ role: 'assistant', content: output.slice(0, 2000) });
+      messages.push({
+        role: 'user',
+        content:
+          '上一次的輸出超過長度上限，程式碼沒寫完就被截斷了。請重新輸出「更精簡」的完整程式碼：' +
+          '共用樣式抽成變數、重複的區塊用陣列 `.map()`、減少裝飾元素與文字，整體控制在約 150 行內，' +
+          '最後一行一定要是 `window.SlideComponent = Slide;`（同樣用 ```jsx 圍籬包住）。',
+      });
+      continue;
     }
     lastMessage = validation.message ?? 'unknown error';
     messages.push({ role: 'assistant', content: output.slice(0, 8000) });
@@ -697,6 +735,7 @@ export async function generateReactSlideCode(
       content: `上一次的程式碼無法使用，原因：${lastMessage}。請修正後重新輸出完整程式碼（同樣用 \`\`\`jsx 圍籬包住）。`,
     });
   }
+  if (allTruncated) throw new ReactSlideTruncatedError();
   throw new Error(`React slide generation failed: ${lastMessage}`);
 }
 
