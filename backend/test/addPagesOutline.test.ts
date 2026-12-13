@@ -135,3 +135,66 @@ test('parseOutlineText handles markdown and numbered headers and mixed body line
     { title: '附錄', bullets: ['補充一', '補充二'] },
   ]);
 });
+
+test('parseOutlineText keeps a worked example with display math on one slide', () => {
+  // Shape of the outline that produced 11 one-formula pages on 2026-12-13.
+  const text = [
+    '例題：求 B 的 SVD',
+    '設',
+    '',
+    '\\[',
+    'B=\\begin{bmatrix}',
+    '1&2&2\\\\',
+    '2&4&4',
+    '\\end{bmatrix}.',
+    '\\]',
+    '',
+    '1. 判斷 B 的秩，並計算 BB^T。',
+    '2. 求 BB^T 的特徵值與正交標準特徵向量，建立 U。',
+    '3. 寫出完整 SVD 與 Compact SVD。',
+    '',
+    '\\[',
+    'BB^T=\\begin{bmatrix}9&18\\\\18&36\\end{bmatrix}.',
+    '\\]',
+    '',
+    '$$',
+    '\\lambda_1=45,\\quad \\lambda_2=0',
+    '$$',
+    '',
+    '所以 B 的秩為 1。',
+    '',
+    '低秩近似',
+    '只保留前 k 個奇異值。',
+    '誤差最小。',
+  ].join('\n');
+  const slides = parseOutlineText(text);
+  assert.equal(slides.length, 2);
+  assert.equal(slides[0]!.title, '例題：求 B 的 SVD');
+  assert.deepEqual(slides[0]!.bullets, [
+    '設',
+    '\\[ B=\\begin{bmatrix} 1&2&2\\\\ 2&4&4 \\end{bmatrix}. \\]',
+    '判斷 B 的秩，並計算 BB^T。',
+    '求 BB^T 的特徵值與正交標準特徵向量，建立 U。',
+    '寫出完整 SVD 與 Compact SVD。',
+    '\\[ BB^T=\\begin{bmatrix}9&18\\\\18&36\\end{bmatrix}. \\]',
+    '$$ \\lambda_1=45,\\quad \\lambda_2=0 $$',
+    '所以 B 的秩為 1。',
+  ]);
+  assert.deepEqual(slides[1], { title: '低秩近似', bullets: ['只保留前 k 個奇異值。', '誤差最小。'] });
+});
+
+test('parseOutlineText with explicit headers ignores blank lines inside a slide', () => {
+  const text = ['Slide 1: 例題', '第一段說明', '', '\\[ x=1 \\]', '', '第二段', '', 'Slide 2: 結論', '重點一', '重點二'].join('\n');
+  assert.deepEqual(parseOutlineText(text), [
+    { title: '例題', bullets: ['第一段說明', '\\[ x=1 \\]', '第二段'] },
+    { title: '結論', bullets: ['重點一', '重點二'] },
+  ]);
+});
+
+test('parseOutlineText joins a title-only paragraph with the paragraph below it', () => {
+  const text = ['矩陣的秩', '', '線性獨立的列數', '等於列空間維度', '', '特徵值', '', '- 特徵方程式', '- 對角化'].join('\n');
+  assert.deepEqual(parseOutlineText(text), [
+    { title: '矩陣的秩', bullets: ['線性獨立的列數', '等於列空間維度'] },
+    { title: '特徵值', bullets: ['特徵方程式', '對角化'] },
+  ]);
+});
