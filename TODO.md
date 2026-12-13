@@ -3496,6 +3496,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：後端 tsc；`addPagesOutline.test.ts` 新增 3 條（純句子、單行內容仍被捨棄、markdown／編號標題混合），11/11；add-pages 相關 33/33。使用者那份大綱沒有留存（未進 LLM 紀錄），無法用原文重跑。
 - 分支 `feat/outline-relaxed-bullets`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端 22:31 重新載入。
 
+## 大綱含數學式被拆成很多頁（使用者回報，2026-12-13）★ 使用者回報，不計入計數
+
+- [x] `IKXBCnJ4pf` 22:44 新增多頁一次插入 11 頁（第 18–28 頁，使用者在第一張圖後取消）。原因：大綱是一題 SVD 例題，段落之間空行、中間夾多個 `\[ … \]` 顯示數學式；上一版放寬條件後，每個空行分隔的段落都被當成一頁，`\[` 成了標題、矩陣的每一列成了內容，一題拆成 11 頁。修正 `parseOutlineText`：顯示數學（`\[ … \]`、`$$ … $$`、`\begin{…} … \end{…}`）收成一行、永遠跟著所在頁；沒有明確頁標記時，以數學式、條列或句尾標點（。，. 等）開頭的段落視為上一頁的延續，只有標題還沒有內容時下一段也併入；有 2 個以上明確標記（`Slide N:`、`##`、`第 N 頁`、`**粗體**`）或 `---` 時只依標記分頁、空行只是間距。新增 `POST /api/pdfs/:id/add-pages-outline-parse`（只解析、不呼叫 LLM），確認大綱步驟即時顯示「這份大綱會新增 N 頁」與各頁標題／行數，按鈕顯示「開始生成（N 頁）」，解析不到任何頁時不能開始。
+- 驗證：前後端 tsc；`addPagesOutline.test.ts` 新增 3 條（以使用者例題重建的數學式大綱為 2 頁、明確標記下空行不分頁、只有標題的段落併入下一段），新增端點測試 2 條；相關 31/31。已插入的第 18–28 頁（1 張已出圖、10 張 pending）未代為刪除。
+- 分支 `fix/outline-math-blocks`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端 22:49 重新載入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4108,3 +4114,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者回報）`IKXBCnJ4pf` AI 產生 React 頁面失敗：OpenRouter gpt-5.5 兩次都用滿 4000 token 被截斷、沒寫到 `window.SlideComponent`。上限改 16000、要求精簡、截斷時改請精簡重寫並回報明確訊息。新增 3 條測試 | fix/react-slide-truncated-output → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）更換底圖改為貼上面板：Ctrl+V／右鍵貼上／拖放／「從剪貼簿貼上」，預覽後確認才套用，檔案選擇器僅作備援；剪貼簿取圖抽成共用 `lib/clipboardImage.ts`。tsc＋新增 4 條測試 | feat/replace-base-paste → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）新增多頁的大綱不一定要 `-` 條列：每頁標題＋至少 2 行內容即可（句子、編號、markdown 標題皆可），舊格式相容。後端 tsc＋outline 11/11＋add-pages 33/33 | feat/outline-relaxed-bullets → master／worktree/demo16 |
+| 2026-12-13 | （使用者回報）含 `\\[ … \\]` 數學式的例題大綱被拆成 11 頁：數學式收成一行並跟著所在頁、延續段落不再自成一頁、明確標記時空行不分頁；確認大綱時先顯示將新增的頁數與標題（新 dry-run 端點）。tsc＋相關 31/31 | fix/outline-math-blocks → master／worktree/demo16 |
