@@ -43,7 +43,7 @@ export function PlayPageDialogs() {
     setShareMessage, setShareError,
     accessDialogOpen, setAccessDialogOpen,
     // AddPages
-    showAddPagesModal, setShowAddPagesModal, pdfId, currentPage, totalPages,
+    showAddPagesModal, setShowAddPagesModal, addPagesSeed, setAddPagesSeed, pdfId, currentPage, totalPages,
     reloadDetail, setCurrentIdx,
     detail, setDetail,
     pageTypeDialogOpen, setPageTypeDialogOpen,
@@ -234,9 +234,11 @@ export function PlayPageDialogs() {
         <AddPagesFromPromptModal
           pdfId={pdfId}
           insertAfterPage={currentPage?.page_number ?? totalPages}
-          onClose={() => setShowAddPagesModal(false)}
+          initialRequest={addPagesSeed ?? undefined}
+          onClose={() => { setShowAddPagesModal(false); setAddPagesSeed(null); }}
           onDone={async (totalPagesAfter) => {
             setShowAddPagesModal(false);
+            setAddPagesSeed(null);
             await reloadDetail();
             setCurrentIdx(totalPagesAfter - 1);
           }}

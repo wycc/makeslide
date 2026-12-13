@@ -12,13 +12,21 @@ import {
 } from '../lib/api';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useProviderStatus } from '../lib/providerStatus';
+import { trimChatForApi } from '../lib/tutorAddPagesSeed';
 
 interface Props {
   pdfId: string;
   insertAfterPage: number;
   onClose: () => void;
   onDone: (totalPagesAfter: number) => void;
+  /**
+   * 從「AI 導師問這一頁」開啟時帶入的第一則訊息：直接進入 AI 大綱對話並自動送出。
+   * `content` 送給大綱 LLM（含導師對話記錄），`display` 是對話框裡顯示的精簡版本。
+   */
+  initialRequest?: { content: string; display: string };
 }
+
+type ChatEntry = AddPagesOutlineChatMessage & { display?: string };
 
 type Phase = 'mode-select' | 'outline-input' | 'review' | 'generating';
 type Mode = 'manual' | 'ai';
@@ -37,19 +45,20 @@ export default function AddPagesFromPromptModal({
   insertAfterPage,
   onClose,
   onDone,
+  initialRequest,
 }: Props) {
   const { t } = useI18n();
   // 大綱對話與實際加頁都是 LLM 工作，後端沒有 key 會直接回 API_KEY_MISSING。
   const providerStatus = useProviderStatus();
   const llmDisabled = providerStatus.loaded && !providerStatus.llmEnabled;
-  const [phase, setPhase] = useState<Phase>('mode-select');
+  const [phase, setPhase] = useState<Phase>(initialRequest ? 'outline-input' : 'mode-select');
   const [mode, setMode] = useState<Mode>('ai');
 
   // Manual mode
   const [manualText, setManualText] = useState('');
 
   // AI mode
-  const [chatMessages, setChatMessages] = useState<AddPagesOutlineChatMessage[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [isChatting, setIsChatting] = useState(false);
 
@@ -101,19 +110,18 @@ export default function AddPagesFromPromptModal({
     }
   }, [chatMessages]);
 
-  const handleSendChat = async () => {
-    const content = chatInput.trim();
-    if (!content || isChatting) return;
-    const nextMessages: AddPagesOutlineChatMessage[] = [
-      ...chatMessages,
-      { role: 'user', content },
-    ];
+  const sendChat = async (history: ChatEntry[], entry: ChatEntry) => {
+    const nextMessages: ChatEntry[] = [...history, entry];
     setChatMessages(nextMessages);
-    setChatInput('');
     setIsChatting(true);
     setError(null);
     try {
-      const resp = await continueAddPagesOutlineChat(pdfId, nextMessages, insertAfterPage);
+      const resp = await continueAddPagesOutlineChat(
+        pdfId,
+        // 後端最多收 20 則；保留第一則（可能是導師對話）與最近的訊息。
+        trimChatForApi(nextMessages).map(({ role, content }) => ({ role, content })),
+        insertAfterPage,
+      );
       setOutlineText(resp.outline_text);
       setChatMessages([...nextMessages, { role: 'assistant', content: resp.assistant_message }]);
     } catch (err) {
@@ -122,6 +130,22 @@ export default function AddPagesFromPromptModal({
       setIsChatting(false);
     }
   };
+
+  const handleSendChat = async () => {
+    const content = chatInput.trim();
+    if (!content || isChatting) return;
+    setChatInput('');
+    await sendChat(chatMessages, { role: 'user', content });
+  };
+
+  // 從 AI 導師開啟：自動送出帶入的訊息（ref 防止 StrictMode 重複送出）。
+  const initialSentRef = useRef(false);
+  useEffect(() => {
+    if (!initialRequest || initialSentRef.current || llmDisabled) return;
+    initialSentRef.current = true;
+    void sendChat([], { role: 'user', content: initialRequest.content, display: initialRequest.display });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRequest, llmDisabled]);
 
   const handleConfirmOutline = () => {
     const text = mode === 'manual' ? manualText.trim() : outlineText.trim();
@@ -293,7 +317,7 @@ export default function AddPagesFromPromptModal({
                       className={`text-xs leading-5 ${msg.role === 'user' ? 'text-slate-100' : 'text-indigo-200'}`}
                     >
                       <span className="font-semibold">{msg.role === 'user' ? t('play.addPages.chatRoleUser') : t('play.addPages.chatRoleAi')}：</span>
-                      <span className="whitespace-pre-wrap">{msg.content}</span>
+                      <span className="whitespace-pre-wrap">{msg.display ?? msg.content}</span>
                     </div>
                   ))}
                   {isChatting && <p className="text-xs text-slate-500">{t('play.addPages.aiThinking')}</p>}

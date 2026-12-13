@@ -142,6 +142,8 @@ export interface PlayPageContextValue {
   setSlideError: Dispatch<SetStateAction<string | null>>;
   showAddPagesModal: boolean;
   setShowAddPagesModal: Dispatch<SetStateAction<boolean>>;
+  addPagesSeed: { content: string; display: string } | null;
+  setAddPagesSeed: Dispatch<SetStateAction<{ content: string; display: string } | null>>;
   draggingPage: number | null;
   setDraggingPage: Dispatch<SetStateAction<number | null>>;
   thumbLoadUntilIdx: number;
