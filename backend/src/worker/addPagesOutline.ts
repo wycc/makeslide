@@ -79,6 +79,43 @@ function tokenizeOutline(text: string): OutlineToken[] {
   return tokens;
 }
 
+/** `Slide:` / `Slide 3:` (also `## Slide 3:`, `**Slide 3:**`). The colon is required. */
+const SLIDE_HEADER = /^(?:#{1,6}\s*)?(?:\*\*)?Slide\s*\d*\s*[:：]\s*(?:\*\*)?\s*/i;
+
+/** Slides marked by `Slide N:` headers only; see {@link parseOutlineText}. */
+function parseBySlideHeaders(tokens: OutlineToken[]): OutlineSlide[] {
+  const slides: OutlineSlide[] = [];
+  let current: OutlineSlide | null = null;
+  let needTitle = false;
+  const finish = () => {
+    if (current && current.title && current.bullets.length > 0) slides.push(current);
+    current = null;
+  };
+  for (const token of tokens) {
+    if (typeof token !== 'object') continue;
+    if (!token.math && SLIDE_HEADER.test(token.text)) {
+      finish();
+      const title = cleanTitle(token.text.replace(SLIDE_HEADER, '').replace(/\*\*$/, ''));
+      current = { title, bullets: [] };
+      // "Slide 3:" alone on its line: the next text line is the title.
+      needTitle = !title;
+      continue;
+    }
+    if (!current) continue;
+    if (needTitle && !token.math) {
+      const bullet = token.text.match(BULLET_MARK);
+      current.title = cleanTitle(bullet ? token.text.slice(bullet[0].length) : token.text);
+      needTitle = !current.title;
+      continue;
+    }
+    const bullet = token.math || BOLD_LINE.test(token.text) ? null : token.text.match(BULLET_MARK);
+    const body = bullet ? token.text.slice(bullet[0].length).trim() : token.text;
+    if (body) current.bullets.push(body);
+  }
+  finish();
+  return slides;
+}
+
 /**
  * Parse an outline (the AI's or one the user typed) into slides.
  *
@@ -86,7 +123,11 @@ function tokenizeOutline(text: string): OutlineToken[] {
  * numbered items, plain sentences or display math. Display-math blocks always stay with the
  * slide they are in.
  *
- * - With two or more explicit headers (`Slide N:`, `## `, `第 N 頁`, a `**bold**` line) or a
+ * - If any line is a `Slide:` / `Slide N:` header (optionally wrapped in `##` / `**`), only those
+ *   lines start slides. Everything between two of them — blank lines, `##` headings, `---`,
+ *   formulas — belongs to that slide, and a slide needs just one body line. Text before the
+ *   first header is ignored.
+ * - Otherwise, with two or more explicit headers (`## `, `第 N 頁`, a `**bold**` line) or a
  *   `---` rule, those mark the slides and blank lines are just spacing.
  * - Otherwise blank lines separate slides, except that a paragraph which opens with math, a
  *   bullet, or a line ending like a sentence (`。`, `，`, `.` …) continues the slide above, as
@@ -153,6 +194,10 @@ export function parseOutlineText(text: string): OutlineSlide[] {
   };
 
   const tokens = tokenizeOutline(text);
+
+  if (tokens.some((t) => typeof t === 'object' && !t.math && SLIDE_HEADER.test(t.text))) {
+    return parseBySlideHeaders(tokens);
+  }
   const headerCount = tokens.filter((t) => typeof t === 'object' && isExplicitTitle(t)).length;
   const explicit = headerCount >= 2 || tokens.includes('rule');
 
