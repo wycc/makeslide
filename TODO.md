@@ -3484,6 +3484,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：後端 tsc；新增 `react-slide-truncated-output.test.ts` 3 條（本機假串流伺服器：截斷後重試成功並檢查上限與重試訊息、兩次截斷丟截斷錯誤、一般驗證失敗維持原行為），React 相關 42 條中 39 通過，`react-slide-conversion.test.ts` 3 條失敗在 master 上相同（424，與本次無關）。未代使用者重新產生該頁。
 - 分支 `fix/react-slide-truncated-output`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（僅後端變更），後端 18:17 自動重新載入。
 
+## 更換底圖改用貼上（使用者需求，2026-12-13）★ 使用者需求，不計入計數
+
+- [x] 元素分頁「🗔 更換底圖」不再直接開檔案選擇器，改為展開貼上面板：自動聚焦的虛線框可按 Ctrl+V／⌘V 或右鍵「貼上」，也可拖放圖片；另有「📋 從剪貼簿貼上」（async Clipboard API，瀏覽器拒絕時提示改按 Ctrl+V）與「📁 選擇檔案…」備援。貼上後先顯示預覽，按「確認更換底圖」（或 Enter）才套用（照舊先存元素草稿再換圖），Esc／取消關閉。貼上框會攔住事件，不會同時被頁面層的 Ctrl+V 加成圖片元素。剪貼簿取圖邏輯抽到 `lib/clipboardImage.ts`，與頁面層貼上共用（支援直接的圖片檔與 HTML 內 `<img>` 的 data URL／網址）。
+- 驗證：前端 tsc；新增 `clipboardImage.test.ts` 4 條通過。未做瀏覽器實測。
+- 分支 `feat/replace-base-paste`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4094,3 +4100,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者需求）AI 導師面板新增「根據對話新增頁面」：把導師對話＋輸入的需求帶入「從大綱新增多頁投影片」對話框並自動送出給大綱 AI，之後可追問、改大綱、生成。tsc＋相關測試 167/167 | feat/tutor-add-pages → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）新增多頁可勾「只新增頁面與圖片」跳過逐字稿與語音；投影片管理新增「產生逐字稿與語音（N 頁）」一次為所有沒有逐字稿的頁產生；MCP 同步支援 `images_only`。tsc＋後端 30/30＋前端 206/206 | feat/add-pages-images-only → master／worktree/demo16 |
 | 2026-12-13 | （使用者回報）`IKXBCnJ4pf` AI 產生 React 頁面失敗：OpenRouter gpt-5.5 兩次都用滿 4000 token 被截斷、沒寫到 `window.SlideComponent`。上限改 16000、要求精簡、截斷時改請精簡重寫並回報明確訊息。新增 3 條測試 | fix/react-slide-truncated-output → master／worktree/demo16 |
+| 2026-12-13 | （使用者需求）更換底圖改為貼上面板：Ctrl+V／右鍵貼上／拖放／「從剪貼簿貼上」，預覽後確認才套用，檔案選擇器僅作備援；剪貼簿取圖抽成共用 `lib/clipboardImage.ts`。tsc＋新增 4 條測試 | feat/replace-base-paste → master／worktree/demo16 |
