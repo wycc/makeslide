@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { pagesMissingNarration } from '../lib/missingNarrationPages';
+import { normalizeScriptMaxChars } from '../lib/scriptMaxChars';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   type TutorProposal,
@@ -2539,6 +2541,21 @@ export default function PlayPage() {
   });
   const { setRegenAllMsg } = regenState;
 
+  // 「新增多頁」可只產生頁面與圖片；這裡把所有還沒有逐字稿的頁面一次選起來，開啟批次重生
+  // 對話框並預先只勾逐字稿＋語音，使用者確認後一起產生（講稿整批寫、前後連貫）。
+  const missingNarrationPages = useMemo(() => pagesMissingNarration(deckPages), [deckPages]);
+  const openGenerateMissingNarration = useCallback(() => {
+    if (isReadOnlyProcessing || missingNarrationPages.length === 0) return;
+    if (!regenState.regenJobRunning) regenState.setRegenAllMsg(null);
+    const fromDetail = detail?.script_max_chars_per_page;
+    regenState.setRegenScriptMaxCharsPerPage(
+      typeof fromDetail === 'number' && Number.isFinite(fromDetail) ? normalizeScriptMaxChars(fromDetail) : 350,
+    );
+    regenState.setRegenSelectedPages(new Set(missingNarrationPages));
+    regenState.setRegenOptions({ image: false, script: true, audio: true, animation: false, cutout: false });
+    regenState.setRegenAllDialogOpen(true);
+  }, [isReadOnlyProcessing, missingNarrationPages, regenState, detail?.script_max_chars_per_page]);
+
   const adoptRunningRegenerateJob = useCallback(async () => {
     if (!pdfId) return;
     try {
@@ -3362,7 +3379,8 @@ export default function PlayPage() {
     handleClearPlaybackProgress, scheduleAudioReload, clearAudioRetryTimer, reloadDetail,
     // slide nav
     audioError, ...slideState,
-    showAddPagesModal, setShowAddPagesModal, addPagesSeed, setAddPagesSeed, draggingPage, setDraggingPage,
+    showAddPagesModal, setShowAddPagesModal, addPagesSeed, setAddPagesSeed,
+    missingNarrationPages, openGenerateMissingNarration, draggingPage, setDraggingPage,
     thumbLoadUntilIdx, setThumbLoadUntilIdx,
     // script / editor (from useScriptEditor)
     ...scriptEditorState,

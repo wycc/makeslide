@@ -54,6 +54,8 @@ export interface AddPagesJobState {
   totalPagesAfter: number | null;
   insertAfterPage: number | null;
   pageResults: AddPagesPageResult[];
+  /** 只新增頁面與圖片，不產生逐字稿與語音（之後由批次重生一次產生）。 */
+  imagesOnly: boolean;
   error: string | null;
   startedAt: string;
   updatedAt: string;
@@ -300,6 +302,7 @@ async function runAddPagesJob(
   prompt: string,
   outlineText: string | undefined,
   insertAfterPage: number | undefined,
+  imagesOnly = false,
 ): Promise<void> {
   updateJob(pdfId, { status: 'running' });
   // Lets a mid-job LLM/TTS provider failover (see openai.ts/synthesizeAudio.ts) stay sticky to
@@ -470,133 +473,137 @@ async function runAddPagesJob(
 
     if (shouldAbort()) throw Object.assign(new Error('CANCELLED'), { code: 'CANCELLED' });
 
-    // Step 3: Generate scripts
-    updateJob(pdfId, {
-      step: 'generating_scripts',
-      progress: { current: 0, total: insertCount },
-    });
+    // 只產生頁面與圖片：逐字稿與語音留給之後的批次重生一次產生，讓整批新頁面的講稿
+    // 能一起寫、前後連貫（使用者可能分好幾次新增頁面）。
+    if (!imagesOnly) {
+      // Step 3: Generate scripts
+      updateJob(pdfId, {
+        step: 'generating_scripts',
+        progress: { current: 0, total: insertCount },
+      });
 
-    const pagesForScript = newPagesData.map((p) => ({
-      pageNumber: p.pageNumber,
-      text: p.content,
-      empty: false,
-      imagePath: pageImagePath(pdfId, newPageUidByNumber.get(p.pageNumber)!),
-    }));
+      const pagesForScript = newPagesData.map((p) => ({
+        pageNumber: p.pageNumber,
+        text: p.content,
+        empty: false,
+        imagePath: pageImagePath(pdfId, newPageUidByNumber.get(p.pageNumber)!),
+      }));
 
-    const firstNewPage = startPageNumber;
-    const lastNewPage = startPageNumber + insertCount - 1;
-    const contextPageNums: number[] = [];
-    for (let i = Math.max(1, firstNewPage - 5); i < firstNewPage; i++) contextPageNums.push(i);
-    for (let i = lastNewPage + 1; i <= Math.min(newPageCount, lastNewPage + 5); i++) contextPageNums.push(i);
+      const firstNewPage = startPageNumber;
+      const lastNewPage = startPageNumber + insertCount - 1;
+      const contextPageNums: number[] = [];
+      for (let i = Math.max(1, firstNewPage - 5); i < firstNewPage; i++) contextPageNums.push(i);
+      for (let i = lastNewPage + 1; i <= Math.min(newPageCount, lastNewPage + 5); i++) contextPageNums.push(i);
 
-    const surroundingRows =
-      contextPageNums.length > 0
-        ? (db
-            .prepare(
-              `SELECT page_number, script_path FROM pages
-                WHERE pdf_id = ? AND page_number IN (${contextPageNums.map(() => '?').join(',')})
-                ORDER BY page_number ASC`,
-            )
-            .all(pdfId, ...contextPageNums) as Array<{ page_number: number; script_path: string | null }>)
-        : [];
+      const surroundingRows =
+        contextPageNums.length > 0
+          ? (db
+              .prepare(
+                `SELECT page_number, script_path FROM pages
+                  WHERE pdf_id = ? AND page_number IN (${contextPageNums.map(() => '?').join(',')})
+                  ORDER BY page_number ASC`,
+              )
+              .all(pdfId, ...contextPageNums) as Array<{ page_number: number; script_path: string | null }>)
+          : [];
 
-    const rewriteContextPages: Array<{ pageNumber: number; script: string }> = [];
-    for (const r of surroundingRows) {
-      if (!r.script_path) continue;
-      try {
-        const script = await fs.promises.readFile(path.join(pdfDir(pdfId), r.script_path), 'utf8');
-        if (script.trim()) rewriteContextPages.push({ pageNumber: r.page_number, script: script.trim() });
-      } catch {
-        // skip if file missing
+      const rewriteContextPages: Array<{ pageNumber: number; script: string }> = [];
+      for (const r of surroundingRows) {
+        if (!r.script_path) continue;
+        try {
+          const script = await fs.promises.readFile(path.join(pdfDir(pdfId), r.script_path), 'utf8');
+          if (script.trim()) rewriteContextPages.push({ pageNumber: r.page_number, script: script.trim() });
+        } catch {
+          // skip if file missing
+        }
       }
-    }
 
-    let scriptCount = 0;
-    const scriptResult = await generateScript({
-      pdfId,
-      pageCount: newPageCount,
-      pages: pagesForScript,
-      userPrompt: row.user_prompt,
-      maxCharsPerPage: row.script_max_chars_per_page,
-      rewriteContextPages,
-      shouldAbort,
-      onPage: (pageNumber) => {
-        scriptCount++;
-        updateJob(pdfId, {
-          progress: { current: scriptCount, total: insertCount },
-        });
-        // Read script to get preview
-        const scriptPath = pageScriptPath(pdfId, newPageUidByNumber.get(pageNumber)!);
-        fs.promises.readFile(scriptPath, 'utf8').then((s) => {
-          updatePageResult(pdfId, pageNumber, {
-            scriptPreview: s.trim().slice(0, 120) || null,
-          });
-        }).catch(() => {});
-      },
-    });
-
-    for (const sp of scriptResult.pages) {
-      db.prepare(
-        `UPDATE pages SET script_path = ?, status = 'script_ready', updated_at = ? WHERE pdf_id = ? AND page_number = ?`,
-      ).run(path.relative(pdfDir(pdfId), sp.scriptPath), nowIso(), pdfId, sp.pageNumber);
-    }
-
-    if (shouldAbort()) throw Object.assign(new Error('CANCELLED'), { code: 'CANCELLED' });
-
-    // Step 4: Synthesize audio
-    updateJob(pdfId, {
-      step: 'synthesizing_audio',
-      progress: { current: 0, total: insertCount },
-    });
-
-    const newPageScripts: Array<{ pageNumber: number; script: string }> = [];
-    for (const sp of scriptResult.pages) {
-      try {
-        const script = await fs.promises.readFile(sp.scriptPath, 'utf8');
-        newPageScripts.push({ pageNumber: sp.pageNumber, script });
-      } catch {
-        newPageScripts.push({ pageNumber: sp.pageNumber, script: '' });
-      }
-    }
-
-    const nonEmptyScripts = newPageScripts.filter((s) => s.script.trim().length > 0);
-
-    let audioCount = 0;
-    const ttsResult = await synthesizeAudio({
-      pdfId,
-      pageCount: newPageCount,
-      pages: nonEmptyScripts,
-      voice: row.tts_voice,
-      speed: row.tts_speed,
-      shouldAbort,
-      onPage: () => {
-        audioCount++;
-        updateJob(pdfId, {
-          progress: { current: audioCount, total: nonEmptyScripts.length },
-        });
-      },
-    });
-
-    for (const a of ttsResult.pages) {
-      if (a.skipped) {
-        logger.error(
-          { pdfId, pageNumber: a.pageNumber, error: a.error },
-          'add-pages-from-prompt: audio synthesis failed for page',
-        );
-        db.prepare(
-          `UPDATE pages SET status = 'failed', error_message = ?, updated_at = ? WHERE pdf_id = ? AND page_number = ?`,
-        ).run(a.error ?? '語音生成失敗', nowIso(), pdfId, a.pageNumber);
-        continue;
-      }
-      db.prepare(
-        `UPDATE pages SET audio_path = ?, audio_duration_seconds = ?, status = 'audio_ready', error_message = NULL, updated_at = ? WHERE pdf_id = ? AND page_number = ?`,
-      ).run(
-        path.relative(pdfDir(pdfId), a.audioPath),
-        a.durationSeconds,
-        nowIso(),
+      let scriptCount = 0;
+      const scriptResult = await generateScript({
         pdfId,
-        a.pageNumber,
-      );
+        pageCount: newPageCount,
+        pages: pagesForScript,
+        userPrompt: row.user_prompt,
+        maxCharsPerPage: row.script_max_chars_per_page,
+        rewriteContextPages,
+        shouldAbort,
+        onPage: (pageNumber) => {
+          scriptCount++;
+          updateJob(pdfId, {
+            progress: { current: scriptCount, total: insertCount },
+          });
+          // Read script to get preview
+          const scriptPath = pageScriptPath(pdfId, newPageUidByNumber.get(pageNumber)!);
+          fs.promises.readFile(scriptPath, 'utf8').then((s) => {
+            updatePageResult(pdfId, pageNumber, {
+              scriptPreview: s.trim().slice(0, 120) || null,
+            });
+          }).catch(() => {});
+        },
+      });
+
+      for (const sp of scriptResult.pages) {
+        db.prepare(
+          `UPDATE pages SET script_path = ?, status = 'script_ready', updated_at = ? WHERE pdf_id = ? AND page_number = ?`,
+        ).run(path.relative(pdfDir(pdfId), sp.scriptPath), nowIso(), pdfId, sp.pageNumber);
+      }
+
+      if (shouldAbort()) throw Object.assign(new Error('CANCELLED'), { code: 'CANCELLED' });
+
+      // Step 4: Synthesize audio
+      updateJob(pdfId, {
+        step: 'synthesizing_audio',
+        progress: { current: 0, total: insertCount },
+      });
+
+      const newPageScripts: Array<{ pageNumber: number; script: string }> = [];
+      for (const sp of scriptResult.pages) {
+        try {
+          const script = await fs.promises.readFile(sp.scriptPath, 'utf8');
+          newPageScripts.push({ pageNumber: sp.pageNumber, script });
+        } catch {
+          newPageScripts.push({ pageNumber: sp.pageNumber, script: '' });
+        }
+      }
+
+      const nonEmptyScripts = newPageScripts.filter((s) => s.script.trim().length > 0);
+
+      let audioCount = 0;
+      const ttsResult = await synthesizeAudio({
+        pdfId,
+        pageCount: newPageCount,
+        pages: nonEmptyScripts,
+        voice: row.tts_voice,
+        speed: row.tts_speed,
+        shouldAbort,
+        onPage: () => {
+          audioCount++;
+          updateJob(pdfId, {
+            progress: { current: audioCount, total: nonEmptyScripts.length },
+          });
+        },
+      });
+
+      for (const a of ttsResult.pages) {
+        if (a.skipped) {
+          logger.error(
+            { pdfId, pageNumber: a.pageNumber, error: a.error },
+            'add-pages-from-prompt: audio synthesis failed for page',
+          );
+          db.prepare(
+            `UPDATE pages SET status = 'failed', error_message = ?, updated_at = ? WHERE pdf_id = ? AND page_number = ?`,
+          ).run(a.error ?? '語音生成失敗', nowIso(), pdfId, a.pageNumber);
+          continue;
+        }
+        db.prepare(
+          `UPDATE pages SET audio_path = ?, audio_duration_seconds = ?, status = 'audio_ready', error_message = NULL, updated_at = ? WHERE pdf_id = ? AND page_number = ?`,
+        ).run(
+          path.relative(pdfDir(pdfId), a.audioPath),
+          a.durationSeconds,
+          nowIso(),
+          pdfId,
+          a.pageNumber,
+        );
+      }
     }
 
     // Rebuild metadata.json from the (now final) DB state.
@@ -651,6 +658,8 @@ export interface StartAddPagesOptions {
   prompt: string;
   outlineText?: string;
   insertAfterPage?: number;
+  /** 只新增頁面與圖片，跳過逐字稿與語音。 */
+  imagesOnly?: boolean;
 }
 
 export async function startAddPagesFromPrompt(
@@ -687,6 +696,7 @@ export async function startAddPagesFromPrompt(
     totalPagesAfter: null,
     insertAfterPage: opts.insertAfterPage ?? null,
     pageResults: [],
+    imagesOnly: opts.imagesOnly === true,
     error: null,
     startedAt: nowIso(),
     updatedAt: nowIso(),
@@ -696,7 +706,7 @@ export async function startAddPagesFromPrompt(
   const accountId = accountIdFromOwnerSub(row.owner_sub);
   void runWithAccountId(accountId, () =>
     runWithDeckContentLanguage(pdfId, () =>
-      runAddPagesJob(pdfId, opts.prompt, opts.outlineText, opts.insertAfterPage),
+      runAddPagesJob(pdfId, opts.prompt, opts.outlineText, opts.insertAfterPage, opts.imagesOnly === true),
     ),
   ).catch((err) => {
     logger.error({ err, pdfId }, 'add-pages-from-prompt: uncaught error in runner');
