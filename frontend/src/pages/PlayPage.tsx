@@ -1,3 +1,4 @@
+import { extractImageFileFromDataTransfer } from '../lib/clipboardImage';
 import {
   useCallback,
   useEffect,
@@ -3196,45 +3197,6 @@ export default function PlayPage() {
     const itemAsString = (item: DataTransferItem): Promise<string> =>
       new Promise((resolve) => item.getAsString((s) => resolve(s || '')));
 
-    const extractImageFileFromClipboard = async (
-      e: ClipboardEvent,
-    ): Promise<File | null> => {
-      const items = Array.from(e.clipboardData?.items ?? []);
-      const directFile = items
-        .map((it) => (it.kind === 'file' ? it.getAsFile() : null))
-        .find((f): f is File => !!f && /^image\//i.test(f.type || ''));
-      if (directFile) return directFile;
-
-      const htmlItem = items.find((it) => it.kind === 'string' && /html/i.test(it.type));
-      if (!htmlItem) return null;
-      const html = await itemAsString(htmlItem);
-      if (!html) return null;
-
-      const m = html.match(/<img[^>]+src=["']([^"']+)["']/i);
-      const src = m?.[1];
-      if (!src) return null;
-
-      try {
-        if (src.startsWith('data:image/')) {
-          const [meta, b64] = src.split(',', 2);
-          if (!meta || !b64) return null;
-          const mime = /data:([^;]+)/i.exec(meta)?.[1] || 'image/png';
-          const binary = atob(b64);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-          return new File([bytes], 'clipboard-image', { type: mime });
-        }
-
-        const resp = await fetch(src, { credentials: 'include' });
-        if (!resp.ok) return null;
-        const blob = await resp.blob();
-        if (!/^image\//i.test(blob.type || '')) return null;
-        return new File([blob], 'clipboard-image', { type: blob.type || 'image/png' });
-      } catch {
-        return null;
-      }
-    };
-
     const onPasteGlobal = (e: ClipboardEvent) => {
       debugLog('[paste][global] event fired', {
         hasClipboard: !!e.clipboardData,
@@ -3255,7 +3217,7 @@ export default function PlayPage() {
       const items = Array.from(e.clipboardData?.items ?? []);
       debugLog('[paste][global] items', items.map((it) => ({ kind: it.kind, type: it.type })));
       void (async () => {
-        const fileFromItems = await extractImageFileFromClipboard(e);
+        const fileFromItems = await extractImageFileFromDataTransfer(e.clipboardData);
         if (!fileFromItems) {
           // Plain text pasted while the elements tab is open becomes a text element — the slide
           // app behaviour; on any other tab the browser's default stands.
