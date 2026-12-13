@@ -3478,6 +3478,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：前後端 tsc；後端新增 `add-pages-images-only.test.ts` 2 條，add-pages 相關 30/30；前端新增 `missingNarrationPages.test.ts` 2 條，相關 206/206。未做瀏覽器實測、未實際跑一次只產圖的任務。
 - 分支 `feat/add-pages-images-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 13:01 自動重新載入。
 
+## AI 產生 React 頁面輸出被截斷而失敗（使用者回報，2026-12-13）★ 使用者回報，不計入計數
+
+- [x] `IKXBCnJ4pf` 第 15 頁「用 AI 產生 React 頁面」失敗，錯誤為「Generated code must assign the component to window.SlideComponent」。查 LLM 請求紀錄：帳號的 OpenAI 額度用完（429）→ 自動改走系統 OpenRouter `openai/gpt-5.5`，兩次嘗試都用滿 `max_completion_tokens` 4000（`finish_reason: length`，輸出 1.2～1.4 萬字），JSX 寫到一半被截斷、沒寫到最後一行，驗證才報這個誤導的錯；第二次重試還被要求「補上 window.SlideComponent」，同樣被截斷。兩次共花約 $0.27。修正：輸出上限改為 16000（推理模型會先用掉部分 token 思考）；system prompt 要求程式碼精簡（約 200 行內、重複區塊用 `.map()`）；被截斷時改以「輸出超過長度上限，請精簡重寫」重試、不再回傳整段截斷內容；兩次都被截斷時丟 `ReactSlideTruncatedError`，前端顯示「AI 產生的程式碼太長，寫到一半被截斷，請把描述縮小後再試」。
+- 驗證：後端 tsc；新增 `react-slide-truncated-output.test.ts` 3 條（本機假串流伺服器：截斷後重試成功並檢查上限與重試訊息、兩次截斷丟截斷錯誤、一般驗證失敗維持原行為），React 相關 42 條中 39 通過，`react-slide-conversion.test.ts` 3 條失敗在 master 上相同（424，與本次無關）。未代使用者重新產生該頁。
+- 分支 `fix/react-slide-truncated-output`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（僅後端變更），後端 18:17 自動重新載入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4087,3 +4093,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-01 | （使用者需求）「從大綱新增多頁投影片」送給 LLM 的上下文改為目前頁＋前後各三頁，標明哪一頁是「這一頁」與插入位置，改為逐頁截斷（原本整段截斷會先丟掉插入點之後的頁）。tsc＋相關測試 28/28 | feat/add-pages-neighbor-context → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）AI 導師面板新增「根據對話新增頁面」：把導師對話＋輸入的需求帶入「從大綱新增多頁投影片」對話框並自動送出給大綱 AI，之後可追問、改大綱、生成。tsc＋相關測試 167/167 | feat/tutor-add-pages → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）新增多頁可勾「只新增頁面與圖片」跳過逐字稿與語音；投影片管理新增「產生逐字稿與語音（N 頁）」一次為所有沒有逐字稿的頁產生；MCP 同步支援 `images_only`。tsc＋後端 30/30＋前端 206/206 | feat/add-pages-images-only → master／worktree/demo16 |
+| 2026-12-13 | （使用者回報）`IKXBCnJ4pf` AI 產生 React 頁面失敗：OpenRouter gpt-5.5 兩次都用滿 4000 token 被截斷、沒寫到 `window.SlideComponent`。上限改 16000、要求精簡、截斷時改請精簡重寫並回報明確訊息。新增 3 條測試 | fix/react-slide-truncated-output → master／worktree/demo16 |
