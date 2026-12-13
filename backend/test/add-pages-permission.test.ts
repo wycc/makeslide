@@ -201,3 +201,37 @@ test('the add-pages outline cap is large enough for a real outline round-trip', 
   // fail on text the same endpoint had just produced.
   assert.equal(MAX_ADD_PAGES_PROMPT_CHARS, 10000);
 });
+
+// ── outline dry-run parse ────────────────────────────────────────────────
+
+test('POST /add-pages-outline-parse returns the pages an outline becomes without starting a job', async () => {
+  seedAddPagesPdf('addpages-parse-own-01', 'private');
+  const app = await buildApp();
+  const resp = await app.inject({
+    method: 'POST',
+    url: '/api/pdfs/addpages-parse-own-01/add-pages-outline-parse',
+    headers: OWNER_HEADERS,
+    payload: { outline_text: '例題\n設\n\n\\[\nx=1\n\\]\n\n所以答案是 1。\n\n結論\n重點一\n重點二' },
+  });
+  assert.equal(resp.statusCode, 200);
+  assert.deepEqual(resp.json(), {
+    slides: [
+      { title: '例題', line_count: 3 },
+      { title: '結論', line_count: 2 },
+    ],
+  });
+  await app.close();
+});
+
+test('POST /add-pages-outline-parse rejects a non-owner on a read-only shared presentation', async () => {
+  seedAddPagesPdf('addpages-parse-ro-01', 'public');
+  const app = await buildApp();
+  const resp = await app.inject({
+    method: 'POST',
+    url: '/api/pdfs/addpages-parse-ro-01/add-pages-outline-parse',
+    headers: OTHER_HEADERS,
+    payload: { outline_text: 'a\nb\nc' },
+  });
+  assert.equal(resp.statusCode, 403);
+  await app.close();
+});

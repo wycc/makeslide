@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import { pdfDir } from '../../services/storage';
 import { sessionSub } from '../auth';
 import type { PdfRow } from '../../types';
+import { parseOutlineText } from '../../worker/addPagesOutline';
 
 /**
  * Cap for the add-pages outline conversation, matching `outline_text`'s existing 10k.
@@ -41,6 +42,10 @@ const AddPagesFromPromptBodySchema = z.object({
   insert_after_page: z.number().int().min(0).optional(),
   /** 只新增頁面與圖片，不產生逐字稿與語音。 */
   images_only: z.boolean().optional(),
+});
+
+const AddPagesOutlineParseBodySchema = z.object({
+  outline_text: z.string().max(MAX_ADD_PAGES_PROMPT_CHARS, `outline_text 不可超過 ${MAX_ADD_PAGES_PROMPT_CHARS} 字`),
 });
 
 const AddPagesOutlineChatBodySchema = z.object({
@@ -164,6 +169,36 @@ export async function registerAddPagesRoutes(app: FastifyInstance): Promise<void
         .send(errorResponse('INVALID_STATE', 'No running add-pages job to cancel'));
     }
     return reply.code(200).send({ cancelled: true });
+  });
+
+  /**
+   * Dry-run the outline parser so the dialog can show how many pages an outline will become
+   * before anything is generated. Pure parsing — no LLM, no writes.
+   */
+  app.post('/api/pdfs/:id/add-pages-outline-parse', async (request, reply) => {
+    const parsedParams = IdParamSchema.safeParse(request.params);
+    if (!parsedParams.success) {
+      return reply.code(400).send(errorResponse('INVALID_REQUEST', 'Invalid id parameter'));
+    }
+    const parsedBody = AddPagesOutlineParseBodySchema.safeParse(request.body ?? {});
+    if (!parsedBody.success) {
+      return reply
+        .code(400)
+        .send(errorResponse('INVALID_REQUEST', parsedBody.error.issues[0]?.message ?? 'Invalid body'));
+    }
+    const { id } = parsedParams.data;
+    const pdfRow = getPdfPermissionRow(id);
+    if (!pdfRow) {
+      return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${id} not found`));
+    }
+    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, id))) {
+      return reply.code(403).send(errorResponse('FORBIDDEN', '無權限為此簡報新增頁面'));
+    }
+    const slides = parseOutlineText(parsedBody.data.outline_text).map((slide) => ({
+      title: slide.title,
+      line_count: slide.bullets.length,
+    }));
+    return reply.code(200).send({ slides });
   });
 
   app.post('/api/pdfs/:id/add-pages-outline-chat', async (request, reply) => {

@@ -25,21 +25,82 @@ function cleanTitle(line: string): string {
     .trim();
 }
 
+const DASH_MARK = /^[-•*·‧▪●○◦–—]/;
+const RULE_LINE = /^(?:-{3,}|\*{3,}|_{3,})$/;
+const BOLD_LINE = /^\*\*.+\*\*$/;
+/** Ends like a sentence, so it is prose that belongs to the slide above, not a new title. */
+const SENTENCE_END = /(?:[。！？；…，、,;!?]|[^.\d]\.)$/;
+
+type OutlineLine = { text: string; math: boolean };
+type OutlineToken = OutlineLine | 'blank' | 'rule';
+
+/**
+ * Split into lines, folding each display-math block (`\[ … \]`, `$$ … $$`, a bare
+ * `\begin{env} … \end{env}`) into one line so the matrix rows inside it are not read as separate
+ * lines, and the blank lines around it do not split the slide.
+ */
+function tokenizeOutline(text: string): OutlineToken[] {
+  const lines = text.split('\n');
+  const tokens: OutlineToken[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? '').trim();
+    if (!line) {
+      tokens.push('blank');
+      continue;
+    }
+    if (RULE_LINE.test(line)) {
+      tokens.push('rule');
+      continue;
+    }
+    let closer: ((l: string, first: boolean) => boolean) | null = null;
+    if (line.startsWith('\\[')) closer = (l) => l.includes('\\]');
+    else if (line.startsWith('$$')) closer = (l, first) => (first ? l.slice(2).includes('$$') : l.includes('$$'));
+    else {
+      const env = line.match(/^\\begin\{([^}]+)\}/)?.[1];
+      if (env) closer = (l) => l.includes(`\\end{${env}}`);
+    }
+    if (!closer) {
+      tokens.push({ text: line, math: false });
+      continue;
+    }
+    const parts = [line];
+    let j = i;
+    if (!closer(line, true)) {
+      while (j + 1 < lines.length) {
+        j += 1;
+        const next = (lines[j] ?? '').trim();
+        if (next) parts.push(next);
+        if (closer(next, false)) break;
+      }
+    }
+    tokens.push({ text: parts.join(' '), math: true });
+    i = j;
+  }
+  return tokens;
+}
+
 /**
  * Parse an outline (the AI's or one the user typed) into slides.
  *
  * A slide is a title line followed by body lines. Body lines may be `-`/`•`/`*` bullets,
- * numbered items, or plain sentences — a free-form paragraph per line is fine. Blank lines
- * separate slides. Without blank lines, a plain line right after bulleted lines (or an explicit
- * `Slide N:` / `## ` / `第 N 頁` header) starts the next slide, so the compact
- * "title / - a / - b / title / - a / - b" form still works.
+ * numbered items, plain sentences or display math. Display-math blocks always stay with the
+ * slide they are in.
+ *
+ * - With two or more explicit headers (`Slide N:`, `## `, `第 N 頁`, a `**bold**` line) or a
+ *   `---` rule, those mark the slides and blank lines are just spacing.
+ * - Otherwise blank lines separate slides, except that a paragraph which opens with math, a
+ *   bullet, or a line ending like a sentence (`。`, `，`, `.` …) continues the slide above, as
+ *   does anything after a title that has no body yet. So a worked example with paragraphs and
+ *   formulas stays one slide.
+ * - Without blank lines, a short plain line right after bullets starts the next slide, so the
+ *   compact "title / - a / - b / title / - a / - b" form still works.
  *
  * Slides with fewer than {@link MIN_OUTLINE_BODY_LINES} body lines are dropped, and body lines
  * before any title are ignored.
  */
 export function parseOutlineText(text: string): OutlineSlide[] {
-  const slides: OutlineSlide[] = [];
   type Draft = OutlineSlide & { bulletKind: 'dash' | 'number' | null };
+  const slides: OutlineSlide[] = [];
   // Assigned inside the helpers below, so widen the type to stop TS narrowing it to `null`.
   let current = null as Draft | null;
 
@@ -51,52 +112,85 @@ export function parseOutlineText(text: string): OutlineSlide[] {
   };
   const startSlide = (line: string) => {
     finish();
-    const title = cleanTitle(line);
+    const bullet = BOLD_LINE.test(line) ? null : line.match(BULLET_MARK);
+    const title = cleanTitle(bullet ? line.slice(bullet[0].length) : line);
     if (title) current = { title, bullets: [], bulletKind: null };
   };
+  const isExplicitTitle = (line: OutlineLine) => !line.math && (EXPLICIT_TITLE.test(line.text) || BOLD_LINE.test(line.text));
 
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) {
-      finish();
-      continue;
-    }
-    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) {
-      finish();
-      continue;
-    }
-    if (EXPLICIT_TITLE.test(line)) {
-      startSlide(line);
-      continue;
-    }
-    // `**Title**` alone on a line is a title, not a `*` bullet.
-    const isBoldLine = /^\*\*.+\*\*$/.test(line);
-    const bulletMatch = isBoldLine ? null : line.match(BULLET_MARK);
+  /** Add a line to the current slide; `compact` lets a title-like line after bullets start a new slide. */
+  const addLine = (line: OutlineLine, compact: boolean) => {
     if (!current) {
-      // A numbered line can be a title ("1. 介紹"); a dash bullet with no title is an orphan.
-      if (bulletMatch && /^[-•*·‧▪●○◦–—]/.test(line)) continue;
-      startSlide(bulletMatch ? line.slice(bulletMatch[0].length) : line);
-      continue;
+      // Body before any title (a dash bullet or a formula) has nowhere to go.
+      if (line.math || DASH_MARK.test(line.text)) return;
+      startSlide(line.text);
+      return;
     }
+    if (line.math) {
+      current.bullets.push(line.text);
+      return;
+    }
+    const bulletMatch = BOLD_LINE.test(line.text) ? null : line.text.match(BULLET_MARK);
     if (bulletMatch) {
-      const kind = /^[-•*·‧▪●○◦–—]/.test(line) ? 'dash' : 'number';
-      const body = line.slice(bulletMatch[0].length).trim();
+      const kind = DASH_MARK.test(line.text) ? 'dash' : 'number';
+      const body = line.text.slice(bulletMatch[0].length).trim();
       // "1. 介紹 / - a / - b / 2. 方法": a numbered line after dash bullets is the next title.
-      if (kind === 'number' && current.bulletKind === 'dash') {
-        startSlide(body);
-        continue;
+      if (compact && kind === 'number' && current.bulletKind === 'dash' && !SENTENCE_END.test(body)) {
+        startSlide(line.text);
+        return;
       }
       if (body) {
         current.bullets.push(body);
         current.bulletKind = kind;
       }
-      continue;
+      return;
     }
-    if (current.bulletKind || isBoldLine) {
-      startSlide(line);
-      continue;
+    if (compact && current.bulletKind && line.text.length <= 40 && !SENTENCE_END.test(line.text)) {
+      startSlide(line.text);
+      return;
     }
-    current.bullets.push(line);
+    current.bullets.push(line.text);
+  };
+
+  const tokens = tokenizeOutline(text);
+  const headerCount = tokens.filter((t) => typeof t === 'object' && isExplicitTitle(t)).length;
+  const explicit = headerCount >= 2 || tokens.includes('rule');
+
+  if (explicit) {
+    for (const token of tokens) {
+      if (token === 'blank') continue;
+      if (token === 'rule') finish();
+      else if (isExplicitTitle(token)) startSlide(token.text);
+      else addLine(token, true);
+    }
+    finish();
+    return slides;
+  }
+
+  // No headers: work paragraph by paragraph.
+  const paragraphs: OutlineLine[][] = [];
+  let para: OutlineLine[] = [];
+  for (const token of tokens) {
+    if (typeof token === 'object') para.push(token);
+    else if (para.length) {
+      paragraphs.push(para);
+      para = [];
+    }
+  }
+  if (para.length) paragraphs.push(para);
+
+  for (const lines of paragraphs) {
+    const first = lines[0]!;
+    const continues =
+      current !== null &&
+      !isExplicitTitle(first) &&
+      (current.bullets.length === 0 || first.math || DASH_MARK.test(first.text) || SENTENCE_END.test(first.text));
+    if (!continues) finish();
+    // A fresh paragraph's first plain line becomes its title (addLine with no current slide).
+    for (const line of lines) {
+      if (isExplicitTitle(line)) startSlide(line.text);
+      else addLine(line, true);
+    }
   }
   finish();
   return slides;

@@ -6,9 +6,11 @@ import {
   cancelAddPagesJob,
   continueAddPagesOutlineChat,
   fetchAddPagesStatus,
+  parseAddPagesOutline,
   startAddPagesFromPrompt,
   type AddPagesJobState,
   type AddPagesOutlineChatMessage,
+  type ParsedOutlineSlide,
 } from '../lib/api';
 import { useI18n, type TranslationKey } from '../i18n';
 import { useProviderStatus } from '../lib/providerStatus';
@@ -83,6 +85,29 @@ export default function AddPagesFromPromptModal({
       // 無法存偏好（隱私模式等）時只影響這次
     }
   };
+
+  // How the backend will split the outline into pages (null = not parsed yet / parse failed).
+  const [parsedSlides, setParsedSlides] = useState<ParsedOutlineSlide[] | null>(null);
+  useEffect(() => {
+    if (phase !== 'review') return;
+    const text = outlineText.trim();
+    if (!text) {
+      setParsedSlides([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      parseAddPagesOutline(pdfId, text, controller.signal)
+        .then(setParsedSlides)
+        .catch(() => {
+          if (!controller.signal.aborted) setParsedSlides(null);
+        });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [phase, outlineText, pdfId]);
 
   // Generation phase
   const [jobState, setJobState] = useState<AddPagesJobState | null>(null);
@@ -395,6 +420,34 @@ export default function AddPagesFromPromptModal({
                 rows={14}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-sm leading-6 text-slate-100 outline-none focus:border-indigo-400"
               />
+              {parsedSlides && (
+                <div
+                  className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+                    parsedSlides.length === 0 ? 'border-rose-500/50 text-rose-300' : 'border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {parsedSlides.length === 0 ? (
+                    t('play.addPages.parsedNone')
+                  ) : (
+                    <>
+                      <p className="font-medium text-slate-100">
+                        {formatMessage(t('play.addPages.parsedCount'), { count: parsedSlides.length })}
+                      </p>
+                      <ol className="mt-1 max-h-32 list-decimal overflow-y-auto pl-5 text-slate-400">
+                        {parsedSlides.map((slide, i) => (
+                          <li key={i}>
+                            {slide.title}
+                            <span className="text-slate-500">
+                              {' '}
+                              {formatMessage(t('play.addPages.parsedLines'), { count: slide.line_count })}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
+                  )}
+                </div>
+              )}
               <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2">
                 <input
                   type="checkbox"
@@ -552,10 +605,14 @@ export default function AddPagesFromPromptModal({
               <button
                 type="button"
                 onClick={() => void handleStartGeneration()}
-                disabled={isSubmitting || !outlineText.trim() || llmDisabled}
+                disabled={isSubmitting || !outlineText.trim() || llmDisabled || parsedSlides?.length === 0}
                 className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
               >
-                {isSubmitting ? t('play.addPages.starting') : t('play.addPages.startGeneration')}
+                {isSubmitting
+                  ? t('play.addPages.starting')
+                  : parsedSlides && parsedSlides.length > 0
+                    ? formatMessage(t('play.addPages.startGenerationCount'), { count: parsedSlides.length })
+                    : t('play.addPages.startGeneration')}
               </button>
             </div>
           )}

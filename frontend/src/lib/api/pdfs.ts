@@ -3115,6 +3115,20 @@ export async function fetchPageGenerationPrompts(
   return (await resp.json()) as PageGenerationPrompt[];
 }
 
+export type ParsedOutlineSlide = { title: string; line_count: number };
+
+/** Dry-run the backend outline parser: how many pages (and which titles) an outline becomes. */
+export async function parseAddPagesOutline(pdfId: string, outlineText: string, signal?: AbortSignal): Promise<ParsedOutlineSlide[]> {
+  const resp = await fetch(`api/pdfs/${encodeURIComponent(pdfId)}/add-pages-outline-parse`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ outline_text: outlineText }),
+    signal,
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { slides: ParsedOutlineSlide[] }).slides;
+}
+
 export async function continueAddPagesOutlineChat(
   pdfId: string,
   messages: AddPagesOutlineChatMessage[],
