@@ -9,43 +9,96 @@ export interface OutlineSlide {
   bullets: string[];
 }
 
+/** Minimum body lines a slide needs to be kept. Any line counts, not only `-` bullets. */
+export const MIN_OUTLINE_BODY_LINES = 2;
+
+const BULLET_MARK = /^(?:[-•*·‧▪●○◦–—]|\d{1,2}[.)、]|[（(]\d{1,2}[)）]|[①-⑳])\s*/;
+const EXPLICIT_TITLE =
+  /^(?:#{1,6}\s+|Slide\s*\d+\s*[:：.]\s*|第\s*[\d一二三四五六七八九十]+\s*[頁页張张]\s*[:：.、]?\s*)/i;
+
+function cleanTitle(line: string): string {
+  return line
+    .replace(EXPLICIT_TITLE, '')
+    .replace(/^(?:標題|标题|Title)\s*[:：]\s*/i, '')
+    .replace(/^\*\*(.+)\*\*$/, '$1')
+    .replace(/[:：]\s*$/, '')
+    .trim();
+}
+
 /**
- * Parse an LLM outline into slides. A line that is not a bullet starts a new
- * slide title (an optional `Slide N:` prefix is stripped); `-`/`•`/`*` lines are
- * bullets. Only slides with at least two bullets are kept, so thin/garbled
- * sections are dropped.
+ * Parse an outline (the AI's or one the user typed) into slides.
+ *
+ * A slide is a title line followed by body lines. Body lines may be `-`/`•`/`*` bullets,
+ * numbered items, or plain sentences — a free-form paragraph per line is fine. Blank lines
+ * separate slides. Without blank lines, a plain line right after bulleted lines (or an explicit
+ * `Slide N:` / `## ` / `第 N 頁` header) starts the next slide, so the compact
+ * "title / - a / - b / title / - a / - b" form still works.
+ *
+ * Slides with fewer than {@link MIN_OUTLINE_BODY_LINES} body lines are dropped, and body lines
+ * before any title are ignored.
  */
 export function parseOutlineText(text: string): OutlineSlide[] {
   const slides: OutlineSlide[] = [];
-  let current: OutlineSlide | null = null;
+  type Draft = OutlineSlide & { bulletKind: 'dash' | 'number' | null };
+  // Assigned inside the helpers below, so widen the type to stop TS narrowing it to `null`.
+  let current = null as Draft | null;
+
+  const finish = () => {
+    if (current && current.bullets.length >= MIN_OUTLINE_BODY_LINES) {
+      slides.push({ title: current.title, bullets: current.bullets });
+    }
+    current = null;
+  };
+  const startSlide = (line: string) => {
+    finish();
+    const title = cleanTitle(line);
+    if (title) current = { title, bullets: [], bulletKind: null };
+  };
 
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim();
     if (!line) {
-      if (current && current.bullets.length >= 2) {
-        slides.push(current);
-        current = null;
+      finish();
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) {
+      finish();
+      continue;
+    }
+    if (EXPLICIT_TITLE.test(line)) {
+      startSlide(line);
+      continue;
+    }
+    // `**Title**` alone on a line is a title, not a `*` bullet.
+    const isBoldLine = /^\*\*.+\*\*$/.test(line);
+    const bulletMatch = isBoldLine ? null : line.match(BULLET_MARK);
+    if (!current) {
+      // A numbered line can be a title ("1. 介紹"); a dash bullet with no title is an orphan.
+      if (bulletMatch && /^[-•*·‧▪●○◦–—]/.test(line)) continue;
+      startSlide(bulletMatch ? line.slice(bulletMatch[0].length) : line);
+      continue;
+    }
+    if (bulletMatch) {
+      const kind = /^[-•*·‧▪●○◦–—]/.test(line) ? 'dash' : 'number';
+      const body = line.slice(bulletMatch[0].length).trim();
+      // "1. 介紹 / - a / - b / 2. 方法": a numbered line after dash bullets is the next title.
+      if (kind === 'number' && current.bulletKind === 'dash') {
+        startSlide(body);
+        continue;
+      }
+      if (body) {
+        current.bullets.push(body);
+        current.bulletKind = kind;
       }
       continue;
     }
-    if (line.startsWith('-') || line.startsWith('•') || line.startsWith('*')) {
-      const bullet = line.replace(/^[-•*]\s*/, '').trim();
-      if (bullet && current) {
-        current.bullets.push(bullet);
-      }
-    } else {
-      const titleMatch = line.match(/^(?:Slide\s*\d+\s*[:：]\s*)?(.+)$/i);
-      const title = (titleMatch ? (titleMatch[1] ?? line) : line).trim();
-      if (!title) continue;
-      if (current && current.bullets.length >= 2) {
-        slides.push(current);
-      }
-      current = { title, bullets: [] };
+    if (current.bulletKind || isBoldLine) {
+      startSlide(line);
+      continue;
     }
+    current.bullets.push(line);
   }
-  if (current && current.bullets.length >= 2) {
-    slides.push(current);
-  }
+  finish();
   return slides;
 }
 

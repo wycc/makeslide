@@ -79,3 +79,59 @@ test('renderNewSlideTexts renders sequential Slide N: headers with bullet lines'
     { pageNumber: 8, content: 'Slide 8: B\n- z' },
   ]);
 });
+
+test('parseOutlineText accepts plain sentence lines instead of bullets', () => {
+  const text = [
+    '奇異值分解的幾何意義',
+    '任何矩陣都可以拆成旋轉、伸縮、再旋轉三個步驟。',
+    '奇異值就是伸縮的倍率，由大到小排列。',
+    '',
+    '低秩近似',
+    '只保留前 k 個奇異值，就能得到誤差最小的 rank-k 矩陣。',
+    '這是影像壓縮和推薦系統背後的原理。',
+  ].join('\n');
+  assert.deepEqual(parseOutlineText(text), [
+    {
+      title: '奇異值分解的幾何意義',
+      bullets: ['任何矩陣都可以拆成旋轉、伸縮、再旋轉三個步驟。', '奇異值就是伸縮的倍率，由大到小排列。'],
+    },
+    {
+      title: '低秩近似',
+      bullets: ['只保留前 k 個奇異值，就能得到誤差最小的 rank-k 矩陣。', '這是影像壓縮和推薦系統背後的原理。'],
+    },
+  ]);
+});
+
+test('parseOutlineText still drops slides with a single body line', () => {
+  const text = ['只有一行', '內容太少。', '', '夠長的頁', '第一行', '第二行'].join('\n');
+  assert.deepEqual(parseOutlineText(text), [{ title: '夠長的頁', bullets: ['第一行', '第二行'] }]);
+});
+
+test('parseOutlineText handles markdown and numbered headers and mixed body lines', () => {
+  const text = [
+    '## 第一部分：動機',
+    '為什麼需要降維？',
+    '1. 資料維度太高',
+    '2. 計算成本大',
+    '**結論**',
+    '- 用 SVD',
+    '- 用 PCA',
+    '1. 介紹',
+    '- a',
+    '- b',
+    '2. 方法',
+    '- c',
+    '- d',
+    '---',
+    '第 5 頁：附錄',
+    '補充一',
+    '補充二',
+  ].join('\n');
+  assert.deepEqual(parseOutlineText(text), [
+    { title: '第一部分：動機', bullets: ['為什麼需要降維？', '資料維度太高', '計算成本大'] },
+    { title: '結論', bullets: ['用 SVD', '用 PCA'] },
+    { title: '介紹', bullets: ['a', 'b'] },
+    { title: '方法', bullets: ['c', 'd'] },
+    { title: '附錄', bullets: ['補充一', '補充二'] },
+  ]);
+});

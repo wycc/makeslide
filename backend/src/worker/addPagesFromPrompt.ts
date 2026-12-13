@@ -364,7 +364,7 @@ async function runAddPagesJob(
     if (outlineText) {
       newSlides = parseOutlineText(outlineText);
       if (newSlides.length === 0) {
-        throw new Error('無法從大綱文字解析出有效投影片（每頁至少需要標題與 2 個重點）');
+        throw new Error('無法從大綱文字解析出有效投影片（每頁要有一行標題，下面至少 2 行內容，各頁之間空一行）');
       }
     } else {
       newSlides = await generateOutlineForNewPages({
