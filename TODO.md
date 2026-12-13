@@ -3466,6 +3466,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：後端 tsc；addPagesOutline＋add-pages 三支測試 28/28（新增 3 組：前後三頁的範圍與標記、簡報邊界、逐頁截斷）。prompt-language 的 1 個失敗在 master 上相同（cutoutDetect 等 4 檔，與此無關）。
 - 分支 `feat/add-pages-neighbor-context`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`（僅後端變更）。
 
+## AI 導師面板「根據對話新增頁面」（使用者需求，2026-12-13）★ 使用者需求，不計入計數
+
+- [x] 「AI 導師問這一頁」面板的追問按鈕下方新增「📑 根據對話新增頁面」（只有可編輯簡報的人看得到，有導師對話或輸入框有字才可按）。按下後把導師對話（逐則截到 3000 字、整段超過 9500 字時從最舊的開始省略）＋輸入框裡的需求（沒輸入時用「把對話重點整理成新投影片」）組成第一則訊息，直接開啟既有的「從大綱新增多頁投影片」對話框、進入 AI 大綱對話並自動送出；之後可照原介面繼續追問、修改大綱、開始生成，插在目前頁之後。對話框中第一則顯示為「（附上 AI 導師對話 N 則）＋需求」；大綱對話超過後端 20 則上限時保留第一則與最近的訊息。
+- 驗證：前端 tsc；新增 `tutorAddPagesSeed.test.ts` 5 條，連同 i18n 等相關測試 167/167。未做瀏覽器實測。
+- 分支 `feat/tutor-add-pages`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4073,3 +4079,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-16 | （使用者需求）修改學號和姓名：學生成績每列加「修改」，更正後套用到這位學生每份作答與問答題（新增 `PATCH /students`）；紙本作答的 key 跟著換，新學號已有紙本作答時擋下；有帳號者只能改學號。測試與 tsc 通過；demo16 實測表單正常，未改使用者資料 | feat/edit-student-id-name → master／worktree/demo16 |
 | 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
 | 2026-12-01 | （使用者需求）「從大綱新增多頁投影片」送給 LLM 的上下文改為目前頁＋前後各三頁，標明哪一頁是「這一頁」與插入位置，改為逐頁截斷（原本整段截斷會先丟掉插入點之後的頁）。tsc＋相關測試 28/28 | feat/add-pages-neighbor-context → master／worktree/demo16 |
+| 2026-12-13 | （使用者需求）AI 導師面板新增「根據對話新增頁面」：把導師對話＋輸入的需求帶入「從大綱新增多頁投影片」對話框並自動送出給大綱 AI，之後可追問、改大綱、生成。tsc＋相關測試 167/167 | feat/tutor-add-pages → master／worktree/demo16 |
