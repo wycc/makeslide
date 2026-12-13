@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 
 import { parseOutlineText, buildInsertionContext, renderNewSlideTexts } from '../src/worker/addPagesOutline';
 
-test('parseOutlineText keeps slides with >=2 bullets and strips the Slide N: prefix', () => {
+test('parseOutlineText keeps slides with >=2 bullets and strips a title prefix', () => {
   const text = [
-    'Slide 1: Intro',
+    '## Intro',
     '- first point',
     '- second point',
     '',
@@ -18,6 +18,40 @@ test('parseOutlineText keeps slides with >=2 bullets and strips the Slide N: pre
     { title: 'Intro', bullets: ['first point', 'second point'] },
     { title: 'Conclusion', bullets: ['wrap up a', 'wrap up b'] },
   ]);
+});
+
+test('parseOutlineText splits only on Slide headers once any is present', () => {
+  const text = [
+    '前言會被忽略',
+    'Slide 1: Intro',
+    '- first point',
+    '',
+    'Conclusion',
+    '* wrap up a',
+    '',
+    '## 小節',
+    '---',
+    '\\[ x=1 \\]',
+    'Slide:',
+    '標題在下一行',
+    '只有一行內容也算一頁',
+    '**Slide 3:** 粗體標記',
+    '內容',
+    'Slide 4: 沒有內容的頁會被略過',
+  ].join('\n');
+  assert.deepEqual(parseOutlineText(text), [
+    {
+      title: 'Intro',
+      bullets: ['first point', 'Conclusion', 'wrap up a', '## 小節', '\\[ x=1 \\]'],
+    },
+    { title: '標題在下一行', bullets: ['只有一行內容也算一頁'] },
+    { title: '粗體標記', bullets: ['內容'] },
+  ]);
+});
+
+test('parseOutlineText does not treat "Slides:" or a mid-line Slide as a header', () => {
+  const text = ['Slides: 介紹', '第一行', '第二行', '', '下一頁 Slide 2: 不是標記', '甲', '乙'].join('\n');
+  assert.deepEqual(parseOutlineText(text).map((s) => s.title), ['Slides: 介紹', '下一頁 Slide 2: 不是標記']);
 });
 
 test('parseOutlineText drops slides with fewer than two bullets', () => {
