@@ -3490,6 +3490,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：前端 tsc；新增 `clipboardImage.test.ts` 4 條通過。未做瀏覽器實測。
 - 分支 `feat/replace-base-paste`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
 
+## 大綱不一定要制式條列（使用者需求，2026-12-13）★ 使用者需求，不計入計數
+
+- [x] 使用者在 `IKXBCnJ4pf` 以自訂／編輯過的大綱新增多頁，22:25、22:26 兩次都失敗於「每頁至少需要標題與 2 個重點」（只認 `-`/`•`/`*` 開頭的行）。`parseOutlineText` 放寬：每頁一行標題＋至少 2 行內容即可，內容可以是條列、編號（`1.`、`(1)`、`①`）或直接寫的句子；另外認得 `## 標題`、`Slide N:`、`第 N 頁：`、`**標題**`、`標題：` 與 `---` 分隔。沒有空行時，條列之後的一般行（或在 `-` 條列之後的編號行）仍視為下一頁標題，舊的緊湊格式照常可用。錯誤訊息改為「每頁要有一行標題，下面至少 2 行內容，各頁之間空一行」，手動模式說明同步更新。
+- 驗證：後端 tsc；`addPagesOutline.test.ts` 新增 3 條（純句子、單行內容仍被捨棄、markdown／編號標題混合），11/11；add-pages 相關 33/33。使用者那份大綱沒有留存（未進 LLM 紀錄），無法用原文重跑。
+- 分支 `feat/outline-relaxed-bullets`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端 22:31 重新載入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4101,3 +4107,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者需求）新增多頁可勾「只新增頁面與圖片」跳過逐字稿與語音；投影片管理新增「產生逐字稿與語音（N 頁）」一次為所有沒有逐字稿的頁產生；MCP 同步支援 `images_only`。tsc＋後端 30/30＋前端 206/206 | feat/add-pages-images-only → master／worktree/demo16 |
 | 2026-12-13 | （使用者回報）`IKXBCnJ4pf` AI 產生 React 頁面失敗：OpenRouter gpt-5.5 兩次都用滿 4000 token 被截斷、沒寫到 `window.SlideComponent`。上限改 16000、要求精簡、截斷時改請精簡重寫並回報明確訊息。新增 3 條測試 | fix/react-slide-truncated-output → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）更換底圖改為貼上面板：Ctrl+V／右鍵貼上／拖放／「從剪貼簿貼上」，預覽後確認才套用，檔案選擇器僅作備援；剪貼簿取圖抽成共用 `lib/clipboardImage.ts`。tsc＋新增 4 條測試 | feat/replace-base-paste → master／worktree/demo16 |
+| 2026-12-13 | （使用者需求）新增多頁的大綱不一定要 `-` 條列：每頁標題＋至少 2 行內容即可（句子、編號、markdown 標題皆可），舊格式相容。後端 tsc＋outline 11/11＋add-pages 33/33 | feat/outline-relaxed-bullets → master／worktree/demo16 |
