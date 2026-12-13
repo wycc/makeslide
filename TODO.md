@@ -3472,6 +3472,12 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：前端 tsc；新增 `tutorAddPagesSeed.test.ts` 5 條，連同 i18n 等相關測試 167/167。未做瀏覽器實測。
 - 分支 `feat/tutor-add-pages`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端（僅前端變更）。
 
+## 新增多頁可「只新增頁面與圖片」，逐字稿與語音之後一次產生（使用者需求，2026-12-13）★ 使用者需求，不計入計數
+
+- [x] 「從大綱新增多頁投影片」確認大綱步驟新增勾選「只新增頁面與圖片（先不產生逐字稿與語音）」（瀏覽器記住上次選擇）。勾選時 `POST /add-pages-from-prompt` 帶 `images_only: true`，任務畫完圖就結束、跳過逐字稿與語音；任務狀態多 `imagesOnly`，完成訊息與預覽卡片標明「逐字稿稍後產生」，關閉後投影片管理顯示提示。投影片管理在有頁面沒有逐字稿時出現「🎙 產生逐字稿與語音（N 頁）」：選取所有沒有逐字稿的頁（不含集合連結頁；只缺語音的頁不列入，避免蓋掉既有講稿），開啟既有「重新生成」對話框並預先只勾逐字稿＋語音，確認後同一批產生（講稿整批寫、前後連貫）。MCP `add_pages_from_outline` 也接受 `images_only`。
+- 驗證：前後端 tsc；後端新增 `add-pages-images-only.test.ts` 2 條，add-pages 相關 30/30；前端新增 `missingNarrationPages.test.ts` 2 條，相關 206/206。未做瀏覽器實測、未實際跑一次只產圖的任務。
+- 分支 `feat/add-pages-images-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建前端，後端 13:01 自動重新載入。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4080,3 +4086,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-29 | （使用者回報）投影片管理「刪除」只刪目前頁：改為刪除所有 Ctrl/Shift 選取的頁面，確認框列出每頁頁碼與逐字稿開頭，由後往前刪、不能刪光、部分失敗會回報。tsc 通過 | feat/delete-selected-slides → master／worktree/demo16 |
 | 2026-12-01 | （使用者需求）「從大綱新增多頁投影片」送給 LLM 的上下文改為目前頁＋前後各三頁，標明哪一頁是「這一頁」與插入位置，改為逐頁截斷（原本整段截斷會先丟掉插入點之後的頁）。tsc＋相關測試 28/28 | feat/add-pages-neighbor-context → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）AI 導師面板新增「根據對話新增頁面」：把導師對話＋輸入的需求帶入「從大綱新增多頁投影片」對話框並自動送出給大綱 AI，之後可追問、改大綱、生成。tsc＋相關測試 167/167 | feat/tutor-add-pages → master／worktree/demo16 |
+| 2026-12-13 | （使用者需求）新增多頁可勾「只新增頁面與圖片」跳過逐字稿與語音；投影片管理新增「產生逐字稿與語音（N 頁）」一次為所有沒有逐字稿的頁產生；MCP 同步支援 `images_only`。tsc＋後端 30/30＋前端 206/206 | feat/add-pages-images-only → master／worktree/demo16 |
