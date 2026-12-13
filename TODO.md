@@ -4114,4 +4114,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者回報）`IKXBCnJ4pf` AI 產生 React 頁面失敗：OpenRouter gpt-5.5 兩次都用滿 4000 token 被截斷、沒寫到 `window.SlideComponent`。上限改 16000、要求精簡、截斷時改請精簡重寫並回報明確訊息。新增 3 條測試 | fix/react-slide-truncated-output → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）更換底圖改為貼上面板：Ctrl+V／右鍵貼上／拖放／「從剪貼簿貼上」，預覽後確認才套用，檔案選擇器僅作備援；剪貼簿取圖抽成共用 `lib/clipboardImage.ts`。tsc＋新增 4 條測試 | feat/replace-base-paste → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）新增多頁的大綱不一定要 `-` 條列：每頁標題＋至少 2 行內容即可（句子、編號、markdown 標題皆可），舊格式相容。後端 tsc＋outline 11/11＋add-pages 33/33 | feat/outline-relaxed-bullets → master／worktree/demo16 |
-| 2026-12-13 | （使用者回報）含 `\\[ … \\]` 數學式的例題大綱被拆成 11 頁：數學式收成一行並跟著所在頁、延續段落不再自成一頁、明確標記時空行不分頁；確認大綱時先顯示將新增的頁數與標題（新 dry-run 端點）。tsc＋相關 31/31 | fix/outline-math-blocks → master／worktree/demo16 |
+| 2026-12-13 | （使用者回報）含 `\[ … \]` 數學式的例題大綱被拆成 11 頁：數學式收成一行並跟著所在頁、延續段落不再自成一頁、明確標記時空行不分頁；確認大綱時先顯示將新增的頁數與標題（新 dry-run 端點）。tsc＋相關 31/31 | fix/outline-math-blocks → master／worktree/demo16 |
