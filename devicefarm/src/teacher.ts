@@ -73,6 +73,12 @@ export class TeacherApi {
     return { deckId, quizId: quiz.id };
   }
 
+  /** 建立唯讀分享連結的 token（學生用它就不必登入，iOS 主畫面 App 也進得去）。 */
+  async createShareToken(deckId: string): Promise<string> {
+    const res = await this.request<{ token: string }>('POST', `/api/pdfs/${deckId}/share`, { access: 'read_only', expires_days: 1 });
+    return res.token;
+  }
+
   private pushState(deckId: string, extra: Record<string, unknown>) {
     return this.request('POST', `/api/pdfs/${deckId}/sync/state`, {
       client_id: this.clientId, page_number: 1, is_playing: false, current_time: 0, seq: this.seq++, ...extra,

@@ -85,12 +85,21 @@ export class Student {
    * 在那裡寫 cookie／localStorage 會得到「The operation is insecure」。讀 location.href 不會丟錯。
    */
   async gotoSite(url: string): Promise<void> {
-    const origin = new URL(url).origin;
+    const target = new URL(url);
+    // 只比網域不夠：停在同網域的 /api/health 時會誤以為已到首頁而不導覽（2026-12-15 iPad 實測）。
+    // 路徑也要對（/ 會被轉到 /index.html）。
+    const samePath = (href: string) => {
+      try {
+        const u = new URL(href);
+        const norm = (p: string) => (p === '/' ? '/index.html' : p);
+        return u.origin === target.origin && norm(u.pathname) === norm(target.pathname);
+      } catch { return false; }
+    };
     const arrived = async (tries: number) => {
       for (let i = 0; i < tries; i++) {
         const href = await this.browser.execute(() => window.location.href).catch(() => '');
         const ready = await this.browser.execute(() => document.readyState).catch(() => '');
-        if (href.startsWith(origin) && ready !== 'loading') return true;
+        if (samePath(href) && ready !== 'loading') return true;
         await sleep(500);
       }
       return false;
@@ -136,7 +145,7 @@ export class Student {
     });
   }
 
-  async loginAndOpenQuiz(account: Account, secret: string, deckId: string, userCode: string): Promise<void> {
+  async loginAndOpenQuiz(account: Account, secret: string, deckId: string, userCode: string, query = ''): Promise<void> {
     // 先開同站、不需登入也不會跳轉的 JSON 端點寫 cookie：未登入時首頁會自動導向 Google 登入，
     // 在首頁上寫會和跳轉搶時間（Pixel Tablet 上 cookie 寫到了 Google 的頁面，學生始終沒登入）。
     await this.gotoSite(`${this.baseUrl}/api/health`);
@@ -157,7 +166,16 @@ export class Student {
       if (!where.startsWith('/#/')) await this.gotoSite(`${this.baseUrl}/#/`);
     }
     // 站內換頁（與學生點連結相同），上一頁才有地方可回。
-    await this.browser.execute((hash: string) => { window.location.hash = hash; }, `#/play/${deckId}/quizzes`);
+    await this.browser.execute((hash: string) => { window.location.hash = hash; }, `#/play/${deckId}/quizzes${query}`);
+    // iOS 校正按的返回鍵可能晚一步生效，把頁面退回 /api/health，改 hash 就停在 JSON 頁上
+    //（2026-12-15 iPad 實測）。確認真的到了測驗頁，沒有就直接開完整網址。
+    let onQuiz = false;
+    for (let i = 0; i < 10 && !onQuiz; i++) {
+      await sleep(500);
+      const where = await this.browser.execute(() => window.location.pathname + window.location.hash).catch(() => '');
+      onQuiz = !where.startsWith('/api/') && where.includes(`/play/${deckId}/quizzes`);
+    }
+    if (!onQuiz) await this.gotoSite(`${this.baseUrl}/#/play/${deckId}/quizzes${query}`);
     // 新帳號第一次登入會跳「要現在設定 API key 嗎？」，蓋在測驗規則上（學生也一樣，見報告）。
     this.apiKeyPromptShown = false;
     for (let i = 0; i < 10; i++) {
@@ -371,6 +389,122 @@ export class Student {
         } catch { done(null); }
       })();
     }, deckId, quizId);
+  }
+
+  /** 全螢幕 API 與安裝 App 相關的環境（寫進報告，用來判斷 iPad 為何進不了全螢幕）。 */
+  async fullscreenEnv(): Promise<Record<string, unknown>> {
+    return this.browser.execute(() => {
+      const el = document.createElement('div') as HTMLDivElement & { webkitRequestFullscreen?: unknown };
+      const doc = document as Document & { webkitFullscreenEnabled?: boolean };
+      return {
+        ua: navigator.userAgent,
+        requestFullscreen: typeof el.requestFullscreen,
+        webkitRequestFullscreen: typeof el.webkitRequestFullscreen,
+        fullscreenEnabled: document.fullscreenEnabled,
+        webkitFullscreenEnabled: doc.webkitFullscreenEnabled,
+        pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+        manifestLinks: document.querySelectorAll('link[rel="manifest"]').length,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      };
+    });
+  }
+
+  /**
+   * 以作業系統層的觸控點按鈕（真的使用者手勢）。WebDriver 在網頁 context 的 click 是合成事件，
+   * Safari 不把它當使用者手勢，requestFullscreen 會被拒——那樣量到的「沒進全螢幕」是測試造成的。
+   * 找不到原生元素時回傳 false，由呼叫端改用一般 click。
+   */
+  async nativeTapButton(label: string): Promise<boolean> {
+    if (this.mode.kind === 'local' || this.mode.platform !== 'ios') return false;
+    return this.native(async () => {
+      const el = await this.browser.$(`-ios predicate string:type == "XCUIElementTypeButton" AND (label == "${label}" OR name == "${label}")`);
+      if (!(await el.isExisting().catch(() => false))) return false;
+      await el.click();
+      return true;
+    }).catch(() => false);
+  }
+
+  /** 從螢幕最上緣往下滑（平板上這會叫出網址列／退出全螢幕）。本機模式做不到，回傳 false。 */
+  async swipeDownFromTop(): Promise<boolean> {
+    if (this.mode.kind === 'local') return false;
+    const ios = this.mode.platform === 'ios';
+    await this.native(({ width, height }) => ios
+      ? this.browser.execute('mobile: dragFromToForDuration', {
+        duration: 0.4, fromX: Math.round(width / 2), fromY: 2, toX: Math.round(width / 2), toY: Math.round(height * 0.45),
+      })
+      : this.browser.execute('mobile: dragGesture', {
+        startX: Math.round(width / 2), startY: 2, endX: Math.round(width / 2), endY: Math.round(height * 0.45), speed: 1500,
+      }));
+    await sleep(2500);
+    return true;
+  }
+
+  /** 在畫面中間點一下（作業系統層觸控，算使用者手勢）。 */
+  async nativeTapCenter(): Promise<void> {
+    if (this.mode.kind === 'local') return;
+    await this.native(({ width, height }) => this.browser.execute('mobile: tap', { x: Math.round(width / 2), y: Math.round(height * 0.55) }));
+    await sleep(1500);
+  }
+
+  /**
+   * iOS Safari：分享 →「加入主畫面」→「加入」，回主畫面點新圖示開啟，記錄開啟後畫面上有沒有網址列、
+   * 是不是測驗頁。回傳每一步的說明（寫進報告）；任一步做不到就停在那裡並說明。
+   */
+  async addToHomeScreenAndOpen(iconHint: string): Promise<{ log: string[]; openedQuiz: boolean | null; addressBar: boolean | null }> {
+    const log: string[] = [];
+    const result = { log, openedQuiz: null as boolean | null, addressBar: null as boolean | null };
+    if (this.mode.kind === 'local' || this.mode.platform !== 'ios') { log.push('只在 iOS 實機上做'); return result; }
+    const find = async (predicate: string, timeout = 6000) => {
+      const el = await this.browser.$(`-ios predicate string:${predicate}`);
+      try { await el.waitForExist({ timeout }); return el; } catch { return null; }
+    };
+    await this.native(async ({ width, height }) => {
+      const share = await find('type == "XCUIElementTypeButton" AND (name == "ShareButton" OR label == "Share" OR label == "分享")');
+      if (!share) { log.push('找不到 Safari 的分享按鈕'); return; }
+      await share.click();
+      await sleep(2000);
+      await this.step('Safari 分享選單');
+      let add = await find('(label == "Add to Home Screen" OR label == "加入主畫面" OR name == "Add to Home Screen")', 4000);
+      for (let i = 0; i < 3 && !add; i++) {
+        await this.browser.execute('mobile: swipe', { direction: 'up' }).catch(() => undefined);
+        await sleep(1000);
+        add = await find('(label == "Add to Home Screen" OR label == "加入主畫面" OR name == "Add to Home Screen")', 2000);
+      }
+      if (!add) { log.push('分享選單裡找不到「加入主畫面」'); return; }
+      await add.click();
+      await sleep(2500);
+      await this.step('加入主畫面對話框');
+      const confirm = await find('type == "XCUIElementTypeButton" AND (label == "Add" OR label == "加入" OR name == "Add")');
+      if (!confirm) { log.push('加入主畫面對話框沒有「加入」按鈕'); return; }
+      await confirm.click();
+      log.push('已加入主畫面');
+      await sleep(3000);
+      await this.browser.execute('mobile: pressButton', { name: 'home' });
+      await sleep(2500);
+      await this.step('主畫面');
+      let icon = await find(`type == "XCUIElementTypeIcon" AND label CONTAINS[c] "${iconHint}"`, 4000);
+      for (let i = 0; i < 4 && !icon; i++) {
+        // 新圖示可能被放到下一頁主畫面。
+        await this.browser.execute('mobile: dragFromToForDuration', { duration: 0.3, fromX: Math.round(width * 0.85), fromY: Math.round(height / 2), toX: Math.round(width * 0.1), toY: Math.round(height / 2) }).catch(() => undefined);
+        await sleep(1200);
+        icon = await find(`type == "XCUIElementTypeIcon" AND label CONTAINS[c] "${iconHint}"`, 2000);
+      }
+      if (!icon) { log.push(`主畫面上找不到含「${iconHint}」的圖示`); return; }
+      log.push(`主畫面圖示名稱：「${await icon.getAttribute('label')}」`);
+      await icon.click();
+      await sleep(8000);
+      await this.step('從主畫面圖示開啟');
+      const source = await this.browser.getPageSource().catch(() => '');
+      fs.writeFileSync(path.join(this.outDir, 'webapp-source.xml'), source);
+      result.addressBar = /XCUIElementTypeTextField[^>]*(Address|URL|網址)/i.test(source) || /name="(URL|Address)"/.test(source);
+      result.openedQuiz = /測驗規則|我已閱讀並同意|請輸入使用者代碼/.test(source);
+      log.push(`開啟後：${result.openedQuiz ? '是測驗頁' : '不是測驗頁'}，${result.addressBar ? '有' : '沒有'}網址列`);
+      // 回到 Safari，讓之後的情境與工作階段收尾正常。
+      await this.browser.execute('mobile: activateApp', { bundleId: 'com.apple.mobilesafari' }).catch(() => undefined);
+      await sleep(2000);
+    }).catch((err) => { log.push(`例外：${err instanceof Error ? err.message.slice(0, 160) : String(err)}`); });
+    return result;
   }
 
   /** 全螢幕被系統動作打斷時（例如 Android 返回鍵先退出全螢幕），按「返回全螢幕繼續作答」。 */
