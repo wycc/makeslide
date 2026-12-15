@@ -3508,6 +3508,13 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：後端 tsc、前端 tsc；`addPagesOutline.test.ts` 改寫 1 條、新增 2 條，相關 31/31。
 - 分支 `feat/outline-slide-marker-only`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端 23:00 重新載入。
 
+## 平板往下滑跑出網址列被當成離開測驗（使用者回報，2026-12-15）★ 使用者回報，不計入計數
+
+- [x] 觸控為主的裝置（`pointer: coarse`）在作答中退出全螢幕、但頁面仍可見且沒失焦（往下滑跑出網址列）時，不再算離開、不倒數：上方顯示不遮作答的提示「已退出全螢幕，點畫面任一處回到全螢幕」，下一次點畫面就回到全螢幕。真的切到別的 App 仍有 blur／visibilitychange，照常計算；桌機退出全螢幕照舊算離開。純邏輯 `isBenignFullscreenExit()`（`lib/quizProctor.ts`）。順帶把相機豁免後的「點畫面回到全螢幕」改聽 `pointerup`——觸控的 `pointerdown` 不算使用者手勢，`requestFullscreen` 會被拒。
+- 尚未在實體平板驗證；若平板往下滑同時觸發 blur（例如拉出通知欄），仍會算離開。
+- 驗證：前端 tsc；新增 2 條測試，監考相關 23/23。
+- 分支 `fix/proctor-tablet-fullscreen-swipe`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端（純前端改動）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4122,3 +4129,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者需求）新增多頁的大綱不一定要 `-` 條列：每頁標題＋至少 2 行內容即可（句子、編號、markdown 標題皆可），舊格式相容。後端 tsc＋outline 11/11＋add-pages 33/33 | feat/outline-relaxed-bullets → master／worktree/demo16 |
 | 2026-12-13 | （使用者回報）含 `\[ … \]` 數學式的例題大綱被拆成 11 頁：數學式收成一行並跟著所在頁、延續段落不再自成一頁、明確標記時空行不分頁；確認大綱時先顯示將新增的頁數與標題（新 dry-run 端點）。tsc＋相關 31/31 | fix/outline-math-blocks → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）大綱只要有 `Slide:`／`Slide N:` 就只依它分頁（之間的空行、標題、數學式都屬同頁，1 行內容即可），沒有才用原規則。tsc＋相關 31/31 | feat/outline-slide-marker-only → master／worktree/demo16 |
+| 2026-12-15 | （使用者回報）平板往下滑跑出網址列（退出全螢幕）被當成離開測驗：觸控裝置退出全螢幕但仍在作答頁、可見且沒失焦時不算離開，只提示點畫面回到全螢幕；真的切走照算，桌機不變。點畫面回全螢幕改聽 `pointerup`。tsc＋監考相關 23/23 | fix/proctor-tablet-fullscreen-swipe → master／worktree/demo16 |
