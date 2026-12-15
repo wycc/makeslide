@@ -2700,6 +2700,7 @@ export const zhTW = {
   'quiz.proctor.awayTitle': '你已離開測驗畫面',
   'quiz.proctor.awayBody': '在倒數結束前返回全螢幕繼續作答，就不會記為離開一次。',
   'quiz.proctor.secondsUnit': '秒',
+  'quiz.proctor.fullscreenLostHint': '已退出全螢幕，點畫面任一處回到全螢幕（不算離開）',
   'quiz.proctor.violationCount': '已記離開 {count} 次（上限 {max} 次，超過即自動交卷）',
   'quiz.proctor.warningTitle': '偵測到離開測驗畫面',
   'quiz.proctor.warningBody': '你離開了全螢幕或切換到其他視窗，這是最後一次警告。再次離開將自動交卷並結束本次測驗。',

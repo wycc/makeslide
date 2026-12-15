@@ -22,6 +22,16 @@ export function remainingGraceSeconds(awaySinceMs: number, nowMs: number, graceM
   return Math.max(0, Math.ceil((graceMs - (nowMs - awaySinceMs)) / 1000));
 }
 
+/**
+ * 退出全螢幕是否只是觸控裝置的誤觸（使用者回報，2026-12-15）：平板在全螢幕下往下滑，瀏覽器會退出
+ * 全螢幕、跑出網址列，但學生仍在作答頁、頁面可見也沒失焦。觸控為主的裝置（pointer: coarse）沒辦法
+ * 不失焦地並排看別的視窗，這種退出不算離開，只提示點畫面回到全螢幕；真的切走仍會有 blur／hidden。
+ * 桌機（滑鼠為主）退出全螢幕可並排看其他視窗，照舊算離開。
+ */
+export function isBenignFullscreenExit(state: { coarsePointer: boolean; hidden: boolean; hasFocus: boolean }): boolean {
+  return state.coarsePointer && !state.hidden && state.hasFocus;
+}
+
 export type ViolationOutcome = { nextCount: number; action: 'warn' | 'lock' };
 
 /** 依目前違規數與上限，計算加一後的結果與應採取的動作。 */

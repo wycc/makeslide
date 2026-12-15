@@ -2701,6 +2701,7 @@ export const en = {
   'quiz.proctor.awayTitle': 'You left the quiz screen',
   'quiz.proctor.awayBody': 'Return to fullscreen before the countdown ends and it will not count as leaving.',
   'quiz.proctor.secondsUnit': 's',
+  'quiz.proctor.fullscreenLostHint': 'Fullscreen closed — tap anywhere to return (this does not count as leaving)',
   'quiz.proctor.violationCount': 'Leaving counted {count} time(s) (limit {max}; exceeding it auto-submits)',
   'quiz.proctor.warningTitle': 'You left the quiz screen',
   'quiz.proctor.warningBody': 'You exited fullscreen or switched to another window. This is your final warning. Leaving again will auto-submit and end this attempt.',
