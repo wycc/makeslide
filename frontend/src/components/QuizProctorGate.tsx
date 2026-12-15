@@ -19,16 +19,22 @@ import {
   remainingGraceSeconds,
   shouldCountAfterReturn,
 } from '../lib/quizProctor';
+import { forgetLastQuizPath, isInstalledDisplayMode, isTouchPrimaryDevice, rememberLastQuizPath } from '../lib/installedApp';
 import { EXEMPTION_TAIL_MS, isProctorExempt, onProctorExemptionEnd } from '../lib/proctorExemption';
 
 /** 進入全螢幕或返回作答後的寬限期：此期間內的失焦/可見性事件不計為違規，
  *  避免把「切換全螢幕」這個轉場本身誤判成離開測驗。 */
 const GRACE_MS = 900;
 
+type KeyboardLockApi = { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void };
+function keyboardApi(): KeyboardLockApi | undefined {
+  return (navigator as Navigator & { keyboard?: KeyboardLockApi }).keyboard;
+}
+
 /** 目前這次退出全螢幕是否只是觸控裝置的誤觸（往下滑跑出網址列），見 isBenignFullscreenExit。 */
 function benignFullscreenExitNow(): boolean {
   return isBenignFullscreenExit({
-    coarsePointer: typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
+    coarsePointer: isTouchPrimaryDevice(),
     hidden: document.hidden,
     hasFocus: document.hasFocus(),
   });
@@ -265,7 +271,12 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (el && el.requestFullscreen) {
       fullscreenWantedRef.current = true;
       el.requestFullscreen()
-        .then(() => { fullscreenOkRef.current = true; })
+        .then(() => {
+          fullscreenOkRef.current = true;
+          // 桌機 Chrome／Edge：鎖住 Esc，按一下不會退出全螢幕，要長按才會（防誤觸；擋不住刻意離開）。
+          // 只在 requestFullscreen 進入的全螢幕有效；不支援的瀏覽器略過。
+          keyboardApi()?.lock?.(['Escape']).catch(() => {});
+        })
         .catch(() => { fullscreenOkRef.current = false; /* 行動瀏覽器可能拒絕：退回僅可見性監控 */ });
     }
   }, []);
@@ -473,6 +484,20 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     return () => document.removeEventListener('pointerup', restore, true);
   }, [phase, fullscreenLost, enterFullscreen]);
 
+  // 離開作答階段就解除 Esc 鎖定。
+  useEffect(() => {
+    if (phase === 'testing') return;
+    try { keyboardApi()?.unlock?.(); } catch { /* ignore */ }
+  }, [phase]);
+
+  // 記下測驗網址：學生之後改從主畫面安裝的 App 開啟（沒有網址列）時，App 會顯示「回到測驗」。
+  // 作答結束（已完成／鎖卷）就清掉。
+  useEffect(() => {
+    if (!active) return;
+    if (phase === 'rules') rememberLastQuizPath(window.location.hash.replace(/^#/, ''));
+    else if (phase === 'completed' || phase === 'locked') forgetLastQuizPath();
+  }, [active, phase]);
+
   // 作答期間的誤觸保護（docs/quiz-robustness-fixes.md #10）：
   // - 關掉手機的「下拉重新整理」：重新載入在嚴格模式下會鎖卷，而這個手勢太容易在捲動到頂端時誤觸。
   // - 重新整理／關閉分頁前讓瀏覽器跳出確認（桌機有效；手機瀏覽器多半不顯示，但不影響其他保護）。
@@ -581,6 +606,10 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
         <div className="mx-auto max-w-2xl rounded-xl border border-fuchsia-500/30 bg-slate-900/80 p-6">
           <h2 className="mb-1 text-lg font-bold text-fuchsia-100">{t('quiz.proctor.rulesHeading')}</h2>
           <p className="mb-4 text-xs text-fuchsia-100/70">{t('quiz.proctor.fullscreenHint')}</p>
+          {isTouchPrimaryDevice() && !isInstalledDisplayMode() ? (
+            // 平板／手機在瀏覽器裡作答：往下滑會跑出網址列並退出全螢幕，建議改用主畫面安裝的 App。
+            <p className="mb-4 rounded-md border border-sky-400/40 bg-sky-500/10 p-2 text-xs text-sky-100">{t('quiz.proctor.installAppHint')}</p>
+          ) : null}
           <div className="mb-5 max-h-[55vh] overflow-y-auto rounded-lg border border-slate-700 bg-slate-950/60 p-4">
             {rulesBlocks === null ? (
               <p className="text-sm text-slate-400">{t('quiz.proctor.loadingRules')}</p>

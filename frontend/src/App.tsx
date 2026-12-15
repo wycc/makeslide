@@ -15,6 +15,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import CreditExhaustedDialog from './components/CreditExhaustedDialog';
 import ApiKeyRequiredDialog, { shouldShowApiKeyOnboardingPrompt } from './components/ApiKeyRequiredDialog';
 import { isAtLockedPath, useQuizNavigationLock } from './lib/quizNavigationLock';
+import InstalledAppQuizResume from './components/InstalledAppQuizResume';
 
 const PUBLIC_AUTH_PATHS = new Set(['/settings']);
 
@@ -95,6 +96,7 @@ export default function App() {
           }
         />
       </Routes>
+      {quizLock ? null : <InstalledAppQuizResume />}
       {/* 這些全域對話框會整個蓋住畫面。在「只顯示動畫」的預覽進入點上，那等於截圖裡拍到的是
           對話框而不是動畫——而這個頁面存在的唯一理由就是被截圖/被自動化觀察。 */}
       {isBarePreview ? null : (
