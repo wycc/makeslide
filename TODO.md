@@ -3515,6 +3515,15 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 驗證：前端 tsc；新增 2 條測試，監考相關 23/23。
 - 分支 `fix/proctor-tablet-fullscreen-swipe`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端（純前端改動）。
 
+## 測驗全螢幕：桌機鎖 Esc、平板改用主畫面 App 作答（使用者需求，2026-12-15）★ 使用者需求，不計入計數
+
+- [x] 桌機 Chrome／Edge 進入全螢幕後以 Keyboard Lock API 鎖住 Esc：按一下不會退出，長按才會（防誤觸，擋不住刻意離開）；離開作答階段解除。Firefox／Safari 不支援，照舊。
+- [x] manifest 加 `display_override: ["fullscreen", "standalone"]`，從主畫面圖示開啟沒有網址列，往下滑不會退出全螢幕；`index.html` 加 `mobile-web-app-capable` meta。
+- [x] 主畫面 App 一律從首頁開啟，所以測驗規則頁記下測驗路徑（`lib/installedApp.ts`，12 小時有效，作答結束即清除），App 裡顯示「回到測驗」（`InstalledAppQuizResume`，瀏覽器分頁不顯示）。平板／手機在瀏覽器裡作答時，規則頁提示加入主畫面。
+- 限制：Android 安裝的 App 與 Chrome 共用 localStorage 與登入，「回到測驗」可用；iPad／iPhone 主畫面 App 的儲存與登入和 Safari 分開，需要重新登入，也讀不到記下的測驗。iOS 主畫面 App 只有 standalone，沒有網址列但不是真全螢幕。老師若裝了 App 也會以全螢幕開啟。尚未在實體平板驗證。
+- 驗證：前端 tsc；新增 `installedApp.test.ts` 4 條，監考相關 31/31。
+- 分支 `feat/proctor-keyboard-lock-pwa-fullscreen`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端（純前端改動）。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4130,3 +4139,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-13 | （使用者回報）含 `\[ … \]` 數學式的例題大綱被拆成 11 頁：數學式收成一行並跟著所在頁、延續段落不再自成一頁、明確標記時空行不分頁；確認大綱時先顯示將新增的頁數與標題（新 dry-run 端點）。tsc＋相關 31/31 | fix/outline-math-blocks → master／worktree/demo16 |
 | 2026-12-13 | （使用者需求）大綱只要有 `Slide:`／`Slide N:` 就只依它分頁（之間的空行、標題、數學式都屬同頁，1 行內容即可），沒有才用原規則。tsc＋相關 31/31 | feat/outline-slide-marker-only → master／worktree/demo16 |
 | 2026-12-15 | （使用者回報）平板往下滑跑出網址列（退出全螢幕）被當成離開測驗：觸控裝置退出全螢幕但仍在作答頁、可見且沒失焦時不算離開，只提示點畫面回到全螢幕；真的切走照算，桌機不變。點畫面回全螢幕改聽 `pointerup`。tsc＋監考相關 23/23 | fix/proctor-tablet-fullscreen-swipe → master／worktree/demo16 |
+| 2026-12-15 | （使用者需求）測驗全螢幕防退出：桌機以 Keyboard Lock 鎖 Esc（長按才退出）；manifest `display_override` 讓主畫面 App 全螢幕無網址列；規則頁記下測驗路徑，App 顯示「回到測驗」，平板在瀏覽器作答時提示加入主畫面。tsc＋監考相關 31/31 | feat/proctor-keyboard-lock-pwa-fullscreen → master／worktree/demo16 |
