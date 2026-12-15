@@ -96,7 +96,7 @@ test('a leave during the fullscreen grace window is re-checked when the window e
   assert.match(leave, /graceRecheckRef\.current = window\.setTimeout\(/, 'a recheck is scheduled for the end of the window');
   assert.match(leave, /if \(stillAway\) handleLeaveRef\.current\(firstAt\);/, 'still away → the leave counts from when it happened');
   assert.match(leave, /Math\.max\(0, RETURN_GRACE_MS - \(now - at\)\)/, 'the 10-second return grace is measured from the original leave');
-  assert.match(leave, /fullscreenWantedRef\.current && fullscreenOkRef\.current && !document\.fullscreenElement/, 'a rejected fullscreen request (mobile) is not treated as leaving');
+  assert.match(leave, /fullscreenWantedRef\.current && fullscreenOkRef\.current && !currentFullscreenElement\(\)/, 'a rejected fullscreen request (mobile) is not treated as leaving');
 });
 
 // 壓力模擬（2026-11-14）：違規鎖卷→自動交卷→伺服器回報已交卷→finished，原本把鎖卷畫面蓋成「已完成」。
@@ -110,7 +110,7 @@ test('a touch-device fullscreen exit that stays on the page only prompts a tap b
   const fs = /const onFsChange = \(\) => \{([\s\S]*?)\n    \};/.exec(SRC)?.[1] ?? '';
   assert.match(fs, /if \(benignFullscreenExitNow\(\)\) \{ setFullscreenLost\(true\); return; \}\s*handleLeaveRef\.current\(\);/, 'benign exit returns before handleLeave');
   assert.match(fs, /setFullscreenLost\(false\); handleReturnRef\.current\(\)/, 'back in fullscreen clears the prompt');
-  assert.match(SRC, /!document\.fullscreenElement && !benignFullscreenExitNow\(\)/, 'the grace recheck does not count it either');
+  assert.match(SRC, /!currentFullscreenElement\(\) && !benignFullscreenExitNow\(\)/, 'the grace recheck does not count it either');
   assert.match(SRC, /coarsePointer: isTouchPrimaryDevice\(\)/, 'only touch-primary devices get the exemption');
   assert.match(SRC, /addEventListener\('pointerup', restore, true\)/, 'the next tap (a user gesture) re-enters fullscreen');
   for (const locale of [zhTW, en]) assert.equal(typeof locale['quiz.proctor.fullscreenLostHint'], 'string');

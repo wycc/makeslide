@@ -19,6 +19,8 @@ import {
   remainingGraceSeconds,
   shouldCountAfterReturn,
 } from '../lib/quizProctor';
+import { canRequestFullscreen, currentFullscreenElement, exitFullscreenCompat, onFullscreenChange, requestFullscreenCompat } from '../lib/fullscreenCompat';
+import { isIosDevice } from '../lib/saveFileOnDevice';
 import { forgetLastQuizPath, isInstalledDisplayMode, isTouchPrimaryDevice, rememberLastQuizPath } from '../lib/installedApp';
 import { EXEMPTION_TAIL_MS, isProctorExempt, onProctorExemptionEnd } from '../lib/proctorExemption';
 
@@ -225,7 +227,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       } else {
         return;
       }
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      exitFullscreenCompat();
       onEndRef.current?.();
     };
     window.addEventListener('storage', onStorage);
@@ -268,9 +270,9 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   const enterFullscreen = useCallback(() => {
     graceUntilRef.current = Date.now() + GRACE_MS;
     const el = containerRef.current;
-    if (el && el.requestFullscreen) {
+    if (canRequestFullscreen(el)) {
       fullscreenWantedRef.current = true;
-      el.requestFullscreen()
+      requestFullscreenCompat(el)
         .then(() => {
           fullscreenOkRef.current = true;
           // 桌機 Chrome／Edge：鎖住 Esc，按一下不會退出全螢幕，要長按才會（防誤觸；擋不住刻意離開）。
@@ -301,7 +303,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       setShowWarning(false);
       setLockReason('violation');
       setPhase('locked');
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      exitFullscreenCompat();
       onForceSubmit();
       onEndRef.current?.();
     } else {
@@ -335,7 +337,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
           if (phaseRef.current !== 'testing') return;
           const stillAway = document.hidden
             || !document.hasFocus()
-            || (fullscreenWantedRef.current && fullscreenOkRef.current && !document.fullscreenElement && !benignFullscreenExitNow());
+            || (fullscreenWantedRef.current && fullscreenOkRef.current && !currentFullscreenElement() && !benignFullscreenExitNow());
           if (stillAway) handleLeaveRef.current(firstAt);
         }, graceUntilRef.current - now + 50);
       }
@@ -390,7 +392,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     const onBlur = () => handleLeaveRef.current();
     const onFocus = () => handleReturnRef.current();
     const onFsChange = () => {
-      if (document.fullscreenElement) { setFullscreenLost(false); handleReturnRef.current(); return; }
+      if (currentFullscreenElement()) { setFullscreenLost(false); handleReturnRef.current(); return; }
       // 平板往下滑跑出網址列：人還在作答頁，只提示回到全螢幕，不算離開（真的切走另有 blur／hidden）。
       if (benignFullscreenExitNow()) { setFullscreenLost(true); return; }
       handleLeaveRef.current();
@@ -398,12 +400,12 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
-    document.addEventListener('fullscreenchange', onFsChange);
+    const offFsChange = onFullscreenChange(onFsChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', onFocus);
-      document.removeEventListener('fullscreenchange', onFsChange);
+      offFsChange();
       if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
       if (awayTickRef.current) { clearInterval(awayTickRef.current); awayTickRef.current = null; }
       if (graceRecheckRef.current) { clearTimeout(graceRecheckRef.current); graceRecheckRef.current = null; }
@@ -448,15 +450,15 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       timer = null;
       if (phaseRef.current !== 'testing' || isProctorExempt()) return;
       if (document.hidden || !document.hasFocus()) { handleLeave(); return; }
-      if (!fullscreenWantedRef.current || document.fullscreenElement) return;
+      if (!fullscreenWantedRef.current || currentFullscreenElement()) return;
       const el = containerRef.current;
-      if (!el?.requestFullscreen) return;
+      if (!canRequestFullscreen(el)) return;
       graceUntilRef.current = Date.now() + GRACE_MS;
-      el.requestFullscreen().catch(() => {
+      requestFullscreenCompat(el).catch(() => {
         clearRestore();
         restoreOnTap = () => {
           clearRestore();
-          if (phaseRef.current === 'testing' && !document.fullscreenElement) enterFullscreen();
+          if (phaseRef.current === 'testing' && !currentFullscreenElement()) enterFullscreen();
         };
         document.addEventListener('pointerup', restoreOnTap, true);
       });
@@ -478,7 +480,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (phase !== 'testing') { setFullscreenLost(false); return; }
     if (!fullscreenLost) return;
     const restore = () => {
-      if (phaseRef.current === 'testing' && !document.fullscreenElement) enterFullscreen();
+      if (phaseRef.current === 'testing' && !currentFullscreenElement()) enterFullscreen();
     };
     document.addEventListener('pointerup', restore, true);
     return () => document.removeEventListener('pointerup', restore, true);
@@ -497,6 +499,21 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (phase === 'rules') rememberLastQuizPath(window.location.hash.replace(/^#/, ''));
     else if (phase === 'completed' || phase === 'locked') forgetLastQuizPath();
   }, [active, phase]);
+
+  // iPad／iPhone：Safari「加入主畫面」有 manifest 時用它的 start_url（首頁），而且主畫面 App 的儲存與
+  // Safari 分開，讀不到記下的測驗網址。測驗頁暫時拿掉 manifest，加入主畫面就記下目前網址（含分享
+  // token），從圖示開啟直接進到這份測驗；apple-mobile-web-app-capable 讓它以沒有網址列的 App 開啟。
+  useEffect(() => {
+    if (!active || !isIosDevice() || isInstalledDisplayMode()) return;
+    const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="manifest"]'));
+    const placements = links.map((link) => ({ link, parent: link.parentNode, next: link.nextSibling }));
+    for (const link of links) link.remove();
+    return () => {
+      for (const { link, parent, next } of placements) {
+        if (parent && !link.isConnected) parent.insertBefore(link, next && next.parentNode === parent ? next : null);
+      }
+    };
+  }, [active]);
 
   // 作答期間的誤觸保護（docs/quiz-robustness-fixes.md #10）：
   // - 關掉手機的「下拉重新整理」：重新載入在嚴格模式下會鎖卷，而這個手勢太容易在捲動到頂端時誤觸。
@@ -556,7 +573,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   const endedForInactiveRef = useRef(false);
   useEffect(() => {
     if (!active) {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      exitFullscreenCompat();
       if (!endedForInactiveRef.current) {
         endedForInactiveRef.current = true;
         onEndRef.current?.();
@@ -577,7 +594,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     if (finished && phaseRef.current !== 'completed' && phaseRef.current !== 'locked') {
       setShowWarning(false);
       setPhase('completed');
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      exitFullscreenCompat();
       onEndRef.current?.();
     }
   }, [finished]);
@@ -586,7 +603,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   if (!active) return <>{children}</>;
 
   return (
-    <div ref={containerRef} className="bg-slate-950 [&:fullscreen]:h-screen [&:fullscreen]:overflow-y-auto">
+    <div ref={containerRef} className="bg-slate-950 [&:fullscreen]:h-screen [&:fullscreen]:overflow-y-auto [&:-webkit-full-screen]:h-screen [&:-webkit-full-screen]:overflow-y-auto">
       {statusBanner}
       {phase === 'completed' ? (
         <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-8 text-center">
@@ -608,7 +625,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
           <p className="mb-4 text-xs text-fuchsia-100/70">{t('quiz.proctor.fullscreenHint')}</p>
           {isTouchPrimaryDevice() && !isInstalledDisplayMode() ? (
             // 平板／手機在瀏覽器裡作答：往下滑會跑出網址列並退出全螢幕，建議改用主畫面安裝的 App。
-            <p className="mb-4 rounded-md border border-sky-400/40 bg-sky-500/10 p-2 text-xs text-sky-100">{t('quiz.proctor.installAppHint')}</p>
+            <p className="mb-4 rounded-md border border-sky-400/40 bg-sky-500/10 p-2 text-xs text-sky-100">{t(isIosDevice() ? 'quiz.proctor.installAppHintIos' : 'quiz.proctor.installAppHint')}</p>
           ) : null}
           <div className="mb-5 max-h-[55vh] overflow-y-auto rounded-lg border border-slate-700 bg-slate-950/60 p-4">
             {rulesBlocks === null ? (
