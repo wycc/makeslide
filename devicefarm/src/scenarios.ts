@@ -205,7 +205,76 @@ const essayPhoto: Scenario = async (ctx) => {
   await student.step('交卷');
 };
 
-export const SCENARIOS: Record<string, Scenario> = { 'nav-lock': navLock, 'pull-refresh': pullRefresh, 'teacher-end': teacherEnd, 'essay-photo': essayPhoto };
+/**
+ * iPad 全螢幕與主畫面 App（2026-12-15）：
+ * - 全螢幕 API 環境（標準／webkit 前綴、fullscreenEnabled）；
+ * - 以作業系統層觸控按「開始測驗」（真的使用者手勢），看是否進入全螢幕；
+ * - 全螢幕中從最上緣往下滑：不能出現離開倒數、不能鎖卷，記錄全螢幕狀態與「點畫面回到全螢幕」提示；
+ * - 測驗頁沒有 manifest（iOS），Safari「加入主畫面」後從圖示開啟，記錄是否直接進到測驗、有沒有網址列。
+ */
+const ipadFullscreen: Scenario = async (ctx) => {
+  const { student, check, teacher } = ctx;
+  const { deckId, quizId } = await teacher.createQuizDeck('Device Farm iPad 全螢幕', QUESTIONS('I', 2));
+  const token = await teacher.createShareToken(deckId);
+  await teacher.startQuiz(deckId, quizId);
+  await student.loginAndOpenQuiz(studentAccount(ctx.tag), ctx.target.sessionSecret, deckId, `DF${ctx.tag.slice(-4)}`, `?share=${encodeURIComponent(token)}`);
+  await student.browser.$('//button[normalize-space(.)="我已閱讀並同意，開始測驗"]').waitForExist({ timeout: 30_000 });
+  await student.step('開啟測驗頁（分享連結）');
+  if (student.navigationMethod) ctx.note(`WebDriver 的 url() 在這支手機上無效，改用「${student.navigationMethod}」打開網站`);
+  const env = await student.fullscreenEnv();
+  ctx.note(`全螢幕環境：${JSON.stringify(env)}`);
+  const ios = student.platform === 'ios';
+  if (ios) {
+    check('iOS 測驗頁已拿掉 manifest（加入主畫面記目前網址）', env.manifestLinks === 0, env.manifestLinks);
+    check('iOS 規則頁顯示加入主畫面說明', await student.textVisible('加入主畫面'));
+    // 全螢幕時看不到 Safari 的分享按鈕，所以在開始作答前做「加入主畫面」。
+    const home = await student.addToHomeScreenAndOpen('makeslide');
+    for (const line of home.log) ctx.note(`加入主畫面：${line}`);
+    if (home.openedQuiz !== null) check('從主畫面圖示開啟直接進到測驗頁', home.openedQuiz);
+    if (home.addressBar !== null) check('主畫面 App 沒有網址列', !home.addressBar);
+    await student.browser.$('//button[normalize-space(.)="我已閱讀並同意，開始測驗"]').waitForExist({ timeout: 30_000 });
+    await student.step('回到 Safari 的測驗規則頁');
+  }
+
+  const tapped = await student.nativeTapButton('我已閱讀並同意，開始測驗');
+  if (!tapped) await student.clickButton('我已閱讀並同意，開始測驗');
+  ctx.note(`「開始測驗」用${tapped ? '作業系統層觸控' : 'WebDriver click（合成事件）'}按下`);
+  await sleep(2500);
+  const fsAtStart = await student.isFullscreen();
+  await student.step('開始作答');
+  ctx.note(`開始作答後${fsAtStart ? '已進入' : '沒有進入'}全螢幕`);
+  if (env.requestFullscreen === 'function' || env.webkitRequestFullscreen === 'function') {
+    check('支援全螢幕 API 的裝置在開始作答後進入全螢幕', fsAtStart, env);
+  }
+  await student.choose('I1-B');
+
+  if (await student.swipeDownFromTop()) {
+    await student.step('從最上緣往下滑之後');
+    const countdown = await student.buttonVisible('返回全螢幕繼續作答');
+    const lostHint = await student.textVisible('已退出全螢幕');
+    ctx.note(`往下滑後：全螢幕${(await student.isFullscreen()) ? '仍在' : '已退出'}，${lostHint ? '有' : '沒有'}「點畫面回到全螢幕」提示，${countdown ? '有' : '沒有'}離開倒數`);
+    await sleep(4000);
+    await student.step('往下滑後再等 4 秒');
+    ctx.note(`再等 4 秒：全螢幕${(await student.isFullscreen()) ? '仍在' : '已退出'}`);
+    check('往下滑沒有出現離開倒數', !countdown);
+    if (countdown) await student.returnIfAway();
+    check('往下滑沒有被鎖卷', !(await student.textVisible('本次測驗已結束')));
+    if (lostHint) {
+      await student.nativeTapCenter();
+      ctx.note(`點畫面後${(await student.isFullscreen()) ? '回到' : '沒有回到'}全螢幕`);
+      await student.step('點畫面回到全螢幕');
+    }
+    check('往下滑後答案仍在', await student.isChosen('I1-B'));
+  } else {
+    ctx.note('本機模擬做不到最上緣往下滑，此項只在實機上檢查');
+  }
+  const progress = await teacher.progress(deckId);
+  const leaves = progress.flatMap((p) => p.leaves ?? []);
+  ctx.note(`老師端離開紀錄：${leaves.length} 筆 ${JSON.stringify(leaves)}`);
+
+};
+
+export const SCENARIOS: Record<string, Scenario> = { 'nav-lock': navLock, 'pull-refresh': pullRefresh, 'teacher-end': teacherEnd, 'essay-photo': essayPhoto, 'ipad-fullscreen': ipadFullscreen };
 
 export async function runScenario(name: string, browser: Browser, mode: Mode, target: TargetConfig, outDir: string, tag: string): Promise<ScenarioResult> {
   const dir = path.join(outDir, name);
