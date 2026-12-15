@@ -56,5 +56,5 @@ test('the essay camera is wrapped, and the proctor gate honours the exemption an
   assert.match(leave, /if \(isProctorExempt\((?:now|at)\)\) return;/);
   assert.match(gate, /onProctorExemptionEnd\(/);
   assert.match(gate, /if \(document\.hidden \|\| !document\.hasFocus\(\)\) \{ handleLeave\(\); return; \}/, 'really switched away → counted as usual');
-  assert.match(gate, /addEventListener\('pointerdown', restoreOnTap, true\)/, 'fullscreen comes back on the next tap');
+  assert.match(gate, /addEventListener\('pointerup', restoreOnTap, true\)/, 'fullscreen comes back on the next tap');
 });

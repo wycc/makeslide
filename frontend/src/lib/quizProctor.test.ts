@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateViolation,
+  isBenignFullscreenExit,
   shouldCountViolation,
   shouldCountAfterReturn,
   remainingGraceSeconds,
@@ -132,4 +133,14 @@ test('remainingGraceSeconds counts the grace window down to zero, rounding up so
   assert.equal(remainingGraceSeconds(1_000, 11_000), 0);
   assert.equal(remainingGraceSeconds(1_000, 20_000), 0, 'never negative');
   assert.equal(remainingGraceSeconds(0, 2_000, 5_000), 3, 'custom grace');
+});
+
+test('exiting fullscreen on a touch device while still on the page is not a leave', () => {
+  // 平板往下滑跑出網址列：頁面可見、沒失焦 → 不算離開。
+  assert.equal(isBenignFullscreenExit({ coarsePointer: true, hidden: false, hasFocus: true }), true);
+  // 真的切走（hidden 或失焦）照算。
+  assert.equal(isBenignFullscreenExit({ coarsePointer: true, hidden: true, hasFocus: false }), false);
+  assert.equal(isBenignFullscreenExit({ coarsePointer: true, hidden: false, hasFocus: false }), false);
+  // 桌機退出全螢幕可並排看其他視窗，照舊算離開。
+  assert.equal(isBenignFullscreenExit({ coarsePointer: false, hidden: false, hasFocus: true }), false);
 });

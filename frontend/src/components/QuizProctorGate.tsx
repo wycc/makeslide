@@ -10,6 +10,7 @@ import {
   RETURN_GRACE_MS,
   clearQuizProctorState,
   evaluateViolation,
+  isBenignFullscreenExit,
   isQuizFinished,
   isQuizLockedOut,
   isQuizStarted,
@@ -23,6 +24,15 @@ import { EXEMPTION_TAIL_MS, isProctorExempt, onProctorExemptionEnd } from '../li
 /** 進入全螢幕或返回作答後的寬限期：此期間內的失焦/可見性事件不計為違規，
  *  避免把「切換全螢幕」這個轉場本身誤判成離開測驗。 */
 const GRACE_MS = 900;
+
+/** 目前這次退出全螢幕是否只是觸控裝置的誤觸（往下滑跑出網址列），見 isBenignFullscreenExit。 */
+function benignFullscreenExitNow(): boolean {
+  return isBenignFullscreenExit({
+    coarsePointer: typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
+    hidden: document.hidden,
+    hasFocus: document.hasFocus(),
+  });
+}
 
 export type QuizProctorPhase = 'rules' | 'testing' | 'locked' | 'completed';
 type Phase = QuizProctorPhase;
@@ -126,6 +136,8 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
   // 離開作答中的寬限倒數秒數（null＝人在作答畫面）；退出全螢幕但還看得到頁面時，讓學生看見
   // 「N 秒內回來不算」而不是一片正常的作答畫面然後 10 秒後突然被警告。
   const [awaySeconds, setAwaySeconds] = useState<number | null>(null);
+  // 觸控裝置誤觸退出全螢幕（還在作答頁）：不算離開，顯示提示並在下一次點畫面時回到全螢幕。
+  const [fullscreenLost, setFullscreenLost] = useState(false);
   // violationCountRef 的顯示用副本（ref 改了不會重繪）。
   const [violationCount, setViolationCount] = useState(0);
   const [starting, setStarting] = useState(false);
@@ -312,7 +324,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
           if (phaseRef.current !== 'testing') return;
           const stillAway = document.hidden
             || !document.hasFocus()
-            || (fullscreenWantedRef.current && fullscreenOkRef.current && !document.fullscreenElement);
+            || (fullscreenWantedRef.current && fullscreenOkRef.current && !document.fullscreenElement && !benignFullscreenExitNow());
           if (stillAway) handleLeaveRef.current(firstAt);
         }, graceUntilRef.current - now + 50);
       }
@@ -366,7 +378,12 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     const onVisibility = () => { if (document.hidden) handleLeaveRef.current(); else handleReturnRef.current(); };
     const onBlur = () => handleLeaveRef.current();
     const onFocus = () => handleReturnRef.current();
-    const onFsChange = () => { if (document.fullscreenElement) handleReturnRef.current(); else handleLeaveRef.current(); };
+    const onFsChange = () => {
+      if (document.fullscreenElement) { setFullscreenLost(false); handleReturnRef.current(); return; }
+      // 平板往下滑跑出網址列：人還在作答頁，只提示回到全螢幕，不算離開（真的切走另有 blur／hidden）。
+      if (benignFullscreenExitNow()) { setFullscreenLost(true); return; }
+      handleLeaveRef.current();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
@@ -413,7 +430,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
     let timer: number | null = null;
     let restoreOnTap: (() => void) | null = null;
     const clearRestore = () => {
-      if (restoreOnTap) document.removeEventListener('pointerdown', restoreOnTap, true);
+      if (restoreOnTap) document.removeEventListener('pointerup', restoreOnTap, true);
       restoreOnTap = null;
     };
     const recheck = () => {
@@ -430,7 +447,7 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
           clearRestore();
           if (phaseRef.current === 'testing' && !document.fullscreenElement) enterFullscreen();
         };
-        document.addEventListener('pointerdown', restoreOnTap, true);
+        document.addEventListener('pointerup', restoreOnTap, true);
       });
     };
     const unsubscribe = onProctorExemptionEnd(() => {
@@ -443,6 +460,18 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
       clearRestore();
     };
   }, [phase, handleLeave, enterFullscreen]);
+
+  // 誤觸退出全螢幕後，學生下一次點畫面就回到全螢幕（requestFullscreen 需要使用者手勢；觸控的
+  // pointerdown 不算手勢，要用 pointerup）。離開作答階段時收起提示。
+  useEffect(() => {
+    if (phase !== 'testing') { setFullscreenLost(false); return; }
+    if (!fullscreenLost) return;
+    const restore = () => {
+      if (phaseRef.current === 'testing' && !document.fullscreenElement) enterFullscreen();
+    };
+    document.addEventListener('pointerup', restore, true);
+    return () => document.removeEventListener('pointerup', restore, true);
+  }, [phase, fullscreenLost, enterFullscreen]);
 
   // 作答期間的誤觸保護（docs/quiz-robustness-fixes.md #10）：
   // - 關掉手機的「下拉重新整理」：重新載入在嚴格模式下會鎖卷，而這個手勢太容易在捲動到頂端時誤觸。
@@ -630,6 +659,16 @@ export function QuizProctorGate({ active, sessionKey, onForceSubmit, children, m
         </div>
       ) : (
         <>
+          {fullscreenLost && phase === 'testing' ? (
+            // 平板誤觸退出全螢幕的提示：不遮住作答，點這裡或畫面任一處都會回到全螢幕。
+            <button
+              type="button"
+              onClick={enterFullscreen}
+              className="fixed left-1/2 top-2 z-[150] -translate-x-1/2 rounded-full border border-sky-400/60 bg-slate-900/95 px-4 py-2 text-sm font-semibold text-sky-100 shadow-lg"
+            >
+              {t('quiz.proctor.fullscreenLostHint')}
+            </button>
+          ) : null}
           {children}
           {awaySeconds !== null && !showWarning ? (
             // 離開中、還在寬限內：倒數畫面。10 秒內回來（按鈕、或重新進入全螢幕／回到分頁）不計違規。
