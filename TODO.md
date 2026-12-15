@@ -3333,7 +3333,7 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 實機結果：Pixel 10（Android 17）21/21；iPhone 18 Pro Max（iOS 27）作答鎖 15/15＋下拉 3/3＋老師結束 2/2；iPad 2022（iPadOS 27）18/18；Pixel Tablet（Android 17）作答鎖 16/16＋下拉 3/3＋老師結束 2/2。結束後無遺留簡報與工作階段。10 個工作階段共 108.98 裝置分鐘（iOS 每輪 15–19 分鐘，大多是停止階段）。
 - [ ] **實機發現：Android 返回鍵先退出全螢幕**：作答中按返回鍵不會換頁（作答鎖有效），但會先離開全螢幕，學生看到「你已離開測驗畫面」10 秒倒數，需按「返回全螢幕繼續作答」。10 秒內回來不計違規。是否要讓這種情況不出現警告，待使用者決定。
 - [ ] **實機發現：iPhone 與 iPad 都沒有進入全螢幕**：iPhone Safari 本來就不支援元素全螢幕；iPad 應支援，可能是只呼叫了標準 `requestFullscreen` 而沒用 `webkitRequestFullscreen`，待查。iOS 上因此沒有「離開全螢幕」的監考訊號。
-  - 2026-12-15：監考改用全螢幕相容層（加上 webkit 前綴版本，分支 `feat/proctor-ipad-fullscreen-homescreen`），舊版 iPadOS 也能進入全螢幕；新版 iPad 原因仍待實機確認。
+  - 2026-12-15：已查明。iPad 2022（iPadOS 27）標準與 webkit 全螢幕 API 都支援；之前「沒進入」是腳本用 WebDriver click（合成事件，Safari 不當成使用者手勢）。改用作業系統層觸控按「開始測驗」後確實進入全螢幕（分支 `test/devicefarm-ipad-fullscreen`）。
 - [ ] **新發現**：新帳號第一次登入時，測驗頁上先跳出「要現在設定 API key 嗎？」提示，蓋住測驗規則與「開始測驗」按鈕——第一次登入就來考試的學生也會遇到（測試腳本目前先按「暫時不設定」）。未修。
 
 ## 老師開始測驗後離開頁面（使用者詢問，2026-11-15）★ 使用者回報 bug，不計入計數
@@ -3532,6 +3532,15 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 限制：iOS 主畫面 App 的登入與 Safari 分開，沒有分享 token 的測驗要在 App 裡再登入一次；iPhone 不支援元素全螢幕；Safari 是否在按「加入主畫面」時才讀 manifest 尚未在實機確認。
 - 驗證：前端 tsc；新增 `fullscreenCompat.test.ts` 5 條，監考相關 36/36。
 - 分支 `feat/proctor-ipad-fullscreen-homescreen`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端（純前端改動）。
+
+## Device Farm iPad 實測：全螢幕與加入主畫面（使用者要求，2026-12-15）★ 使用者要求，不計入計數
+
+- [x] 新增情境 `ipad-fullscreen`：記錄全螢幕 API 環境、以作業系統層觸控按「開始測驗」、全螢幕中從最上緣往下滑、iOS 測驗頁是否拿掉 manifest、Safari「加入主畫面」後從圖示開啟。
+- [x] 修正腳本：`gotoSite()` 只比網域，iOS 返回校正把頁面留在 `/api/health` 時誤以為已到達而不導覽（前兩輪因此失敗）；改為路徑也要對，並確認真的到了測驗頁。
+- 實測結果（iPad 2022、iPadOS 27，6/6 通過）：測驗頁已拿掉 manifest、顯示 iOS 加入主畫面說明；開始作答後進入全螢幕（Safari 顯示「Swipe down to exit」）；往下滑沒有離開倒數、沒有鎖卷、答案仍在、老師端 0 筆離開紀錄。往下滑後畫面被拉到下半部、露出桌布，但頁面仍回報在全螢幕中。
+- [ ] 未完成：「加入主畫面」第一次在全螢幕中找不到分享按鈕；改在開始作答前做之後，Device Farm 40 分鐘內都沒有可用的 iPad，待重跑 `npm run test:device -- --devices ios-tablet --scenarios ipad-fullscreen`。也要確認往下滑後畫面會不會彈回。
+- 費用：iPad 3 輪。
+- 分支 `test/devicefarm-ipad-fullscreen`，以 `--no-ff` merge 回 master（只動 devicefarm/，demo16 不需重建）。
 
 ## 工作記錄
 
@@ -4150,3 +4159,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-15 | （使用者回報）平板往下滑跑出網址列（退出全螢幕）被當成離開測驗：觸控裝置退出全螢幕但仍在作答頁、可見且沒失焦時不算離開，只提示點畫面回到全螢幕；真的切走照算，桌機不變。點畫面回全螢幕改聽 `pointerup`。tsc＋監考相關 23/23 | fix/proctor-tablet-fullscreen-swipe → master／worktree/demo16 |
 | 2026-12-15 | （使用者需求）測驗全螢幕防退出：桌機以 Keyboard Lock 鎖 Esc（長按才退出）；manifest `display_override` 讓主畫面 App 全螢幕無網址列；規則頁記下測驗路徑，App 顯示「回到測驗」，平板在瀏覽器作答時提示加入主畫面。tsc＋監考相關 31/31 | feat/proctor-keyboard-lock-pwa-fullscreen → master／worktree/demo16 |
 | 2026-12-15 | （使用者需求）iPad 作答改善：監考改用全螢幕相容層（webkit 前綴），舊版 iPadOS 也能全螢幕；iOS 測驗頁暫時拿掉 manifest，「加入主畫面」直接記下測驗網址、從圖示開啟就進測驗；iOS 專用提示。tsc＋監考相關 36/36 | feat/proctor-ipad-fullscreen-homescreen → master／worktree/demo16 |
+| 2026-12-15 | （使用者要求）Device Farm iPad 實測：新增 `ipad-fullscreen` 情境並修正 iOS 導覽競態（`gotoSite` 只比網域）。iPad 2022 6/6 通過：測驗頁拿掉 manifest、真的觸控後進入全螢幕（之前沒進入是合成 click 造成）、往下滑不算離開。加入主畫面因無可用 iPad 未測完 | test/devicefarm-ipad-fullscreen → master |
