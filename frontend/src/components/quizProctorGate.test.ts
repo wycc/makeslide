@@ -111,7 +111,7 @@ test('a touch-device fullscreen exit that stays on the page only prompts a tap b
   assert.match(fs, /if \(benignFullscreenExitNow\(\)\) \{ setFullscreenLost\(true\); return; \}\s*handleLeaveRef\.current\(\);/, 'benign exit returns before handleLeave');
   assert.match(fs, /setFullscreenLost\(false\); handleReturnRef\.current\(\)/, 'back in fullscreen clears the prompt');
   assert.match(SRC, /!document\.fullscreenElement && !benignFullscreenExitNow\(\)/, 'the grace recheck does not count it either');
-  assert.match(SRC, /matchMedia\('\(pointer: coarse\)'\)/, 'only touch-primary devices get the exemption');
+  assert.match(SRC, /coarsePointer: isTouchPrimaryDevice\(\)/, 'only touch-primary devices get the exemption');
   assert.match(SRC, /addEventListener\('pointerup', restore, true\)/, 'the next tap (a user gesture) re-enters fullscreen');
   for (const locale of [zhTW, en]) assert.equal(typeof locale['quiz.proctor.fullscreenLostHint'], 'string');
 });
