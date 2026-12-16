@@ -1549,6 +1549,11 @@ export interface PdfReportQuizQuestionSummary {
   attempt_count: number;
   wrong_count: number;
   wrong_rate: number;
+  /** Option texts in display order (absent on older backends). */
+  options?: string[];
+  /** Indices of the correct option(s). */
+  answer_indices?: number[];
+  explanation?: string;
 }
 
 export interface PdfReportQuestionStat {

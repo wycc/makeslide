@@ -59,6 +59,38 @@ export function getHardestPages(summary: PdfReportSummary | null): PdfReportPage
     .slice(0, 3);
 }
 
+/** formatQuestionForClipboard 所需的可翻譯字串。 */
+export interface QuestionClipboardLabels {
+  answer: string;
+  explanation: string;
+}
+
+/**
+ * 將單一測驗題輸出為可貼上的純文字：題目、(A)(B)… 選項、正確答案與解析。
+ * 舊版後端未回傳 options/answer_indices 時只輸出題目文字。純函式，便於測試。
+ */
+export function formatQuestionForClipboard(
+  item: PdfReportQuizQuestionSummary,
+  labels: QuestionClipboardLabels,
+): string {
+  const letter = (i: number) => (i < 26 ? String.fromCharCode(65 + i) : String(i + 1));
+  const lines: string[] = [item.question?.trim() || item.question_id];
+  const options = Array.isArray(item.options) ? item.options : [];
+  if (options.length > 0) {
+    lines.push('');
+    options.forEach((text, i) => lines.push(`(${letter(i)}) ${text}`));
+  }
+  const answers = (Array.isArray(item.answer_indices) ? item.answer_indices : [])
+    .filter((i) => Number.isInteger(i) && i >= 0 && (options.length === 0 || i < options.length))
+    .sort((a, b) => a - b);
+  if (answers.length > 0) {
+    lines.push('', `${labels.answer}: ${answers.map((i) => `(${letter(i)})`).join(' ')}`);
+  }
+  const explanation = item.explanation?.trim();
+  if (explanation) lines.push(`${labels.explanation}: ${explanation}`);
+  return lines.join('\n');
+}
+
 /** formatReportSummaryMarkdown 所需的可翻譯字串；由元件以 i18n 注入，使本函式維持純粹可測。 */
 export interface ReportMarkdownLabels {
   heading: string;

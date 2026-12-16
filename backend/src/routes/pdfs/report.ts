@@ -43,6 +43,7 @@ interface QuizQuestionRecord {
   options: Array<{ text: string }>;
   answer_indices: number[];
   type: 'single' | 'multiple';
+  explanation?: string;
 }
 
 interface QuestionStat {
@@ -54,6 +55,11 @@ interface QuestionStat {
   wrong_count: number;
   correct_rate: number;
   option_votes: number[];
+  /** Option texts, in display order (for copying the full question). */
+  options: string[];
+  /** Indices of the correct option(s). */
+  answer_indices: number[];
+  explanation: string;
 }
 
 function computeQuestionStats(pdfId: string): QuestionStat[] {
@@ -89,6 +95,9 @@ function computeQuestionStats(pdfId: string): QuestionStat[] {
           wrong_count: 0,
           correct_rate: 0,
           option_votes: Array.isArray(q.options) ? new Array(q.options.length).fill(0) as number[] : [],
+          options: Array.isArray(q.options) ? q.options.map((o) => (typeof o?.text === 'string' ? o.text : '')) : [],
+          answer_indices: Array.isArray(q.answer_indices) ? q.answer_indices.filter((n) => Number.isInteger(n)) : [],
+          explanation: typeof q.explanation === 'string' ? q.explanation : '',
         });
       }
       const stat = statMap.get(key)!;

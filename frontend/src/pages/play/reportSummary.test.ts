@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { PdfReportSummary } from '../../lib/api';
 import {
+  formatQuestionForClipboard,
   formatReportPercent,
   formatReportSummaryMarkdown,
   getHardestPages,
@@ -151,3 +152,28 @@ test('formatReportSummaryMarkdown lists ranked questions, poll pages and complet
   assert.doesNotMatch(md, /\(none\)/);
 });
 
+
+test('formatQuestionForClipboard includes options, sorted answers and explanation', () => {
+  const text = formatQuestionForClipboard(
+    {
+      question_id: 'q1',
+      question: ' 1+1=? ',
+      attempt_count: 4,
+      wrong_count: 2,
+      wrong_rate: 0.5,
+      options: ['1', '2', '3', 'two'],
+      answer_indices: [3, 1, 9],
+      explanation: '基本加法',
+    },
+    { answer: '答案', explanation: '解析' },
+  );
+  assert.equal(text, '1+1=?\n\n(A) 1\n(B) 2\n(C) 3\n(D) two\n\n答案: (B) (D)\n解析: 基本加法');
+});
+
+test('formatQuestionForClipboard falls back to question text only for older payloads', () => {
+  const text = formatQuestionForClipboard(
+    { question_id: 'q2', question: 'Why?', attempt_count: 1, wrong_count: 1, wrong_rate: 1 },
+    { answer: 'Answer', explanation: 'Explanation' },
+  );
+  assert.equal(text, 'Why?');
+});
