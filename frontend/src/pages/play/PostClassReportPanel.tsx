@@ -9,6 +9,7 @@ import { useOverlayDismiss } from '../../components/useOverlayDismiss';
 import {
   formatReportNumber,
   formatReportPercent,
+  formatQuestionForClipboard,
   formatReportSummaryMarkdown,
   getHardestPages,
   getHardestQuestions,
@@ -82,9 +83,20 @@ export function PostClassReportPanel({ pdfId, pdfTitle, summary, loading, error,
 
   const handleCopySummary = async () => {
     if (!summary) return;
-    const ok = await copyTextToClipboard(buildSummaryMarkdown());
+    const { ok } = await copyTextToClipboard(buildSummaryMarkdown());
     setCopyMsg(ok ? t('play.report.copyDone') : t('play.report.copyFail'));
     window.setTimeout(() => setCopyMsg(null), 2000);
+  };
+
+  const [copiedQuestionId, setCopiedQuestionId] = useState<{ id: string; ok: boolean } | null>(null);
+  const handleCopyQuestion = async (item: (typeof hardestQuestions)[number]) => {
+    const text = formatQuestionForClipboard(item, {
+      answer: t('play.report.copyQuestionAnswer'),
+      explanation: t('play.report.copyQuestionExplanation'),
+    });
+    const { ok } = await copyTextToClipboard(text);
+    setCopiedQuestionId({ id: item.question_id, ok });
+    window.setTimeout(() => setCopiedQuestionId((cur) => (cur?.id === item.question_id ? null : cur)), 2000);
   };
 
   const handleDownloadSummary = () => {
@@ -273,7 +285,20 @@ export function PostClassReportPanel({ pdfId, pdfTitle, summary, loading, error,
                   <ol className="mt-3 space-y-2 text-sm text-slate-200">
                     {hardestQuestions.map((item, index) => (
                       <li key={item.question_id} className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
-                        <span className="text-xs text-cyan-300">#{index + 1} · {t('play.report.wrongRateLabel')} {formatReportPercent(item.wrong_rate)}</span>
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-xs text-cyan-300">#{index + 1} · {t('play.report.wrongRateLabel')} {formatReportPercent(item.wrong_rate)}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyQuestion(item)}
+                            title={t('play.report.copyQuestionTitle')}
+                            aria-label={t('play.report.copyQuestionTitle')}
+                            className="shrink-0 rounded border border-slate-700 px-1.5 py-0.5 text-xs text-slate-300 hover:border-cyan-500/60 hover:text-cyan-100"
+                          >
+                            {copiedQuestionId?.id === item.question_id
+                              ? t(copiedQuestionId.ok ? 'play.report.copyDone' : 'play.report.copyFail')
+                              : t('play.report.copyQuestion')}
+                          </button>
+                        </div>
                         <p className="mt-1">{item.question?.trim() || `${t('play.report.questionFallbackPrefix')}${item.question_id}`}</p>
                         <p className="mt-1 text-xs text-slate-500">{item.wrong_count} / {item.attempt_count}{t('play.report.wrongCountSuffix')}</p>
                       </li>

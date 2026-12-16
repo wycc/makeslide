@@ -69,6 +69,9 @@ export interface QuestionDifficultyStat {
   attempt_count: number;
   wrong_count: number;
   correct_rate: number;
+  options?: string[];
+  answer_indices?: number[];
+  explanation?: string;
 }
 
 /** One entry in the "hardest questions" ranking returned by the report summary. */
@@ -78,6 +81,9 @@ export interface HardestQuestion {
   attempt_count: number;
   wrong_count: number;
   wrong_rate: number;
+  options?: string[];
+  answer_indices?: number[];
+  explanation?: string;
 }
 
 /**
@@ -101,6 +107,9 @@ export function selectHardestQuestions(
       attempt_count: s.attempt_count,
       wrong_count: s.wrong_count,
       wrong_rate: safeRatio(s.wrong_count, s.attempt_count),
+      ...(s.options ? { options: s.options } : {}),
+      ...(s.answer_indices ? { answer_indices: s.answer_indices } : {}),
+      ...(s.explanation ? { explanation: s.explanation } : {}),
     }));
 }
 

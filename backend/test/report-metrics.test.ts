@@ -167,3 +167,12 @@ test('selectHardestPages breaks ties by lower page number and honours the limit'
   const result = selectHardestPages([difficultyStat(5, 0.5), difficultyStat(2, 0.5), difficultyStat(9, 0.9)], 2);
   assert.deepEqual(result.map((r) => r.page_number), [9, 2]);
 });
+
+test('selectHardestQuestions carries options, answer_indices and explanation through', () => {
+  const [top] = selectHardestQuestions([
+    { question_id: 'q', question: 'Q', attempt_count: 2, wrong_count: 1, correct_rate: 0.5, options: ['a', 'b'], answer_indices: [1], explanation: 'because' },
+  ]);
+  assert.deepEqual(top.options, ['a', 'b']);
+  assert.deepEqual(top.answer_indices, [1]);
+  assert.equal(top.explanation, 'because');
+});
