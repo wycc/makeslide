@@ -3542,6 +3542,13 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 費用：iPad 3 輪。
 - 分支 `test/devicefarm-ipad-fullscreen`，以 `--no-ff` merge 回 master（只動 devicefarm/，demo16 不需重建）。
 
+## 課後報告「最容易答錯的題目」加複製按鈕（使用者需求，2026-12-16）★ 使用者需求，不計入計數
+
+- [x] 報告摘要的 hardest_questions／question_stats 多回 `options`、`answer_indices`、`explanation`；每題右上角加「複製」，把題目、(A)(B)… 選項、答案與解析複製到剪貼簿（舊後端只複製題目）。
+- [x] 順手修正「複製摘要」失敗時仍顯示「已複製」（把結果物件當成 boolean）。
+- 驗證：前後端 tsc；前端 reportSummary 10/10、後端 report 相關 27/27（各新增測試）。
+- 分支 `feat/report-copy-hardest-question`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端已確認重新啟動。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4160,3 +4167,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-15 | （使用者需求）測驗全螢幕防退出：桌機以 Keyboard Lock 鎖 Esc（長按才退出）；manifest `display_override` 讓主畫面 App 全螢幕無網址列；規則頁記下測驗路徑，App 顯示「回到測驗」，平板在瀏覽器作答時提示加入主畫面。tsc＋監考相關 31/31 | feat/proctor-keyboard-lock-pwa-fullscreen → master／worktree/demo16 |
 | 2026-12-15 | （使用者需求）iPad 作答改善：監考改用全螢幕相容層（webkit 前綴），舊版 iPadOS 也能全螢幕；iOS 測驗頁暫時拿掉 manifest，「加入主畫面」直接記下測驗網址、從圖示開啟就進測驗；iOS 專用提示。tsc＋監考相關 36/36 | feat/proctor-ipad-fullscreen-homescreen → master／worktree/demo16 |
 | 2026-12-15 | （使用者要求）Device Farm iPad 實測：新增 `ipad-fullscreen` 情境並修正 iOS 導覽競態（`gotoSite` 只比網域）。iPad 2022 6/6 通過：測驗頁拿掉 manifest、真的觸控後進入全螢幕（之前沒進入是合成 click 造成）、往下滑不算離開。加入主畫面因無可用 iPad 未測完 | test/devicefarm-ipad-fullscreen → master |
+| 2026-12-16 | （使用者需求）課後報告「最容易答錯的題目」每題加「複製」，複製完整題目、選項、答案與解析；修正複製摘要失敗仍顯示成功。tsc＋相關 37/37 | feat/report-copy-hardest-question → master／worktree/demo16 |
