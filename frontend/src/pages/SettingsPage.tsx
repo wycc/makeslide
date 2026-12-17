@@ -92,6 +92,7 @@ const IMAGE_PROVIDER_NAMES: Record<ImageProvider, string> = {
   gemini: 'Gemini',
   qwen: 'Qwen-Image',
   openrouter: 'OpenRouter',
+  chatgpt: 'ChatGPT',
 };
 
 export default function SettingsPage() {
@@ -1154,6 +1155,7 @@ export default function SettingsPage() {
                       <option value="gemini">{providerOptionLabel('gemini', 'Gemini（Nano Banana 2）')}</option>
                       <option value="qwen">{providerOptionLabel('qwen', 'Qwen-Image 2.1')}</option>
                       <option value="openrouter">{providerOptionLabel('openrouter', `OpenRouter（${openrouterImageModel.trim() || openrouterImageModelDefault}）`)}</option>
+                      <option value="chatgpt">{providerOptionLabel('chatgpt', t('settings.imageProviderChatgpt'))}</option>
                     </select>
                     <span className="mt-1 block text-xs text-muted">{t('settings.imageProviderHint')}</span>
                   </label>
@@ -1171,6 +1173,7 @@ export default function SettingsPage() {
                         <option value="openai">{providerOptionLabel('openai', 'OpenAI')}</option>
                         <option value="gemini">{providerOptionLabel('gemini', 'Gemini（Nano Banana 2）')}</option>
                         <option value="qwen">{providerOptionLabel('qwen', 'Qwen-Image 2.1')}</option>
+                        <option value="chatgpt">{providerOptionLabel('chatgpt', t('settings.imageProviderChatgpt'))}</option>
                         <option value="cgu-air">{t('settings.cguAirImageFallbackKeep')}</option>
                       </select>
                       <span className="mt-1 block text-xs text-muted">{t('settings.cguAirImageFallbackHint')}</span>
@@ -1373,7 +1376,7 @@ export default function SettingsPage() {
                       <label className="block text-sm text-text">{t('settings.cguAirImageModelLabel')}<input value={cguAirImageModel} onChange={(e) => setCguAirImageModel(e.target.value)} placeholder={t('settings.cguAirImageModelPlaceholder')} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.cguAirImageModelHint')}</span></label>
                     </>
                   ) : null}
-                  {visibleFields.llm('chatgpt') ? (
+                  {visibleFields.llm('chatgpt') || visibleFields.image('chatgpt') ? (
                     <>
                       <ChatGptLoginField onConnectedChange={onChatGptConnectedChange} />
                       <label className="block text-sm text-text">ChatGPT LLM Model<input value={chatgptLlmModel} onChange={(e) => setChatgptLlmModel(e.target.value)} placeholder="gpt-6-luna" className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /><span className="mt-1 block text-xs text-muted">{t('settings.chatgptLlmModelHint')}</span></label>

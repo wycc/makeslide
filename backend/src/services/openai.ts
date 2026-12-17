@@ -17,12 +17,13 @@ import { z } from 'zod';
 import { config } from '../config';
 import { logger } from '../logger';
 import { callGeminiJson, callGeminiTextStream } from './gemini';
-import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER, type ImageProvider, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
+import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, CHATGPT_DEFAULT_LLM_MODEL, CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER, type ImageProvider, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
 import { geminiImageClient, openRouterImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
 export type { ImageApiClient, ImageRequestOptions } from './imageAdapters';
 import { currentAccountId, sanitizeAccountId } from './accountContext';
 import { createChatGptCodexFetch, CHATGPT_CODEX_BASE_URL } from './chatgptCodex';
 import { hasChatGptCredential, CHATGPT_PROVIDER_LABEL } from './chatgptOAuth';
+import { chatGptImageClient } from './chatgptImage';
 import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, getStickyImageProvider, setStickyImageProvider, estimateImageCostForQuotaUsd, estimateLlmCostForQuotaUsd } from './llmUsage';
 import { redactLogObject, redactTextForLog } from './logSanitizer';
 import { ApiKeyMissingError, isApiKeyMissingError } from './apiKeyErrors';
@@ -524,6 +525,17 @@ function imageTargetFor(provider: ImageProvider, settings: RuntimeAiSettings, ac
       client: qwenLocalImageClient({ baseUrl: settings.qwenBaseUrl.trim() || QWEN_LOCAL_DEFAULT_BASE_URL, token: apiKey || undefined, timeoutMs: config.qwenLocalImageTimeoutMs }),
       model,
       provider: 'qwen',
+    };
+  }
+  if (provider === 'chatgpt') {
+    if (!hasChatGptCredential(accountId)) {
+      throw new ApiKeyMissingError(CHATGPT_PROVIDER_LABEL, '尚未以 ChatGPT 登入，無法用 ChatGPT 方案產生圖片。請到「設定 → AI 設定」按「以 ChatGPT 登入」。');
+    }
+    return {
+      client: chatGptImageClient({ accountId, timeoutMs: config.openaiRequestTimeoutMs }),
+      // The chat model that drives the image_generation tool (chatgptImage.ts), not an image model.
+      model: settings.chatgptLlmModel.trim() || CHATGPT_DEFAULT_LLM_MODEL,
+      provider: 'chatgpt',
     };
   }
   if (provider === 'openrouter') {

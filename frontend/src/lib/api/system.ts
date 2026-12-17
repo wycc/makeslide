@@ -4,7 +4,7 @@ import type { SlaSettingsResponse, SlaTargetKind } from '../../types';
 export type AppLanguage = 'zh-TW' | 'en';
 /** 'chatgpt' = the account's ChatGPT plan through an OAuth sign-in (no API key); text generation only. */
 export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'chatgpt';
-export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter';
+export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter' | 'chatgpt';
 /** Where images go instead of CGU Air: '' = automatic, 'cgu-air' = keep CGU Air. */
 export type CguAirImageFallback = '' | 'cgu-air' | ImageProvider;
 /** How the backend reaches audio.cpp: spawn its CLI, or POST to a running audiocpp_server. */
