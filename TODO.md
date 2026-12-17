@@ -19,6 +19,17 @@
 - [x] **實測抓到的缺陷（`fix/chatgpt-json-mode` → master）**：JSON 模式全部失敗——Responses API 只在 input 訊息裡找「json」，`instructions` 裡的不算，而轉接層把寫著 JSON 的 system 提示詞移到了 `instructions`。改為 input 沒提到 json 時補一則 developer 訊息。另外 codex 的 `error` 事件把訊息包在 `error` 底下，原本讀錯位置只顯示「ChatGPT stream error」，改為傳出原訊息（無效請求回 400、不重試）。新增測試 2 條、更新 1 條，ChatGPT 相關 17/17。修正後對真實帳號 8/8 通過：一般文字、JSON、串流、工具呼叫往返、小圖、1.5 MB 圖、`callChatJSON`、`streamChatText`。
 - [x] **已合併（2026-11-10，使用者要求）**：`feat/chatgpt-oauth` → master（`--no-ff`），**在實機驗證之前合併**。第一組驗證代碼 15 分鐘內沒有授權而過期（過期處理在實際環境運作正確）。
 
+## ChatGPT 方案登入作為圖片供應商（使用者要求，2026-12-17）★ 使用者要求功能，不計入計數
+
+使用者先要求測試能不能用 ChatGPT Plus 帳號產生圖片（Codex 的 imagegen 技能），實測可以，接著要求把它加成圖片供應商。分支 `feat/chatgpt-image-provider`（**尚未合併**）。
+
+- [x] **實測**：用已存的 Plus 權杖打 `chatgpt.com/backend-api/codex/responses`，帶 `tools: [{ type: 'image_generation' }]`。以下都可以用：產圖、強制 `tool_choice`、帶參考圖修圖、`size`／`quality`、`background: 'opaque'`，每張約 20–30 秒。輸出尺寸不一定照要求（`1536x1024` 曾回 1672x941）。
+- [x] **後端**：新增 [chatgptImage.ts](backend/src/services/chatgptImage.ts)。這是 `images.generate`／`images.edit` 形狀的轉接層：模型用帳號的 ChatGPT LLM 模型，強制呼叫一次工具，instructions 要求提示詞原封不動。`chatgptCodex.ts` 抽出 `postCodexResponses`（標頭、壓縮、401 續期）與 `describeCodexError` 共用。`ImageProvider` 加上 `chatgpt`，未登入時一開始就丟 `ApiKeyMissingError`，不計入共用每週額度，額度用完由既有的圖片 failover 接手。
+- [x] **實測抓到並修掉兩個問題**：(1) 工具自帶的 `input_image_mask` 在遮罩修圖時，遮罩外的區域回來是透明的，所以遮罩改成跟 Gemini／OpenRouter 一樣，當作多一張圖片並加上 `MASK_HINT`。(2) 修圖結果上下各有 64 px 透明帶，存成 JPEG 後會變成黑邊。現在除了要求 `background: 'opaque'`，回傳的圖若還有透明區域，修圖時鋪回原圖、產圖時鋪白色。修正後，以 inpaint 路由的同一套參數對真實帳號重測：圖片不透明、尺寸 1536x1024、只有遮罩區域有變化。
+- [x] **前端**：「圖片供應商」與「CGU Air 圖片替代」選單加上 ChatGPT 選項。選了 ChatGPT 當圖片供應商時，即使 LLM 不是 ChatGPT，也會顯示登入欄位與模型欄位。
+- [x] **測試**：後端新增 7 條（尺寸對應、產圖請求形狀、修圖與遮罩、未登入、額度用完／沒回圖／生成失敗、401 續期、透明區域補底），ChatGPT 與圖片相關測試 52/52；前端新增 1 條，相關 37/37；前後端 tsc 皆通過。文件更新 [docs/chatgpt-oauth.md](docs/chatgpt-oauth.md)。
+- 未做：圖片供應商設為「跟著 LLM」時，LLM 是 ChatGPT 也不會自動改用 ChatGPT 產圖（刻意不改既有行為）。Plus 方案的產圖額度上限沒有實測。
+
 ## 測驗中學員名單全螢幕兩欄顯示（使用者要求，2026-11-03）★ 使用者要求功能，不計入計數
 
 使用者要求：測驗中加一個放大按鍵，把左側放大成全螢幕，用兩欄顯示所有使用者。分支 `feat/quiz-students-fullscreen` → master／worktree/demo16。
@@ -4098,3 +4109,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-29 | （使用者要求）完成與遠端 master 的合併（本地 7 個 ChatGPT 方案登入相關 commit ↔ 遠端 223 個），解 5 個檔案的衝突：`openai.ts` 保留 ChatGPT codex/OAuth import 並採用遠端的圖片 sticky 與額度計費函式；`providerAvailability.ts` TTS 可用性沿用遠端的自動替代供應商並帶入 accountId；前端 `LlmProvider` 加上 `chatgpt`、`ImageProvider` 加上 `openrouter` 與 `CguAirImageFallback`；設定頁同時引入 `ChatGptLoginField` 與 `CguAirModelField`；TODO 兩邊章節與工作記錄依日期併入 | master（merge commit） |
 | 2026-12-02 | （使用者要求）課後輔導測試開始前可自行勾選「包含多選題」：session 新增 `allow_multi`，勾選時出題提示詞改用 `correct_indices` 並混入約三分之一的多選題；題目另存完整正解／作答集合（`correct_indices_json`／`answered_indices_json`），`correct_index`／`answered_index` 仍填第一個以相容既有統計。判分以集合完全相同為準；單選題送多個答案回 400；未勾選時模型多給的正解只留一個。前端加勾選框、多選題標籤與可勾多個選項、逐選項標示對錯；使用記錄列出所有選擇與正解。驗證：前後端 tsc＋vite build、後端課後輔導測試 73/73、前端相關 28/28＋i18n 43/43 | feat/tutor-quiz-multi-select（已 merge 回 master） |
 | 2026-12-02 | （使用者要求）課後輔導多選題比例由約三分之一提高到約一半：改由後端逐題以 50% 抽籤決定單選／多選（`pickQuestionType`），並在出題訊息指定本題題型，因為每題獨立呼叫、模型無法自行掌握整輪比例；勾選框說明同步更新。驗證：前後端 tsc、課後輔導後端測試 67/67 | feat/tutor-quiz-multi-half（已 merge 回 master） |
+| 2026-12-17 | （使用者要求）先實測 ChatGPT Plus 登入能透過 Codex 端點的 `image_generation` 工具產圖（可行，每張約 20–30 秒），再把它加成圖片供應商 `chatgpt`：新增 `chatgptImage.ts` 轉接層（強制呼叫一次工具、提示詞原封不動），並從 `chatgptCodex.ts` 抽出請求與錯誤處理共用；設定頁加上選項，選了就顯示登入欄位。實測抓到兩個問題並修正：工具自帶的遮罩會讓遮罩外變透明，改用 `MASK_HINT`；修圖結果有透明帶，存成 JPEG 會出現黑邊，改為鋪回原圖或白色。後端新測 7 條，相關 52/52；前端相關 37/37；tsc 通過。尚未合併 | feat/chatgpt-image-provider |
