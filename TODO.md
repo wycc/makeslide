@@ -21,7 +21,7 @@
 
 ## ChatGPT 方案登入作為圖片供應商（使用者要求，2026-12-17）★ 使用者要求功能，不計入計數
 
-使用者先要求測試能不能用 ChatGPT Plus 帳號產生圖片（Codex 的 imagegen 技能），實測可以，接著要求把它加成圖片供應商。分支 `feat/chatgpt-image-provider`（**尚未合併**）。
+使用者先要求測試能不能用 ChatGPT Plus 帳號產生圖片（Codex 的 imagegen 技能），實測可以，接著要求把它加成圖片供應商。分支 `feat/chatgpt-image-provider`，2026-12-17 已以 `--no-ff` 合併回 master。
 
 - [x] **實測**：用已存的 Plus 權杖打 `chatgpt.com/backend-api/codex/responses`，帶 `tools: [{ type: 'image_generation' }]`。以下都可以用：產圖、強制 `tool_choice`、帶參考圖修圖、`size`／`quality`、`background: 'opaque'`，每張約 20–30 秒。輸出尺寸不一定照要求（`1536x1024` 曾回 1672x941）。
 - [x] **後端**：新增 [chatgptImage.ts](backend/src/services/chatgptImage.ts)。這是 `images.generate`／`images.edit` 形狀的轉接層：模型用帳號的 ChatGPT LLM 模型，強制呼叫一次工具，instructions 要求提示詞原封不動。`chatgptCodex.ts` 抽出 `postCodexResponses`（標頭、壓縮、401 續期）與 `describeCodexError` 共用。`ImageProvider` 加上 `chatgpt`，未登入時一開始就丟 `ApiKeyMissingError`，不計入共用每週額度，額度用完由既有的圖片 failover 接手。
@@ -4110,3 +4110,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-02 | （使用者要求）課後輔導測試開始前可自行勾選「包含多選題」：session 新增 `allow_multi`，勾選時出題提示詞改用 `correct_indices` 並混入約三分之一的多選題；題目另存完整正解／作答集合（`correct_indices_json`／`answered_indices_json`），`correct_index`／`answered_index` 仍填第一個以相容既有統計。判分以集合完全相同為準；單選題送多個答案回 400；未勾選時模型多給的正解只留一個。前端加勾選框、多選題標籤與可勾多個選項、逐選項標示對錯；使用記錄列出所有選擇與正解。驗證：前後端 tsc＋vite build、後端課後輔導測試 73/73、前端相關 28/28＋i18n 43/43 | feat/tutor-quiz-multi-select（已 merge 回 master） |
 | 2026-12-02 | （使用者要求）課後輔導多選題比例由約三分之一提高到約一半：改由後端逐題以 50% 抽籤決定單選／多選（`pickQuestionType`），並在出題訊息指定本題題型，因為每題獨立呼叫、模型無法自行掌握整輪比例；勾選框說明同步更新。驗證：前後端 tsc、課後輔導後端測試 67/67 | feat/tutor-quiz-multi-half（已 merge 回 master） |
 | 2026-12-17 | （使用者要求）先實測 ChatGPT Plus 登入能透過 Codex 端點的 `image_generation` 工具產圖（可行，每張約 20–30 秒），再把它加成圖片供應商 `chatgpt`：新增 `chatgptImage.ts` 轉接層（強制呼叫一次工具、提示詞原封不動），並從 `chatgptCodex.ts` 抽出請求與錯誤處理共用；設定頁加上選項，選了就顯示登入欄位。實測抓到兩個問題並修正：工具自帶的遮罩會讓遮罩外變透明，改用 `MASK_HINT`；修圖結果有透明帶，存成 JPEG 會出現黑邊，改為鋪回原圖或白色。後端新測 7 條，相關 52/52；前端相關 37/37；tsc 通過。尚未合併 | feat/chatgpt-image-provider |
+| 2026-12-17 | （使用者要求）把 `feat/chatgpt-image-provider` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有進行中的重生工作或處理中的簡報；合併後強制重載後端與重建前端：後端在 13:16:10 重啟並正常回應，前端 dist 已含新選項。master 上 tsc 通過，相關測試 52/52 | feat/chatgpt-image-provider → master |
