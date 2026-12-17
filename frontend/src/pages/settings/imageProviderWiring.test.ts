@@ -52,3 +52,11 @@ test('the shared weekly quota block shows what was actually used, with a bar', (
   assert.ok(SRC.includes(".replace('{used}', defaultSourceUsage.costUsd.toFixed(2))"));
   assert.match(SRC, /defaultSourceUsage\.costUsd \/ defaultSourceUsage\.quotaUsd/);
 });
+
+// ChatGPT 方案登入作為圖片供應商（使用者要求，2026-12-17）：選單有這個選項，選了它時登入欄位與
+// 驅動產圖的模型欄位要露出——即使 LLM 不是 ChatGPT，否則選了卻沒地方登入。
+test('the image provider select offers the ChatGPT plan sign-in and reveals its login when picked', () => {
+  assert.match(SRC, /<option value="chatgpt">\{providerOptionLabel\('chatgpt', t\('settings\.imageProviderChatgpt'\)\)\}<\/option>/);
+  assert.ok(SRC.includes("visibleFields.llm('chatgpt') || visibleFields.image('chatgpt')"), 'login shows for the image role too');
+  for (const locale of [zhTW, en]) assert.equal(typeof locale['settings.imageProviderChatgpt'], 'string');
+});

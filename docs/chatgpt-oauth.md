@@ -1,4 +1,4 @@
-# ChatGPT 方案登入（LLM 供應商 `chatgpt`）
+# ChatGPT 方案登入（LLM／圖片供應商 `chatgpt`）
 
 讓帳號用自己的 ChatGPT 方案（Plus／Pro…）做文字生成，不需要 API key。做法參考 OpenCode
 （`packages/core/src/plugin/provider/openai.ts` 的「Codex device code」方式）。
@@ -36,7 +36,29 @@ ChatGPT 登入只能呼叫 `https://chatgpt.com/backend-api/codex/responses`：�
 - 401 會強制續期一次再重送；方案額度用完（429 `usage_limit_reached`）標成 `insufficient_quota`
   並帶 `x-should-retry: false`，讓產生流程切到次要供應商，而不是重試。
 
+## 圖片供應商 `chatgpt`（2026-12-17）
+
+同一個登入也可以在「設定 → AI 設定 → 圖片供應商」選「ChatGPT（方案登入）」來產生與修改投影片圖片
+（[chatgptImage.ts](../backend/src/services/chatgptImage.ts)）。ChatGPT 登入不能用 Images API，
+但 Codex 端點會執行內建的 `image_generation` 工具（Codex 自己的 imagegen 技能用的就是它）：
+
+- 一張圖＝一次 Responses 請求。模型是帳號的 ChatGPT LLM 模型（`CHATGPT_LLM_MODEL`），用
+  `tool_choice: { type: 'image_generation' }` 強制呼叫一次工具。instructions 要求把提示詞原封不動交給工具，
+  因為投影片的提示詞是逐字調過的。結果是 `image_generation_call` 的 base64 `result`。
+- 尺寸對到工具接受的 `1024x1024`／`1536x1024`／`1024x1536` 中比例最接近的一個，`quality` 照傳。
+  實際輸出的尺寸不一定照要求（`1536x1024` 曾回 1672x941），呼叫端本來就會縮放。
+- 修圖時，參考圖用 `input_image` 送出。遮罩**不**走工具的 `input_image_mask`：實測遮罩修圖時，
+  遮罩外的區域回來是透明的，存成 JPEG 後會變黑。所以改成跟 Gemini／OpenRouter 一樣，把遮罩當成多一張圖片，
+  再加上 `MASK_HINT` 提示。
+- 要求 `background: 'opaque'`；萬一回傳的圖還有透明區域（實測修圖時上下各有 64 px 透明帶），
+  修圖時鋪回原圖、產圖時鋪白色，避免存成 JPEG 後出現黑邊。
+- 用的是帳號自己的訂閱，不計入共用每週額度。沒登入時一開始就丟 `ApiKeyMissingError`。
+  方案額度用完（429）跟其他失敗一樣，由圖片 failover 切到下一個有 key 的供應商。
+- 只能明確選擇：圖片供應商設為「跟著 LLM」時，即使 LLM 是 ChatGPT，圖片也照舊走原本的供應商。
+- 實測（Plus）：每張約 20–30 秒。
+
 ## 範圍
 
-只有文字生成。圖片、語音合成、語音轉文字、embeddings 沒有對應的 Codex API，仍走各自的供應商
-（`getImageClient`、`resolveTranscriptionProvider` 對 `chatgpt` 會退回 OpenAI）。
+語音合成、語音轉文字、embeddings 沒有對應的 Codex API，仍走各自的供應商
+（`resolveTranscriptionProvider` 對 `chatgpt` 會退回 OpenAI）。圖片只有明確選擇圖片供應商 `chatgpt`
+時才會走 ChatGPT，見上一節。

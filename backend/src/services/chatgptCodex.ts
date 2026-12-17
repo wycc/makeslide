@@ -359,7 +359,11 @@ function compressBody(json: string): { body: Uint8Array | string; encoding: stri
   return { body: new Uint8Array(zlib.gzipSync(raw)), encoding: 'gzip' };
 }
 
-async function upstreamError(resp: Response): Promise<Response> {
+/**
+ * What a failed Codex response says, with the two cases callers act on spelled out: a dead
+ * sign-in (401) and a spent plan quota (429 `usage_limit…`, never worth retrying).
+ */
+export async function describeCodexError(resp: Response): Promise<{ status: number; message: string; code: string | null; usageLimit: boolean }> {
   const text = await resp.text().catch(() => '');
   let message = text.slice(0, 2000) || `HTTP ${resp.status}`;
   let code: string | null = null;
@@ -374,7 +378,47 @@ async function upstreamError(resp: Response): Promise<Response> {
     code = 'insufficient_quota';
     message = `ChatGPT 方案的使用額度已用完（${message}）`;
   }
-  return jsonResponse(resp.status, { error: { message, type: 'chatgpt_error', code } }, usageLimit ? { 'x-should-retry': 'false' } : {});
+  return { status: resp.status, message, code, usageLimit };
+}
+
+async function upstreamError(resp: Response): Promise<Response> {
+  const { status, message, code, usageLimit } = await describeCodexError(resp);
+  return jsonResponse(status, { error: { message, type: 'chatgpt_error', code } }, usageLimit ? { 'x-should-retry': 'false' } : {});
+}
+
+/**
+ * POST one Responses request to the Codex backend on this account's ChatGPT sign-in: the headers
+ * OpenCode sends, a compressed body when it is large, and one forced token refresh on a 401 (an
+ * access token can be revoked before it expires — signed out elsewhere — and that has to be told
+ * apart from a dead sign-in). The caller reads the SSE body or the error.
+ */
+export async function postCodexResponses(
+  accountId: string,
+  request: Record<string, unknown>,
+  signal?: AbortSignal | null,
+): Promise<Response> {
+  const { body, encoding } = compressBody(JSON.stringify(request));
+  const send = async (forceRefresh: boolean) => {
+    const { accessToken, chatgptAccountId } = await getChatGptAccessToken(accountId, { forceRefresh });
+    return upstreamFetch(`${CHATGPT_CODEX_BASE_URL}/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+        authorization: `Bearer ${accessToken}`,
+        originator: ORIGINATOR,
+        'session_id': randomUUID(),
+        ...(chatgptAccountId ? { 'chatgpt-account-id': chatgptAccountId } : {}),
+        ...(encoding ? { 'content-encoding': encoding } : {}),
+      },
+      body,
+      signal: signal ?? undefined,
+    });
+  };
+  const resp = await send(false);
+  if (resp.status !== 401) return resp;
+  await resp.body?.cancel().catch(() => undefined);
+  return send(true);
 }
 
 /**
@@ -393,33 +437,7 @@ export function createChatGptCodexFetch(accountId: string): typeof globalThis.fe
     }
     const rawBody = typeof init?.body === 'string' ? init.body : init?.body ? await new Response(init.body).text() : '{}';
     const chatBody = JSON.parse(rawBody) as ChatCompletionRequestBody;
-    const { body, encoding } = compressBody(JSON.stringify(toResponsesRequest(chatBody)));
-
-    const send = async (forceRefresh: boolean) => {
-      const { accessToken, chatgptAccountId } = await getChatGptAccessToken(accountId, { forceRefresh });
-      return upstreamFetch(`${CHATGPT_CODEX_BASE_URL}/responses`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-          authorization: `Bearer ${accessToken}`,
-          originator: ORIGINATOR,
-          'session_id': randomUUID(),
-          ...(chatgptAccountId ? { 'chatgpt-account-id': chatgptAccountId } : {}),
-          ...(encoding ? { 'content-encoding': encoding } : {}),
-        },
-        body,
-        signal: init?.signal ?? undefined,
-      });
-    };
-
-    let resp = await send(false);
-    // An access token can be revoked before it expires (signed out elsewhere); one forced refresh
-    // tells that apart from a dead sign-in.
-    if (resp.status === 401) {
-      await resp.body?.cancel().catch(() => undefined);
-      resp = await send(true);
-    }
+    const resp = await postCodexResponses(accountId, toResponsesRequest(chatBody), init?.signal);
     if (!resp.ok || !resp.body) {
       logger.warn({ status: resp.status, model: chatBody.model }, 'ChatGPT codex request failed');
       return upstreamError(resp);

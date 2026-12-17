@@ -10,8 +10,9 @@ import { currentTtsModel, retiredTtsModelReplacement } from './ttsModelRetiremen
 
 /**
  * 'chatgpt' runs on the account's ChatGPT plan (Plus/Pro…) through an OAuth sign-in instead of an
- * API key (services/chatgptOAuth.ts, services/chatgptCodex.ts). Text generation only: the codex
- * backend it reaches has no Images, audio or embeddings API, so those keep their own providers.
+ * API key (services/chatgptOAuth.ts, services/chatgptCodex.ts). The codex backend it reaches has
+ * no Images, audio or embeddings API; images can still be drawn there through its hosted
+ * image_generation tool when the image provider is pinned to 'chatgpt' (services/chatgptImage.ts).
  */
 export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'chatgpt';
 /** Default model for the ChatGPT sign-in; the plan only serves Codex-eligible models. */
@@ -37,9 +38,11 @@ export type TtsProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'audi
  * fall back to OpenAI for images). An explicit choice pins images to that service regardless of
  * the LLM provider: 'gemini' (Nano Banana, generateContent) and 'qwen' (Qwen-Image on DashScope)
  * are reached through adapters that present the OpenAI Images API shape (services/imageAdapters.ts).
+ * 'chatgpt' draws on the account's ChatGPT plan through its OAuth sign-in (services/chatgptImage.ts);
+ * it is only ever chosen explicitly — following a ChatGPT LLM keeps drawing where it always has.
  */
-export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter';
-export const IMAGE_PROVIDERS: readonly ImageProvider[] = ['openai', 'gemini', 'qwen', 'openrouter'];
+export type ImageProvider = 'openai' | 'gemini' | 'qwen' | 'openrouter' | 'chatgpt';
+export const IMAGE_PROVIDERS: readonly ImageProvider[] = ['openai', 'gemini', 'qwen', 'openrouter', 'chatgpt'];
 /**
  * Where images go when they would otherwise follow the LLM to CGU Air (no image provider pinned).
  *

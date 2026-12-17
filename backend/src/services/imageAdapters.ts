@@ -100,7 +100,7 @@ export async function uploadableToDataUrl(file: Uploadable, fallbackMime = 'imag
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
-function uploadablesOf(image: Uploadable | Uploadable[]): Uploadable[] {
+export function uploadablesOf(image: Uploadable | Uploadable[]): Uploadable[] {
   return Array.isArray(image) ? image : [image];
 }
 
@@ -147,7 +147,7 @@ function imagesResponse(b64: string): ImagesResponse {
   return { created: Math.floor(Date.now() / 1000), data: [{ b64_json: b64 }] };
 }
 
-function timeoutSignal(options: ImageRequestOptions | undefined, defaultMs: number): AbortSignal {
+export function timeoutSignal(options: ImageRequestOptions | undefined, defaultMs: number): AbortSignal {
   const timeout = AbortSignal.timeout(options?.timeout ?? defaultMs);
   return options?.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
 }
