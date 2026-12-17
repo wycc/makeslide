@@ -27,12 +27,17 @@ const YT_DLP_DOWNLOAD_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/do
 // yt-dlp requires Python >= 3.10. The bundled zipapp's shebang (#!/usr/bin/env
 // python3) may resolve to an older interpreter (e.g. Anaconda 3.8), so we run it
 // with an explicitly resolved interpreter instead of relying on the shebang.
-const PYTHON_CANDIDATES = ['python3.12', 'python3.11', 'python3.10', 'python3'];
+// YT_DLP_PYTHON (in .env) names one explicitly, for machines whose system Python is too old —
+// Ubuntu 20.04 ships 3.8 and nothing newer, so neither yt-dlp layer ever ran on such a host.
+function pythonCandidates(): string[] {
+  const explicit = process.env.YT_DLP_PYTHON?.trim();
+  return [...(explicit ? [explicit] : []), 'python3.12', 'python3.11', 'python3.10', 'python3'];
+}
 
 let cachedPython: string | null | undefined;
 async function resolvePython(): Promise<string | null> {
   if (cachedPython !== undefined) return cachedPython;
-  for (const py of PYTHON_CANDIDATES) {
+  for (const py of pythonCandidates()) {
     const ok = await new Promise<boolean>((resolve) => {
       const p = spawn(
         py,
@@ -405,6 +410,56 @@ async function transcribeByStt(
   }
 }
 
+/** The language of the caption track a timedtext URL fetches (`tlang` for a translation, else `lang`). */
+export function captionUrlLanguage(url: string): string | null {
+  try {
+    const params = new URL(url).searchParams;
+    return params.get('tlang') || params.get('lang') || null;
+  } catch {
+    return null;
+  }
+}
+
+const TRADITIONAL_CHINESE = new Set(['zh-tw', 'zh-hant', 'zh-hk', 'zh-hant-tw', 'zh-hant-hk']);
+
+/**
+ * Whether a track in `actual` answers a request for `requested`: the same code, a regional
+ * variant of it (`en` ← `en-US`, `zh` ← `zh-TW`), or Traditional Chinese under either name.
+ */
+export function captionLanguageMatches(requested: string, actual: string): boolean {
+  const r = requested.trim().toLowerCase();
+  const a = actual.trim().toLowerCase();
+  if (r === a || a.startsWith(`${r}-`)) return true;
+  return TRADITIONAL_CHINESE.has(r) && TRADITIONAL_CHINESE.has(a);
+}
+
+/**
+ * Subtitles in `lang`, or null when the video has no track in that language.
+ *
+ * youtube-caption-extractor quietly falls back to the video's first track when the requested
+ * language is missing: asking an English talk for `zh-TW` returned its Arabic auto-captions, which
+ * would have become the deck's script. Its fetch is ours, so the track URL it ends up fetching
+ * tells which language it really picked. `lang` undefined means "any track" and accepts whatever
+ * comes back; the language reported is then the real one.
+ */
+async function fetchSubtitlesInLanguage(
+  videoId: string,
+  lang: string | undefined,
+): Promise<{ raw: Awaited<ReturnType<typeof getSubtitles>>; language: string | null } | null> {
+  let trackLanguage: string | null = null;
+  const fetchImpl: typeof fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (/\/api\/timedtext\b/.test(url)) trackLanguage = captionUrlLanguage(url);
+    return fetch(input, init);
+  };
+  const raw = await getSubtitles({ videoID: videoId, lang, fetch: fetchImpl });
+  if (lang && trackLanguage && !captionLanguageMatches(lang, trackLanguage)) {
+    logger.info({ videoId, requested: lang, got: trackLanguage }, 'youtube captions: no track in the requested language');
+    return null;
+  }
+  return { raw, language: trackLanguage ?? lang ?? null };
+}
+
 function normalizeLineText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -435,8 +490,9 @@ export async function fetchYoutubeCaptions(
   let lastErr: unknown = null;
   for (const lang of candidates) {
     try {
-      const raw = await getSubtitles({ videoID: videoId, lang });
-      const lines: YoutubeCaptionLine[] = (raw ?? [])
+      const fetched = await fetchSubtitlesInLanguage(videoId, lang);
+      if (!fetched) continue;
+      const lines: YoutubeCaptionLine[] = (fetched.raw ?? [])
         .map((r) => ({
           start: Number((r as { start?: string | number }).start ?? 0),
           dur: Number((r as { dur?: string | number }).dur ?? 0),
@@ -447,7 +503,7 @@ export async function fetchYoutubeCaptions(
       if (lines.length === 0) continue;
 
       return {
-        language: lang ?? null,
+        language: fetched.language,
         lines,
         normalizedText: lines.map((l) => l.text).join('\n'),
       };
