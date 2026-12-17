@@ -19,6 +19,18 @@
 - [x] **實測抓到的缺陷（`fix/chatgpt-json-mode` → master）**：JSON 模式全部失敗——Responses API 只在 input 訊息裡找「json」，`instructions` 裡的不算，而轉接層把寫著 JSON 的 system 提示詞移到了 `instructions`。改為 input 沒提到 json 時補一則 developer 訊息。另外 codex 的 `error` 事件把訊息包在 `error` 底下，原本讀錯位置只顯示「ChatGPT stream error」，改為傳出原訊息（無效請求回 400、不重試）。新增測試 2 條、更新 1 條，ChatGPT 相關 17/17。修正後對真實帳號 8/8 通過：一般文字、JSON、串流、工具呼叫往返、小圖、1.5 MB 圖、`callChatJSON`、`streamChatText`。
 - [x] **已合併（2026-11-10，使用者要求）**：`feat/chatgpt-oauth` → master（`--no-ff`），**在實機驗證之前合併**。第一組驗證代碼 15 分鐘內沒有授權而過期（過期處理在實際環境運作正確）。
 
+## YouTube 字幕無法下載（使用者回報，2026-12-17）★ 使用者要求，不計入計數
+
+使用者回報剛上傳的 YouTube（`izOzs9c1HL0`，簡報 `dXeHYxLD0M`）失敗，錯誤是 `NO_CAPTION_AVAILABLE: Player API failed: 400 Bad Request`。分支 `fix/youtube-captions`（**尚未合併**）。
+
+- [x] **查明原因：三層全部失敗，畫面只顯示最後一層的錯誤。** (1) yt-dlp 根本沒有執行：它需要 Python 3.10 以上，但這台機器（Ubuntu 20.04）只有 3.8。(2) `youtube-caption-extractor` 1.9.1 呼叫 YouTube player API 時直接回 400。(3) 下載音訊再轉文字也要靠 yt-dlp。app.db 裡只有這一筆 YouTube 上傳，所以這台機器上這條路從來沒有成功過。
+- [x] **升級 `youtube-caption-extractor` 到 1.10.3**，同一支影片抓得到字幕了。
+- [x] **語言檢查**：1.10.3 在要求的語言沒有字幕時，會直接退回第一條字幕軌。這支英文影片要求 `zh-TW` 時拿回的是阿拉伯文，原本會被當成講稿。現在改用我們自己的 fetch，從實際抓取的 timedtext 網址讀出 `lang`／`tlang`，語言不符就換下一個候選，回報的語言也改成實際抓到的語言。
+- [x] **Python**：用 Anaconda 建了 `~/.local/py312`（Python 3.12），`.env` 設 `YT_DLP_PYTHON` 指向它（新環境變數，優先於 PATH 上的候選，`.env.example` 有說明）。yt-dlp 現在會執行了，但這支影片的字幕下載被 YouTube 回 429。原因是 YouTube 要求模擬瀏覽器（需要 `curl_cffi`），而安裝它的動作被權限分類器拒絕，**等使用者決定**。所以 yt-dlp 這一層實際上還不能抓字幕，靠的是第 2 層。
+- [x] **實測**：以 `zh-TW` 對真實影片跑完整個 `fetchYoutubeCaptions`，阿拉伯文被擋下，最後拿到英文 725 行，約 39 秒。新增測試 2 條，YouTube 相關 7/7，tsc 通過。
+- 未做：yt-dlp 本身是 2026.03.17 版，已超過 90 天，但換成最新版 2026.12.12 也一樣被 429 擋下，所以沒有更新。下載音訊再轉文字這一層沒有實測。
+- **注意**：`node_modules` 已經是 1.10.3。在合併之前，主目錄不能切回 master：master 的程式碼搭配 1.10.3 卻沒有語言檢查，就會出現阿拉伯文的問題。
+
 ## ChatGPT 方案登入作為圖片供應商（使用者要求，2026-12-17）★ 使用者要求功能，不計入計數
 
 使用者先要求測試能不能用 ChatGPT Plus 帳號產生圖片（Codex 的 imagegen 技能），實測可以，接著要求把它加成圖片供應商。分支 `feat/chatgpt-image-provider`，2026-12-17 已以 `--no-ff` 合併回 master。
@@ -4111,3 +4123,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-02 | （使用者要求）課後輔導多選題比例由約三分之一提高到約一半：改由後端逐題以 50% 抽籤決定單選／多選（`pickQuestionType`），並在出題訊息指定本題題型，因為每題獨立呼叫、模型無法自行掌握整輪比例；勾選框說明同步更新。驗證：前後端 tsc、課後輔導後端測試 67/67 | feat/tutor-quiz-multi-half（已 merge 回 master） |
 | 2026-12-17 | （使用者要求）先實測 ChatGPT Plus 登入能透過 Codex 端點的 `image_generation` 工具產圖（可行，每張約 20–30 秒），再把它加成圖片供應商 `chatgpt`：新增 `chatgptImage.ts` 轉接層（強制呼叫一次工具、提示詞原封不動），並從 `chatgptCodex.ts` 抽出請求與錯誤處理共用；設定頁加上選項，選了就顯示登入欄位。實測抓到兩個問題並修正：工具自帶的遮罩會讓遮罩外變透明，改用 `MASK_HINT`；修圖結果有透明帶，存成 JPEG 會出現黑邊，改為鋪回原圖或白色。後端新測 7 條，相關 52/52；前端相關 37/37；tsc 通過。尚未合併 | feat/chatgpt-image-provider |
 | 2026-12-17 | （使用者要求）把 `feat/chatgpt-image-provider` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有進行中的重生工作或處理中的簡報；合併後強制重載後端與重建前端：後端在 13:16:10 重啟並正常回應，前端 dist 已含新選項。master 上 tsc 通過，相關測試 52/52 | feat/chatgpt-image-provider → master |
+| 2026-12-17 | （使用者回報）YouTube 字幕無法下載：三層全部失敗。yt-dlp 因為這台機器沒有 Python 3.10 以上而從未執行，`youtube-caption-extractor` 1.9.1 的 player API 回 400，下載音訊再轉文字也要靠 yt-dlp。已把套件升級到 1.10.3，並加上語言檢查：要求的語言沒有字幕時它會退回第一條字幕軌，這支英文影片要求 zh-TW 時拿回阿拉伯文。另外用 conda 建了 Python 3.12，以新的 `YT_DLP_PYTHON` 指定給 yt-dlp。實測拿到英文 725 行；yt-dlp 抓字幕仍被 YouTube 回 429（需要 curl_cffi 模擬瀏覽器，安裝被權限分類器拒絕，等使用者決定）。新測 2 條，YouTube 相關 7/7。尚未合併 | fix/youtube-captions |
