@@ -9,6 +9,7 @@ import {
   overlayStyle,
   isSlideSandboxMessage,
   isOpenableSlideLink,
+  slideKeyEventInit,
   slideFitScale,
   slideFrameBoxStyle,
   type ReactSlideConfig,
@@ -17,6 +18,24 @@ import {
   type SlideSandboxStats,
   type SlideTheme,
 } from '../../lib/reactSlide';
+import {
+  frameHandleFromIframe,
+  installAnimationInputCapture,
+  registerCustomScriptFrame,
+} from '../../lib/customScriptInput';
+
+/**
+ * The id a slide's frames share in the player's input arbitration (customScriptInput.ts).
+ *
+ * Derived from the code so the normal panel's copy and the fullscreen copy of one page share it —
+ * a declared key then reaches both, and the two copies cannot drift apart — while the page being
+ * swapped in, whose code differs, cannot inherit the outgoing page's keys.
+ */
+function inputScopeId(compiled: string): string {
+  let hash = 0;
+  for (let i = 0; i < compiled.length; i += 1) hash = (Math.imul(hash, 31) + compiled.charCodeAt(i)) | 0;
+  return `react-slide:${(hash >>> 0).toString(36)}:${compiled.length}`;
+}
 
 /**
  * How long to wait for a replacement document to report itself painted before showing it anyway.
@@ -175,9 +194,9 @@ export function ReactSlideFrame({
    * frame, that reload was the black flash that remained after the swap was supposedly fixed.
    * Keeping the element that painted, and removing the other, cannot reload anything.
    */
-  type DocSlot = { key: number; doc: string };
+  type DocSlot = { key: number; doc: string; scope: string };
   const slotKeyCounter = useRef(0);
-  const [slots, setSlots] = useState<DocSlot[]>(() => [{ key: 0, doc: srcDoc }]);
+  const [slots, setSlots] = useState<DocSlot[]>(() => [{ key: 0, doc: srcDoc, scope: inputScopeId(compiled) }]);
   const [liveKey, setLiveKey] = useState(0);
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
@@ -197,7 +216,7 @@ export function ReactSlideFrame({
     const pending = current.find((slot) => slot.key !== liveKeyRef.current);
     if (pending && pending.doc === srcDoc) return;
     slotKeyCounter.current += 1;
-    const next = { key: slotKeyCounter.current, doc: srcDoc };
+    const next = { key: slotKeyCounter.current, doc: srcDoc, scope: inputScopeId(compiled) };
     setSlots(live ? [live, next] : [next]);
   }, [srcDoc]);
 
@@ -276,6 +295,14 @@ export function ReactSlideFrame({
         onStats?.({ pathCount: event.data.pathCount, lastClick: event.data.lastClick });
       } else if (event.data.type === 'ms-slide-move') {
         onMove?.({ id: event.data.id, left: event.data.left, top: event.data.top });
+      } else if (event.data.type === 'ms-slide-key') {
+        // Focus is inside the slide, so the player never saw this key; the slide did not want it.
+        // Replayed on the window, where the player's shortcut listener is.
+        if (!interactive) return;
+        const init = slideKeyEventInit(event.data);
+        if (!init) return;
+        const { kind, ...rest } = init;
+        window.dispatchEvent(new KeyboardEvent(kind, { ...rest, bubbles: true, cancelable: true }));
       } else if (event.data.type === 'ms-slide-link') {
         // The sandbox cannot navigate or open windows by design, so the click arrives here as a
         // request. The URL is re-validated because the slide's code can be hand-edited: the check
@@ -287,7 +314,26 @@ export function ReactSlideFrame({
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [onSelect, onError, onStats, onSelectLayer, onDeleteRequest, onMove, promote, markPainted]);
+  }, [onSelect, onError, onStats, onSelectLayer, onDeleteRequest, onMove, promote, markPainted, interactive]);
+
+  // Keys a slide declares with MS_CAPTURE_KEYS reach it through the same arbitration custom-script
+  // animations use. Every slot is registered (a loading one declares its keys before it is shown),
+  // but only the live one is active, and only while the slide is being viewed rather than edited.
+  // Each slot is registered under its own code's scope, so a declaration made while loading is
+  // still in force once that slot is promoted.
+  useEffect(() => installAnimationInputCapture(), []);
+  useEffect(() => {
+    const disposers: Array<() => void> = [];
+    for (const slot of slots) {
+      const el = frameEls.current.get(slot.key);
+      if (!el) continue;
+      const active = slot.key === liveKey && interactive && !inspect;
+      disposers.push(registerCustomScriptFrame(slot.scope, frameHandleFromIframe(el), { active }));
+    }
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
+  }, [slots, liveKey, interactive, inspect]);
 
   // Everything below streams into the frame on screen. `liveKey` is in every dependency list so a
   // promoted frame is brought up to date at once: its document was built a moment earlier, and a

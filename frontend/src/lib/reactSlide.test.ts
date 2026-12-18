@@ -9,6 +9,8 @@ import {
   backgroundStyle,
   buildReactSlideSandboxDoc,
   isOpenableSlideLink,
+  reactSlideWantsInput,
+  slideKeyEventInit,
   defaultReactSlideConfig,
   hasSlideBackground,
   overlayStyle,
@@ -564,4 +566,48 @@ test('a page that is not being stepped through shows every layer', () => {
   // The editor, the thumbnail and every still view must show the finished slide, never a
   // half-built one.
   assert.match(still, /var currentStep = null;/);
+});
+
+// ── viewer input ───────────────────────────────────────────────────────────
+
+test('reactSlideWantsInput: only code that listens for input takes the pointer', () => {
+  // esbuild output keeps JSX props as object keys.
+  assert.equal(reactSlideWantsInput('React.createElement("button", { onClick: () => setN(n + 1) })'), true);
+  assert.equal(reactSlideWantsInput('React.createElement("div", { onPointerDown: f })'), true);
+  assert.equal(reactSlideWantsInput('React.createElement("div", { onKeyDown: f, tabIndex: 0 })'), true);
+  assert.equal(reactSlideWantsInput('window.addEventListener("keydown", onKey)'), true);
+  assert.equal(reactSlideWantsInput("document.addEventListener('click', f)"), true);
+  assert.equal(reactSlideWantsInput('MS_CAPTURE_KEYS(["ArrowLeft"])'), true);
+  assert.equal(reactSlideWantsInput('React.createElement("a", { "data-ms-href": "https://x" })'), true);
+  // A plain slide stays a picture: click-to-pause and the drawing canvas keep the pointer.
+  assert.equal(reactSlideWantsInput('React.createElement("h1", { style: { color: "red" } }, "Hi")'), false);
+  assert.equal(reactSlideWantsInput('window.addEventListener("resize", f)'), false);
+  assert.equal(reactSlideWantsInput('const onClickCount = 3;'), false);
+  assert.equal(reactSlideWantsInput(''), false);
+  assert.equal(reactSlideWantsInput(undefined), false);
+});
+
+test('slideKeyEventInit accepts a handed-back key and rejects anything else', () => {
+  assert.deepEqual(
+    slideKeyEventInit({ type: 'ms-slide-key', kind: 'keydown', key: 'ArrowRight', code: 'ArrowRight', shiftKey: true }),
+    { kind: 'keydown', key: 'ArrowRight', code: 'ArrowRight', ctrlKey: false, shiftKey: true, altKey: false, metaKey: false, repeat: false },
+  );
+  assert.equal(slideKeyEventInit({ kind: 'click', key: 'a' }), null);
+  assert.equal(slideKeyEventInit({ kind: 'keydown', key: '' }), null);
+  assert.equal(slideKeyEventInit({ kind: 'keydown', key: 'x'.repeat(33) }), null);
+  assert.equal(slideKeyEventInit(null), null);
+  assert.equal(isSlideSandboxMessage({ type: 'ms-slide-key', kind: 'keydown', key: 'a' }), true);
+});
+
+test('buildReactSlideSandboxDoc gives the slide MS_CAPTURE_KEYS and the key bridge', () => {
+  const doc = buildReactSlideSandboxDoc({
+    compiled: 'window.SlideComponent = function () { return null; };',
+    theme: defaultSlideTheme(),
+    config: defaultReactSlideConfig(),
+  });
+  assert.match(doc, /window\.MS_CAPTURE_KEYS = function/);
+  assert.match(doc, /window\.MS_RELEASE_KEYS = function/);
+  assert.match(doc, /makeslide:animation-capture/);
+  assert.match(doc, /makeslide:animation-input/);
+  assert.match(doc, /type: 'ms-slide-key'/);
 });

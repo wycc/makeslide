@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { CUSTOM_SCRIPT_CAPTURE_MESSAGE, CUSTOM_SCRIPT_INPUT_MESSAGE } from './customScriptInput';
 
 /**
  * React slide pages (`render_type = 'react'`) — client side of docs/react-slide-design.md.
@@ -280,6 +281,12 @@ export type SlideSandboxMessage =
   | { type: 'ms-slide-link'; href: string }
   /** An element was dragged (or nudged) to a new place; `left`/`top` carry their unit. */
   | { type: 'ms-slide-move'; id: string; left: string; top: string }
+  /**
+   * A key pressed while focus was inside the slide that the slide neither declared nor handled
+   * (no preventDefault). Handed back so the player's shortcuts keep working after a click on an
+   * interactive slide moved the focus into the frame.
+   */
+  | ({ type: 'ms-slide-key' } & SlideKeyInit)
   | ({ type: 'ms-slide-select' } & SlideElementSelection);
 
 /** What the sandbox reports about itself, surfaced in the inspector so faults are visible. */
@@ -302,7 +309,65 @@ export function isSlideSandboxMessage(data: unknown): data is SlideSandboxMessag
     || type === 'ms-slide-select-layer'
     || type === 'ms-slide-link'
     || type === 'ms-slide-move'
+    || type === 'ms-slide-key'
   );
+}
+
+/** The parts of a KeyboardEvent that cross the sandbox boundary. */
+export interface SlideKeyInit {
+  kind: 'keydown' | 'keyup';
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  repeat: boolean;
+}
+
+/**
+ * Re-creates a key the sandbox handed back, or null when the payload is not one.
+ *
+ * The payload comes from slide code that can be hand-edited, so every field is checked: only the
+ * two key event kinds, and strings of a sane length.
+ */
+export function slideKeyEventInit(data: unknown): SlideKeyInit | null {
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+  if (d.kind !== 'keydown' && d.kind !== 'keyup') return null;
+  if (typeof d.key !== 'string' || d.key.length === 0 || d.key.length > 32) return null;
+  const code = typeof d.code === 'string' && d.code.length <= 32 ? d.code : '';
+  return {
+    kind: d.kind,
+    key: d.key,
+    code,
+    ctrlKey: d.ctrlKey === true,
+    shiftKey: d.shiftKey === true,
+    altKey: d.altKey === true,
+    metaKey: d.metaKey === true,
+    repeat: d.repeat === true,
+  };
+}
+
+/**
+ * Whether a React slide's code reacts to the viewer — clicks, pointer, keys or links.
+ *
+ * The frame covers the whole stage, so handing it the pointer takes clicks away from the player
+ * (click-to-pause in fullscreen, the drawing canvas). Only a page whose code actually listens for
+ * input gets them; an ordinary slide keeps behaving like a picture. Matched against the compiled
+ * code, where JSX props stay as `onClick:` and listeners as `addEventListener("keydown"`.
+ */
+const INTERACTIVE_SLIDE_CODE = new RegExp(
+  [
+    'data-ms-href',
+    'MS_CAPTURE_KEYS',
+    '\\bon(?:Click|DoubleClick|ContextMenu|Pointer[A-Z]\\w*|Mouse[A-Z]\\w*|Touch[A-Z]\\w*|Wheel|Key(?:Down|Up|Press)|Change|Input|Submit|Drag[A-Z]?\\w*|Drop)\\s*:',
+    'addEventListener\\(\\s*[\'"`](?:click|dblclick|contextmenu|pointer\\w*|mouse\\w*|touch\\w*|wheel|key\\w*)',
+  ].join('|'),
+);
+
+export function reactSlideWantsInput(compiled: string | null | undefined): boolean {
+  return Boolean(compiled) && INTERACTIVE_SLIDE_CODE.test(compiled as string);
 }
 
 /**
@@ -819,6 +884,65 @@ ${input.theme.customCss ?? ''}
     var safe = String(name == null ? '' : name);
     return Object.prototype.hasOwnProperty.call(ASSETS, safe) ? ASSETS[safe] : '';
   };
+  /**
+   * Viewer input (docs/react-slide-design.md, "Interactive slides").
+   *
+   * Pointer input needs nothing here: an interactive slide's frame takes the pointer, so its own
+   * onClick handlers see real events. Keys are harder. While focus is in the player, keys go to the
+   * player, which can only hand one over if it knows synchronously that the slide wants it — so a
+   * slide declares its keys up front with MS_CAPTURE_KEYS, the same contract custom-script
+   * animations use, and the player forwards those as real KeyboardEvents dispatched here. While
+   * focus is in the slide (after a click), keys arrive natively; any the slide neither declared nor
+   * handled are handed back so the player's shortcuts (page turn, Esc) keep working.
+   */
+  var capturedKeys = null;
+  function declareKeys() {
+    try {
+      parent.postMessage({ type: '${CUSTOM_SCRIPT_CAPTURE_MESSAGE}', keys: capturedKeys, pointer: false, wheel: false }, '*');
+    } catch (e) { /* the player is gone: nothing to declare to */ }
+  }
+  window.MS_CAPTURE_KEYS = function (keys) {
+    var list = typeof keys === 'string' ? [keys] : Array.prototype.slice.call(keys || [], 0, 64).map(String);
+    capturedKeys = list.indexOf('*') >= 0 ? '*' : (list.length ? list : null);
+    declareKeys();
+  };
+  window.MS_RELEASE_KEYS = function () { capturedKeys = null; declareKeys(); };
+  function keyIsCaptured(key) {
+    if (key === 'Escape') return false;
+    return capturedKeys === '*' || (capturedKeys !== null && capturedKeys.indexOf(key) >= 0);
+  }
+  var forwardedKeys = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function dispatchForwardedKey(data) {
+    if (data.kind !== 'keydown' && data.kind !== 'keyup') return;
+    var ev = new KeyboardEvent(data.kind, {
+      key: String(data.key || ''), code: String(data.code || ''), repeat: !!data.repeat,
+      ctrlKey: !!data.ctrlKey, shiftKey: !!data.shiftKey, altKey: !!data.altKey, metaKey: !!data.metaKey,
+      bubbles: true, cancelable: true,
+    });
+    if (forwardedKeys) forwardedKeys.add(ev);
+    (document.activeElement || document.body || document).dispatchEvent(ev);
+  }
+  function handBackKey(ev) {
+    if (forwardedKeys && forwardedKeys.has(ev)) return;
+    if (document.body.classList.contains('ms-inspect')) return;
+    if (keyIsCaptured(ev.key)) return;
+    var t = ev.target;
+    var tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
+    // Typing into the slide's own field is not a player shortcut.
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
+    // Decided after every listener has run, so a slide that called preventDefault keeps its key.
+    setTimeout(function () {
+      if (ev.defaultPrevented) return;
+      post({
+        type: 'ms-slide-key', kind: ev.type, key: ev.key, code: ev.code, repeat: !!ev.repeat,
+        ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey, altKey: ev.altKey, metaKey: ev.metaKey,
+      });
+    }, 0);
+  }
+  // keydown only: the player's shortcuts all act on keydown, and handing back a keyup whose keydown
+  // the slide kept would give the player half a key press.
+  window.addEventListener('keydown', handBackKey, true);
+
   var layersEl = document.getElementById('ms-text-layers');
   var textLayers = [];
   try { textLayers = JSON.parse(base64ToUtf8("${encodedLayers}")) || []; } catch (e) { textLayers = []; }
@@ -1178,6 +1302,11 @@ ${input.theme.customCss ?? ''}
   window.addEventListener('message', function (ev) {
     var data = ev.data;
     if (!data || typeof data !== 'object') return;
+    if (data.type === '${CUSTOM_SCRIPT_INPUT_MESSAGE}') {
+      // Only the player may type into the slide.
+      if (ev.source === parent) dispatchForwardedKey(data);
+      return;
+    }
     if (data.type === 'ms-slide-inspect') {
       document.body.classList.toggle('ms-inspect', !!data.enabled);
       if (!data.enabled && selected) { selected.classList.remove('ms-selected'); selected = null; }
@@ -1214,6 +1343,9 @@ ${input.theme.customCss ?? ''}
       return;
     }
     ReactDOM.createRoot(root).render(React.createElement(window.SlideComponent));
+    // Announce once even when nothing was captured: the player remembers the last declaration,
+    // and this is what tells it a freshly loaded slide claims no keys yet.
+    if (capturedKeys === null) declareKeys();
     // React 18 schedules the commit, so it can land *after* the next animation frame. Assigning
     // paths once on that frame therefore walked an empty root on slower machines: no element
     // carried a path, so clicks selected nothing and saved overrides were never applied — while

@@ -388,6 +388,18 @@ public/vendor/react.production.min.js, react-dom.production.min.js
 
 ---
 
+### 10.4 互動頁面：接收點擊與按鍵（Interactive slides）
+
+> 2026-12-19 補上，分支 `fix/react-slide-fullscreen-input`。之前 React 頁的程式在全螢幕收不到點擊與按鍵。
+
+iframe 蓋住整個舞台，所以預設是 `pointer-events: none`，點擊、繪圖和點擊暫停都歸播放器。
+
+- **誰算互動頁**：`reactSlideWantsInput(compiled)` 會比對編譯後的程式碼。只要出現 `onClick` 這類事件 prop、`addEventListener('click'|'key…'|'pointer…' …)`、`MS_CAPTURE_KEYS` 或 `data-ms-href` 其中之一就算。互動頁在沒有檢視元素、沒有繪圖、沒有選取區域時拿到滑鼠。一般面板和全螢幕的兩種版面都用同一個判斷，全螢幕之前完全沒有傳 `interactive`，這就是原本的 bug。
+- **焦點在播放器時的按鍵**：沿用 custom-script 動畫的宣告式協定（`customScriptInput.ts`）。播放器必須同步決定要不要吃掉一個鍵，所以投影片要先用 `MS_CAPTURE_KEYS([...])` 宣告。`ReactSlideFrame` 把 live 的 iframe 登記進仲裁表，scope 取自程式碼的雜湊，所以一般面板和全螢幕兩份共用宣告。宣告過的鍵以 `makeslide:animation-input` 送進 sandbox，再由 sandbox 對 `document.activeElement` 發出真正的 `KeyboardEvent`。Escape 永遠保留給播放器。
+- **焦點在投影片時的按鍵**：使用者點過投影片後，鍵盤事件只進 iframe。sandbox 會在所有 listener 跑完後檢查 keydown：沒宣告、也沒有 `preventDefault()` 的鍵，以 `ms-slide-key` 送回父頁。父頁對 `window` 重新發出 `KeyboardEvent`，換頁和 Esc 照常運作。只送回 keydown，因為播放器的快捷鍵都在 keydown 處理。
+- **副作用**：宣告了按鍵，`hasActiveCustomScriptCapture()` 就會成立，自動換頁會等到 `MS_RELEASE_KEYS()`。互動頁上點投影片不會暫停播放。
+- **限制**：烘焙、匯出和 AI 看圖用的都是初次渲染的畫面。AI 生成（`generate_page_react_slide`）仍然只產生靜態頁，互動頁要用 `set_page_react_slide` 手寫。寫法寫在 MCP 工具說明裡，說明中的範例由 `mcp-react-slide-interactive-doc.test.ts` 保證能通過後端檢查與編譯。
+
 ## 11. 測試計畫
 
 後端（`backend/test/reactSlide.test.ts`）：

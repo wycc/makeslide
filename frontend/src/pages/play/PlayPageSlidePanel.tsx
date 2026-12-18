@@ -25,6 +25,7 @@ import { ApiError, fetchPageGenerationPrompts, fetchPdfRunHistory, fetchPdfSlowA
 import { copyTextToClipboard } from '../../lib/clipboard';
 import { estimateSpeech, formatSpeakingTime, speechCountLabelParts } from '../../lib/speakingTimeEstimate';
 import { clamp } from '../../lib/clamp';
+import { reactSlideWantsInput } from '../../lib/reactSlide';
 import { hasPlayableAnimation } from '../../lib/animationSpec';
 import { normalizedPointerPosition } from '../../lib/normalizedPointerPosition';
 import { NarrationSlideOverlay } from './NarrationSlideOverlay';
@@ -794,14 +795,14 @@ export function PlayPageSlidePanel() {
                       // The build state of a step-built page. Undefined on an ordinary React page,
                       // which must keep showing everything it draws.
                       step: currentPageStep,
-                      // Links are only clickable when nothing else wants the pointer. Gated on the
-                      // page actually having one, so an ordinary React slide keeps letting the
+                      // Links and the slide's own click/key handlers only get input when nothing else
+                      // wants the pointer. Gated on the page actually listening for input, so an ordinary React slide keeps letting the
                       // drawing canvas and the region picker have the clicks.
                       interactive:
                         !reactInspect
                         && !imageEditSelectMode
                         && !(drawingMode && drawingTool !== 'cursor')
-                        && reactCompiled.includes('data-ms-href'),
+                        && reactSlideWantsInput(reactCompiled),
                       onSelect: setReactSelection,
                       onStats: setReactSandboxStats,
                       onSelectLayer: (layerId: string) => {
