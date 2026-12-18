@@ -3517,7 +3517,7 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **MCP 說明**（使用者追加要求）：`set_page_react_slide` 新增「互動頁面」一節，說明點擊與按鍵的寫法、範例、自動換頁會等待、匯出只看初次渲染等限制。`generate_page_react_slide` 註明它只產生靜態頁。設計文件新增 §10.4。
 - 驗證：前後端 `tsc`；前端相關測試 98/98（新增判斷函式、按鍵 payload、active 登記、sandbox 文件內容等測試）；後端新測 3 條（說明內容、範例能通過檢查並編譯），`mcp-react-slide` 14/14。用 Playwright 在真實 Chromium 載入 sandbox 文件，確認點擊、轉送進來的按鍵（`onKeyDown` 和 `window` 都收到）、送回未處理的鍵都正確。**尚未**在完整 app 的全螢幕實測。
 - 未做：AI 生成的系統提示詞仍要求靜態元件（使用者的文字覆寫要套在固定的 DOM 上），所以互動頁要用 `set_page_react_slide` 手寫。
-- 分支 `fix/react-slide-fullscreen-input`，尚未合併。
+- 分支 `fix/react-slide-fullscreen-input`，2026-12-19 以 `--no-ff` merge 回 master。
 
 ## 工作記錄
 
@@ -4135,3 +4135,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-17 | （使用者回報）YouTube 字幕無法下載：三層全部失敗。yt-dlp 因為這台機器沒有 Python 3.10 以上而從未執行，`youtube-caption-extractor` 1.9.1 的 player API 回 400，下載音訊再轉文字也要靠 yt-dlp。已把套件升級到 1.10.3，並加上語言檢查：要求的語言沒有字幕時它會退回第一條字幕軌，這支英文影片要求 zh-TW 時拿回阿拉伯文。另外用 conda 建了 Python 3.12，以新的 `YT_DLP_PYTHON` 指定給 yt-dlp。實測拿到英文 725 行；yt-dlp 抓字幕仍被 YouTube 回 429（需要 curl_cffi 模擬瀏覽器，安裝被權限分類器拒絕，等使用者決定）。新測 2 條，YouTube 相關 7/7。尚未合併 | fix/youtube-captions |
 | 2026-12-17 | （使用者要求）把 `fix/youtube-captions` 以 `--no-ff` 合併回 master，沒有衝突。合併時 `hY1PKFQFvh` 的重新產生圖片還在跑，所以在暫時的 worktree 裡合併：主目錄從分支切到 master 時只有 TODO.md 不同，不會動到 `backend/src`、不會觸發重載。服務在 13:22 重載後跑的就是這個分支的程式碼（也已讀到 `YT_DLP_PYTHON`），所以不必再重載 | fix/youtube-captions → master |
 | 2026-12-19 | （使用者回報＋追加要求）React 頁的程式在全螢幕收不到點擊與按鍵：全螢幕沒傳 `interactive`，iframe 一直不收滑鼠，按鍵也沒有路徑進 sandbox。新增 `reactSlideWantsInput()` 讓有事件處理的頁面拿到滑鼠；按鍵沿用 custom-script 的宣告協定（`MS_CAPTURE_KEYS`／`MS_RELEASE_KEYS`），焦點在投影片時未處理的 keydown 送回播放器。MCP `set_page_react_slide` 說明互動頁寫法並附範例（測試保證能編譯）。tsc 通過、前端相關 98/98、後端新測 3 條＋`mcp-react-slide` 14/14、Playwright 驗證 sandbox 行為；尚未在完整 app 全螢幕實測。尚未合併 | fix/react-slide-fullscreen-input |
+| 2026-12-19 | （使用者要求）把 `fix/react-slide-fullscreen-input` 以 `--no-ff` 合併回 master，沒有衝突。在暫時的 worktree 裡合併：主目錄原本就在這個分支，後端與前端 dist 跑的已是同一份程式碼，切回 master 時只有 TODO.md 不同，不會觸發後端重載 | fix/react-slide-fullscreen-input → master |
