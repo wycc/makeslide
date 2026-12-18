@@ -434,3 +434,25 @@ test("rectContains includes the edges", () => {
   assert.equal(rectContains(rect, 111, 70), false);
   assert.equal(rectContains(rect, 10, 19), false);
 });
+
+test("a frame registered active receives its declared keys without a separate activation", () => {
+  resetCustomScriptFrames();
+  const live = fakeFrame();
+  const other = fakeFrame();
+  // Two copies of one React slide (normal panel + fullscreen): only the copy registered active
+  // is being viewed, and registering the other must not switch it on.
+  registerCustomScriptFrame("react-slide:x", live.handle, { active: true });
+  const disposeOther = registerCustomScriptFrame("react-slide:x", other.handle);
+  applyCustomScriptCaptureMessage(live.contentWindow, { type: CUSTOM_SCRIPT_CAPTURE_MESSAGE, keys: ["ArrowRight"] });
+  const { ev, state } = fakeKeyEvent("ArrowRight");
+  assert.equal(handleAnimationKeyboardEvent(ev), true);
+  assert.equal(state.prevented, true);
+  assert.equal(live.posted.length, 1);
+  assert.equal(live.posted[0]?.type, CUSTOM_SCRIPT_INPUT_MESSAGE);
+  assert.equal(other.posted.length, 0);
+  // Removing the inactive copy leaves the active one as it was.
+  disposeOther();
+  assert.equal(handleAnimationKeyboardEvent(fakeKeyEvent("ArrowRight").ev), true);
+  assert.equal(live.posted.length, 2);
+  resetCustomScriptFrames();
+});

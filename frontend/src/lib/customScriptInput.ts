@@ -114,9 +114,15 @@ const handledEvents = new WeakSet<Event>();
  * Registers an animation frame. Returns the unregister function; call it when
  * the effect's iframe goes away so a stale frame can't keep swallowing input.
  */
-export function registerCustomScriptFrame(effectId: string, handle: CustomScriptFrameHandle): () => void {
+export function registerCustomScriptFrame(
+  effectId: string,
+  handle: CustomScriptFrameHandle,
+  options: { active?: boolean } = {},
+): () => void {
   const capture = captureByEffect.get(effectId) ?? NO_CAPTURE;
-  const entry: FrameEntry = { effectId, handle, active: false, capture };
+  // `active` up front is for a frame whose on-screen state is its own (a React slide): toggling it
+  // later with setCustomScriptFrameActive would also flip every other copy of the same scope.
+  const entry: FrameEntry = { effectId, handle, active: options.active === true, capture };
   frames.push(entry);
   debugLog('[animation-input] registered frame', { effectId, capture: describeCapture(capture) });
   notifyCaptureChange();
