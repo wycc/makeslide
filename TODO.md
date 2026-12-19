@@ -7,6 +7,17 @@
 - 自 2026-06-27「計數重設」起算，截至封存時（舊檔第一二八輪）已完成 **8/100** 個項目，未達上限。後續 loop 接續此計數。
 - 最新進度：截至第二二一輪已完成 **100/100 — 已達上限（LOOP.md 第 3 條）**。自動 loop 已停止新增/執行新項目，等待使用者決定是否重設計數（於本檔末加 `---- 計數重設 ----` 標記）或調整/取消門檻。
 
+## VoAI 作為 TTS 供應商（使用者要求，2026-12-20）★ 使用者要求功能，不計入計數
+
+使用者要求新增 [VoAI](https://connect.voai.ai/docs/index.html) 的 TTS provider。分支 `feat/voai-tts` → master／worktree/demo16。
+
+- [x] **查證 API**：文件只寫 `{{BASE_URL}}`，實測 `https://connect.voai.ai/TTS/GetSpeaker` 不帶金鑰回 401 `{"msg":"Invalid api-key."}`，以此為預設 base URL。合成是 `POST /TTS/Speech`（`x-api-key`、JSON `{version, text, speaker, style, speed}`，回應就是音訊），講者清單是 `GET /TTS/GetSpeaker`，錯誤一律 `{"msg"}`，529＝同時請求數上限。
+- [x] **後端**：新供應商 `voai`（[voai.ts](backend/src/services/voai.ts)），逐段合成、每位講者一段。設定 `VOAI_API_KEY`、`VOAI_BASE_URL`、`VOAI_TTS_MODEL`（Classic／Neo／Sota+／Mosa，預設 Sota+）與兩位講者的聲音／人設。聲音寫成「佑希」或「佑希:聊天」（風格預設「預設」）；留空用佑希／子墨，簡報上殘留的 OpenAI／Gemini 聲音名會跳過。超過 1000 字在句號切開、WAV 接成一段；速度夾在 0.5–1.5；529 比照 429 重試。可當主要或備援 TTS；試聽、計費（暫以每百萬字 $15 計）、金鑰狀態、設定 API 都已支援。新端點 `GET /api/system/voai/speakers`。
+- [x] **前端**：主要／備援 TTS 下拉新增 VoAI；選取後顯示金鑰、base URL、模型下拉、兩位講者的人設與聲音（輸入框＋從 VoAI 即時讀到的「講者:風格」選單，讀不到時顯示原因、仍可直接打字）。簡報的聲音選單對 VoAI 只有「沿用設定」（講者清單依帳號而定）。
+- [x] **驗證**：新測試 `voai-tts.test.ts` 8 條（以本機假 VoAI 跑完整雙人頁、長文分段合併、529／400 錯誤、講者清單解析）；前後端 tsc、vite build、前端相關 224/224 通過。TTS／設定相關後端 8 條失敗在 master 上一樣失敗（本機有系統金鑰造成），與本次無關。demo16 已快轉、重建前端、後端已重載。
+- [ ] **沒能實測**：本機沒有 VoAI 金鑰，沒有打過真的 VoAI；文件範例裡的「佑希」「子墨」是否在每個模型都存在也未確認（預設聲音若不存在，請在設定裡從講者選單改選）。VoAI 沒有指示欄位，人設與 `[[ 語氣 ]]` 只影響逐字稿寫法，不影響念法。
+- [ ] **使用者要做的**：到「設定 → AI 設定」把 TTS 供應商選成 VoAI、填入 VOAI_API_KEY 存檔，再從講者選單挑兩位講者，重新產生語音即可。
+
 ## 測驗中學員名單全螢幕兩欄顯示（使用者要求，2026-11-03）★ 使用者要求功能，不計入計數
 
 使用者要求：測驗中加一個放大按鍵，把左側放大成全螢幕，用兩欄顯示所有使用者。分支 `feat/quiz-students-fullscreen` → master／worktree/demo16。
@@ -4168,3 +4179,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-15 | （使用者需求）iPad 作答改善：監考改用全螢幕相容層（webkit 前綴），舊版 iPadOS 也能全螢幕；iOS 測驗頁暫時拿掉 manifest，「加入主畫面」直接記下測驗網址、從圖示開啟就進測驗；iOS 專用提示。tsc＋監考相關 36/36 | feat/proctor-ipad-fullscreen-homescreen → master／worktree/demo16 |
 | 2026-12-15 | （使用者要求）Device Farm iPad 實測：新增 `ipad-fullscreen` 情境並修正 iOS 導覽競態（`gotoSite` 只比網域）。iPad 2022 6/6 通過：測驗頁拿掉 manifest、真的觸控後進入全螢幕（之前沒進入是合成 click 造成）、往下滑不算離開。加入主畫面因無可用 iPad 未測完 | test/devicefarm-ipad-fullscreen → master |
 | 2026-12-16 | （使用者需求）課後報告「最容易答錯的題目」每題加「複製」，複製完整題目、選項、答案與解析；修正複製摘要失敗仍顯示成功。tsc＋相關 37/37 | feat/report-copy-hardest-question → master／worktree/demo16 |
+| 2026-12-20 | （使用者需求）新增 VoAI TTS 供應商：`POST /TTS/Speech`、講者「名字:風格」、長文分段、529 重試、設定頁即時講者選單；可當主要／備援。tsc＋voai 8/8＋前端相關 224/224；未以真金鑰實測 | feat/voai-tts → master／worktree/demo16 |
