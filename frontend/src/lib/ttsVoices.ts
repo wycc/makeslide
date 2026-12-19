@@ -106,7 +106,7 @@ export function voiceLabelForProvider(
 ): string {
   // audio.cpp voice ids are family-specific strings with no gender table to look them up in;
   // showing the raw id is the only honest label.
-  if (provider === 'audiocpp') return voice;
+  if (provider === 'audiocpp' || provider === 'voai') return voice;
   return provider === 'openai' ? openaiVoiceLabel(voice, genderLabels) : geminiVoiceLabel(voice, genderLabels);
 }
 
@@ -265,6 +265,9 @@ export const TTS_VOICES_BY_PROVIDER = {
   // on the server would ship a different set with no way to enumerate it from here — that is what
   // the empty default ('') and the "use the voice from settings" entry callers add are for.
   audiocpp: AUDIOCPP_QWEN3_VOICES.map((v) => v.id),
+  // VoAI's speakers depend on the account and model (GET /TTS/GetSpeaker), so decks inherit the
+  // pair chosen on the settings page rather than picking from a fixed list here.
+  voai: [] as readonly string[],
 } as const;
 
 export const DEFAULT_TTS_VOICE_BY_PROVIDER = {
@@ -275,6 +278,7 @@ export const DEFAULT_TTS_VOICE_BY_PROVIDER = {
   // '' = no per-deck override; audio.cpp falls back to the family's own default (see
   // audioCppEffectiveVoice in backend/src/services/audiocpp.ts).
   audiocpp: '',
+  voai: '',
 } as const;
 
 /**

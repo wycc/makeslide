@@ -352,6 +352,7 @@ export function scriptStyleForTtsProvider(
     | 'openaiTtsSpeaker1' | 'openaiTtsSpeaker2'
     | 'openrouterTtsSpeaker1' | 'openrouterTtsSpeaker2'
     | 'cguAirTtsSpeaker1' | 'cguAirTtsSpeaker2'
+    | 'voaiTtsSpeaker1' | 'voaiTtsSpeaker2'
     | 'audiocppTtsSpeaker1' | 'audiocppTtsSpeaker2'
   >,
 ): { format: 'openai' | 'gemini'; speaker1Persona: string; speaker2Persona: string } {

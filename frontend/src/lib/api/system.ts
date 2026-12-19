@@ -12,7 +12,8 @@ export type AudioCppMode = 'auto' | 'cli' | 'server';
 export type AudioCppBackendSetting = 'auto' | 'cpu' | 'cuda' | 'vulkan' | 'metal' | 'hip' | 'best';
 // 'cgu-air' reaches OpenAI's TTS through the CGU Air gateway; 'openrouter' reaches Gemini TTS through OpenRouter; 'audiocpp' is the local engine
 // (services/audiocpp.ts on the backend) and needs no API key.
-export type TtsProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'audiocpp';
+// 'voai' is VoAI ConnectAPI (Taiwanese-accented speakers such as 佑希; voice = 「名字」 or 「名字:風格」).
+export type TtsProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'voai' | 'audiocpp';
 /**
  * Providers that authenticate with nothing because they run on the server's own hardware.
  * Mirrors the backend's providerAvailability.isKeylessProvider: anywhere the UI reasons about
@@ -49,6 +50,7 @@ export interface OpenAIKeyStatusResponse {
   has_cgu_air_key?: boolean;
   has_openrouter_key?: boolean;
   has_qwen_key?: boolean;
+  has_voai_key?: boolean;
   llm_provider?: LlmProvider;
   tts_provider?: TtsProvider;
   /** 選定的 LLM provider（或已設定的次要 provider）有 key，LLM 相關功能才可用。 */
@@ -70,11 +72,14 @@ export interface SystemAiSettings {
   cgu_air_base_url?: string;
   openrouter_api_key?: string;
   openrouter_base_url?: string;
+  voai_api_key?: string;
+  voai_base_url?: string;
   has_openai_key: boolean;
   has_gemini_key: boolean;
   has_cgu_air_key?: boolean;
   has_openrouter_key?: boolean;
   has_qwen_key?: boolean;
+  has_voai_key?: boolean;
   /** 選定的 provider（或次要 provider）有 key，對應功能才可用；後端 providerAvailability.ts 算好的。 */
   llm_enabled?: boolean;
   tts_enabled?: boolean;
@@ -125,6 +130,11 @@ export interface SystemAiSettings {
   openrouter_tts_speaker2?: string;
   openrouter_tts_speaker1_voice?: string;
   openrouter_tts_speaker2_voice?: string;
+  voai_tts_model?: string;
+  voai_tts_speaker1?: string;
+  voai_tts_speaker2?: string;
+  voai_tts_speaker1_voice?: string;
+  voai_tts_speaker2_voice?: string;
   audiocpp_tts_mode?: AudioCppMode;
   audiocpp_tts_base_url?: string;
   audiocpp_tts_bin?: string;
@@ -172,6 +182,8 @@ export interface UpdateSystemAiSettingsPayload {
   cgu_air_base_url?: string;
   openrouter_api_key?: string;
   openrouter_base_url?: string;
+  voai_api_key?: string;
+  voai_base_url?: string;
   llm_provider?: LlmProvider;
   tts_provider?: TtsProvider;
   secondary_llm_provider?: LlmProvider | '';
@@ -212,6 +224,11 @@ export interface UpdateSystemAiSettingsPayload {
   openrouter_tts_speaker2?: string;
   openrouter_tts_speaker1_voice?: string;
   openrouter_tts_speaker2_voice?: string;
+  voai_tts_model?: string;
+  voai_tts_speaker1?: string;
+  voai_tts_speaker2?: string;
+  voai_tts_speaker1_voice?: string;
+  voai_tts_speaker2_voice?: string;
   audiocpp_tts_mode?: AudioCppMode;
   audiocpp_tts_base_url?: string;
   audiocpp_tts_bin?: string;
@@ -566,6 +583,26 @@ export async function fetchCguAirModels(): Promise<CguAirModelList> {
   const resp = await fetch('api/system/cgu-air/models');
   if (!resp.ok) throw await parseErrorBody(resp);
   return (await resp.json()) as CguAirModelList;
+}
+
+export interface VoaiSpeaker {
+  name: string;
+  styles: string[];
+  gender?: string;
+  age?: number;
+  category?: string;
+}
+export interface VoaiSpeakerList {
+  models: Array<{ version: string; remark?: string; speakers: VoaiSpeaker[] }>;
+  /** Set when VoAI could not be reached (no key, wrong key…); the settings page then takes free text. */
+  error: string | null;
+}
+
+/** VoAI's speakers and styles for the account's key (GET /TTS/GetSpeaker, via the backend). */
+export async function fetchVoaiSpeakers(): Promise<VoaiSpeakerList> {
+  const resp = await fetch('api/system/voai/speakers');
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as VoaiSpeakerList;
 }
 
 /** The TTS models audio.cpp has installed, so the settings page can offer them as a menu. */

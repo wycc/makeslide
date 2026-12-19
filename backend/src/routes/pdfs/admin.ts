@@ -18,6 +18,7 @@ import {
 import { invalidateOpenAIClientCache, openRouterDefaultImageModel, resolveCguAirImageFallback, setOpenAIApiKeyRuntime, setOpenAIBaseUrlRuntime } from '../../services/openai';
 import { getAccountWeeklyUsage, isDefaultSourceQuotaExceededError } from '../../services/defaultSourceQuota';
 import { invalidateCguAirModelCache, listCguAirLlmModels } from '../../services/cguAirModels';
+import { listVoaiSpeakers } from '../../services/voai';
 import { currentAccountId } from '../../services/accountContext';
 import { mcpResourceUrl } from '../../services/externalUrl';
 import { hasProviderKey, llmAvailability, missingKeyMessage, ttsAutoFallbackProvider, ttsAvailability } from '../../services/providerAvailability';
@@ -102,11 +103,14 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     cgu_air_base_url: runtime.cguAirBaseUrl,
     openrouter_api_key: ownKeys.openrouterApiKey,
     openrouter_base_url: runtime.openrouterBaseUrl,
+    voai_api_key: ownKeys.voaiApiKey,
+    voai_base_url: runtime.voaiBaseUrl,
     has_openai_key: hasProviderKey(runtime, 'openai'),
     has_gemini_key: hasProviderKey(runtime, 'gemini'),
     has_cgu_air_key: hasProviderKey(runtime, 'cgu-air'),
     has_openrouter_key: hasProviderKey(runtime, 'openrouter'),
     has_qwen_key: hasProviderKey(runtime, 'qwen'),
+    has_voai_key: hasProviderKey(runtime, 'voai'),
     // 「這類功能現在能不能用」的單一判斷來源，前端據此停用對應按鈕（見 useProviderStatus）。
     llm_enabled: llmAvailability(accountId).enabled,
     tts_enabled: ttsAvailability(accountId).enabled,
@@ -148,6 +152,11 @@ function aiSettingsResponse(accountId: string, isAdmin: boolean, request: Fastif
     cgu_air_tts_speaker2: runtime.cguAirTtsSpeaker2,
     cgu_air_tts_speaker1_voice: runtime.cguAirTtsSpeaker1Voice,
     cgu_air_tts_speaker2_voice: runtime.cguAirTtsSpeaker2Voice,
+    voai_tts_model: runtime.voaiTtsModel,
+    voai_tts_speaker1: runtime.voaiTtsSpeaker1,
+    voai_tts_speaker2: runtime.voaiTtsSpeaker2,
+    voai_tts_speaker1_voice: runtime.voaiTtsSpeaker1Voice,
+    voai_tts_speaker2_voice: runtime.voaiTtsSpeaker2Voice,
     openrouter_tts_model: runtime.openrouterTtsModel,
     openrouter_tts_speaker1: runtime.openrouterTtsSpeaker1,
     openrouter_tts_speaker2: runtime.openrouterTtsSpeaker2,
@@ -238,6 +247,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       has_cgu_air_key: hasProviderKey(runtime, 'cgu-air'),
       has_openrouter_key: hasProviderKey(runtime, 'openrouter'),
       has_qwen_key: hasProviderKey(runtime, 'qwen'),
+      has_voai_key: hasProviderKey(runtime, 'voai'),
       llm_provider: runtime.llmProvider,
       tts_provider: runtime.ttsProvider,
       llm_enabled: llm.enabled,
@@ -284,6 +294,8 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       cguAirBaseUrl: data.cgu_air_base_url,
       openrouterApiKey: data.openrouter_api_key,
       openrouterBaseUrl: data.openrouter_base_url,
+      voaiApiKey: data.voai_api_key,
+      voaiBaseUrl: data.voai_base_url,
       llmProvider: data.llm_provider,
       ttsProvider: data.tts_provider,
       secondaryLlmProvider: data.secondary_llm_provider,
@@ -317,6 +329,11 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       cguAirTtsSpeaker2: data.cgu_air_tts_speaker2,
       cguAirTtsSpeaker1Voice: data.cgu_air_tts_speaker1_voice,
       cguAirTtsSpeaker2Voice: data.cgu_air_tts_speaker2_voice,
+      voaiTtsModel: data.voai_tts_model,
+      voaiTtsSpeaker1: data.voai_tts_speaker1,
+      voaiTtsSpeaker2: data.voai_tts_speaker2,
+      voaiTtsSpeaker1Voice: data.voai_tts_speaker1_voice,
+      voaiTtsSpeaker2Voice: data.voai_tts_speaker2_voice,
       openrouterTtsModel: data.openrouter_tts_model,
       openrouterTtsSpeaker1: data.openrouter_tts_speaker1,
       openrouterTtsSpeaker2: data.openrouter_tts_speaker2,
@@ -472,6 +489,17 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   // CGU Air 實際提供的對話模型（即時讀它的 /models，用帳號目前的金鑰），設定頁據此做成選單。
   app.get('/api/system/cgu-air/models', async (_request, reply) => {
     return reply.code(200).send(await listCguAirLlmModels(currentAccountId()));
+  });
+
+  // VoAI 帳號可用的講者與風格（即時讀 GET /TTS/GetSpeaker），設定頁與簡報的聲音選單據此列出。
+  // 失敗（沒金鑰、金鑰錯）不回錯誤碼，回 error 讓前端退回自由輸入。
+  app.get('/api/system/voai/speakers', async (_request, reply) => {
+    try {
+      const models = await listVoaiSpeakers({ settings: getRuntimeAiSettings() });
+      return reply.code(200).send({ models, error: null });
+    } catch (err) {
+      return reply.code(200).send({ models: [], error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get('/api/system/audiocpp/models', async (_request, reply) => {

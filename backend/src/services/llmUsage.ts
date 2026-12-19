@@ -77,6 +77,9 @@ const TTS_PRICE_PER_1M_CHARS_DEFAULT: Record<TtsProvider, number> = {
   openrouter: 15,
   // CGU Air forwards to OpenAI's TTS; the model tables usually decide the rate anyway.
   'cgu-air': 15,
+  // VoAI bills points (1 point per character); there is no public USD price, so it is metered like the
+  // other per-character services to keep the shared-key quota meaningful.
+  voai: 15,
   // audio.cpp runs on the operator's own hardware: no per-character price exists, and counting a
   // notional one would eat into a quota that is there to bound spending on a shared API key.
   audiocpp: 0,

@@ -115,7 +115,7 @@ export function TtsDialog({
             >
               {/* audio.cpp decks can also inherit the family default voice instead of naming
                   one of the packaged speakers below. */}
-              {ttsProvider === 'audiocpp' ? (
+              {ttsProvider === 'audiocpp' || ttsProvider === 'voai' ? (
                 <option value="" className={OPTION_CLASS}>{t('play.ttsDialog.voiceFromSettings')}</option>
               ) : null}
               {availableTtsVoices.map((v) => (

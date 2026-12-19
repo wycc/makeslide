@@ -4,6 +4,7 @@ import { GroupsManager } from '../components/GroupsManager';
 import { AudioCppVoiceField } from './settings/AudioCppVoiceField';
 import { AudioCppModelField } from './settings/AudioCppModelField';
 import { CguAirModelField } from './settings/CguAirModelField';
+import { VoaiVoiceField, useVoaiSpeakers, voaiVoiceOptions } from './settings/VoaiVoiceField';
 import { providerFieldVisibility } from './settings/providerFieldVisibility';
 import {
   ApiError,
@@ -112,6 +113,8 @@ export default function SettingsPage() {
   const [cguAirApiKey, setCguAirApiKey] = useState('');
   const [cguAirBaseUrl, setCguAirBaseUrl] = useState('https://air.cgu.edu.tw/cgullmapi/v1');
   const [openrouterApiKey, setOpenrouterApiKey] = useState('');
+  const [voaiApiKey, setVoaiApiKey] = useState('');
+  const [voaiBaseUrl, setVoaiBaseUrl] = useState('');
   const [openrouterBaseUrl, setOpenrouterBaseUrl] = useState('https://openrouter.ai/api/v1');
   const [llmProvider, setLlmProvider] = useState<LlmProvider>('openai');
   const [ttsProvider, setTtsProvider] = useState<TtsProvider>('openai');
@@ -167,6 +170,11 @@ export default function SettingsPage() {
   const [cguAirTtsSpeaker2, setCguAirTtsSpeaker2] = useState('');
   const [cguAirTtsSpeaker1Voice, setCguAirTtsSpeaker1Voice] = useState('');
   const [cguAirTtsSpeaker2Voice, setCguAirTtsSpeaker2Voice] = useState('');
+  const [voaiTtsModel, setVoaiTtsModel] = useState('');
+  const [voaiTtsSpeaker1, setVoaiTtsSpeaker1] = useState('');
+  const [voaiTtsSpeaker2, setVoaiTtsSpeaker2] = useState('');
+  const [voaiTtsSpeaker1Voice, setVoaiTtsSpeaker1Voice] = useState('');
+  const [voaiTtsSpeaker2Voice, setVoaiTtsSpeaker2Voice] = useState('');
   const [openrouterTtsModel, setOpenrouterTtsModel] = useState('');
   const [openrouterTtsSpeaker1, setOpenrouterTtsSpeaker1] = useState('');
   const [openrouterTtsSpeaker2, setOpenrouterTtsSpeaker2] = useState('');
@@ -292,6 +300,13 @@ export default function SettingsPage() {
       setCguAirTtsSpeaker2(s.cgu_air_tts_speaker2 ?? '');
       setCguAirTtsSpeaker1Voice(s.cgu_air_tts_speaker1_voice ?? '');
       setCguAirTtsSpeaker2Voice(s.cgu_air_tts_speaker2_voice ?? '');
+      setVoaiApiKey(s.voai_api_key ?? '');
+      setVoaiBaseUrl(s.voai_base_url ?? '');
+      setVoaiTtsModel(s.voai_tts_model ?? '');
+      setVoaiTtsSpeaker1(s.voai_tts_speaker1 ?? '');
+      setVoaiTtsSpeaker2(s.voai_tts_speaker2 ?? '');
+      setVoaiTtsSpeaker1Voice(s.voai_tts_speaker1_voice ?? '');
+      setVoaiTtsSpeaker2Voice(s.voai_tts_speaker2_voice ?? '');
       setOpenrouterTtsModel(s.openrouter_tts_model ?? '');
       setOpenrouterTtsSpeaker1(s.openrouter_tts_speaker1 ?? '');
       setOpenrouterTtsSpeaker2(s.openrouter_tts_speaker2 ?? '');
@@ -314,6 +329,7 @@ export default function SettingsPage() {
         'cgu-air': Boolean(s.has_cgu_air_key),
         openrouter: Boolean(s.has_openrouter_key),
         qwen: Boolean(s.has_qwen_key),
+        voai: Boolean(s.has_voai_key),
       });
       setAccountId(s.account_id ?? 'default');
       const loadedUiLanguage = s.ui_language ?? getStoredUiLanguage();
@@ -394,6 +410,8 @@ export default function SettingsPage() {
         cgu_air_api_key: cguAirApiKey.trim(),
         cgu_air_base_url: cguAirBaseUrl.trim() || DEFAULT_CGU_AIR_BASE_URL,
         openrouter_api_key: openrouterApiKey.trim(),
+        voai_api_key: voaiApiKey.trim(),
+        voai_base_url: voaiBaseUrl.trim(),
         openrouter_base_url: openrouterBaseUrl.trim() || DEFAULT_OPENROUTER_BASE_URL,
         llm_provider: llmProvider,
         tts_provider: ttsProvider,
@@ -427,6 +445,11 @@ export default function SettingsPage() {
         cgu_air_tts_speaker2: cguAirTtsSpeaker2.trim(),
         cgu_air_tts_speaker1_voice: cguAirTtsSpeaker1Voice.trim(),
         cgu_air_tts_speaker2_voice: cguAirTtsSpeaker2Voice.trim(),
+        voai_tts_model: voaiTtsModel.trim(),
+        voai_tts_speaker1: voaiTtsSpeaker1.trim(),
+        voai_tts_speaker2: voaiTtsSpeaker2.trim(),
+        voai_tts_speaker1_voice: voaiTtsSpeaker1Voice.trim(),
+        voai_tts_speaker2_voice: voaiTtsSpeaker2Voice.trim(),
         openrouter_tts_model: openrouterTtsModel.trim(),
         openrouter_tts_speaker1: openrouterTtsSpeaker1.trim(),
         openrouter_tts_speaker2: openrouterTtsSpeaker2.trim(),
@@ -478,6 +501,7 @@ export default function SettingsPage() {
         'cgu-air': Boolean(updated.has_cgu_air_key),
         openrouter: Boolean(updated.has_openrouter_key),
         qwen: Boolean(updated.has_qwen_key),
+        voai: Boolean(updated.has_voai_key),
       });
       // 剛補上（或清掉）key，其他畫面上被停用的 AI 按鈕要立刻跟著解鎖／鎖上。
       void refreshProviderStatus();
@@ -488,6 +512,7 @@ export default function SettingsPage() {
       setCguAirApiKey(updated.cgu_air_api_key ?? '');
       setOpenrouterApiKey(updated.openrouter_api_key ?? '');
       setQwenApiKey(updated.qwen_api_key ?? '');
+      setVoaiApiKey(updated.voai_api_key ?? '');
       setCguAirModelsReload((n) => n + 1);
       setTtsFallback(updated.tts_provider_fallback ? { selected: updated.tts_provider, fallback: updated.tts_provider_fallback } : null);
       window.setTimeout(() => navigate('/'), 300);
@@ -655,6 +680,7 @@ export default function SettingsPage() {
     'cgu-air': cguAirApiKey,
     openrouter: openrouterApiKey,
     qwen: qwenApiKey,
+    voai: voaiApiKey,
   };
   // 欄位空白但這家仍可用＝目前走系統預設金鑰；講清楚，免得使用者以為沒有金鑰。
   const apiKeyPlaceholder = (provider: string, example: string) =>
@@ -713,6 +739,9 @@ export default function SettingsPage() {
     cguAirImageSubstitute: cguAirImageFallback === 'cgu-air' ? '' : cguAirImageFallback || cguAirImageFallbackEffective || '',
     showAll: showAllProviderFields,
   });
+  // VoAI 的講者清單依帳號與模型而定，只有真的選了 VoAI 時才去問（存檔後重抓，金鑰可能剛填）。
+  const voaiSpeakers = useVoaiSpeakers(visibleFields.tts('voai') && Boolean(voaiApiKey.trim() || savedProviderKeys.voai), cguAirModelsReload);
+  const voaiOptions = voaiVoiceOptions(voaiSpeakers, voaiTtsModel || 'Sota+');
 
   const getMcpConfigJson = useCallback(() => {
     const backendUrl = window.location.origin;
@@ -1098,6 +1127,7 @@ export default function SettingsPage() {
                       <option value="gemini">{providerOptionLabel('gemini', 'Gemini')}</option>
                       <option value="cgu-air">{providerOptionLabel('cgu-air', 'CGU Air（OpenAI TTS）')}</option>
                       <option value="openrouter">{providerOptionLabel('openrouter', 'OpenRouter（Gemini TTS）')}</option>
+                      <option value="voai">{providerOptionLabel('voai', 'VoAI')}</option>
                       <option value="audiocpp">{providerOptionLabel('audiocpp', t('settings.audiocppProviderLabel'))}</option>
                     </select>
                     {ttsFallback && ttsFallback.selected === ttsProvider ? (
@@ -1127,6 +1157,7 @@ export default function SettingsPage() {
                       <option value="gemini">{providerOptionLabel('gemini', 'Gemini')}</option>
                       <option value="cgu-air">{providerOptionLabel('cgu-air', 'CGU Air（OpenAI TTS）')}</option>
                       <option value="openrouter">{providerOptionLabel('openrouter', 'OpenRouter（Gemini TTS）')}</option>
+                      <option value="voai">{providerOptionLabel('voai', 'VoAI')}</option>
                       <option value="audiocpp">{providerOptionLabel('audiocpp', t('settings.audiocppProviderLabel'))}</option>
                     </select>
                     <span className="mt-1 block text-xs text-muted">{t('settings.secondaryTtsProviderHint')}</span>
@@ -1322,6 +1353,12 @@ export default function SettingsPage() {
                       <label className="block text-sm text-text sm:col-span-2">OPENROUTER_BASE_URL<input value={openrouterBaseUrl} onChange={(e) => setOpenrouterBaseUrl(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" placeholder={DEFAULT_OPENROUTER_BASE_URL} /></label>
                     </>
                   ) : null}
+                  {visibleFields.credentials('voai') ? (
+                    <>
+                      <label className="block text-sm text-text sm:col-span-2">VOAI_API_KEY<input type="password" value={voaiApiKey} onChange={(e) => setVoaiApiKey(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted outline-none ring-0 focus:border-primary" placeholder={apiKeyPlaceholder('voai', 'x-api-key')} /><span className="mt-1 block text-xs text-muted">{t('settings.voaiApiKeyHint')}</span></label>
+                      <label className="block text-sm text-text sm:col-span-2">VOAI_BASE_URL<input value={voaiBaseUrl} onChange={(e) => setVoaiBaseUrl(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" placeholder="https://connect.voai.ai" /></label>
+                    </>
+                  ) : null}
                   {visibleFields.llm('openai') ? (
                     <>
                       <label className="block text-sm text-text">OpenAI LLM Model<input value={openaiLlmModel} onChange={(e) => setOpenaiLlmModel(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted" /></label>
@@ -1391,6 +1428,15 @@ export default function SettingsPage() {
                       <label className="block text-sm text-text">{t('settings.cguAirSpeaker1Voice')}<select value={cguAirTtsSpeaker1Voice} onChange={(e) => setCguAirTtsSpeaker1Voice(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted"><option value="">{t('settings.cguAirSpeakerVoiceInherit')}</option>{OPENAI_TTS_VOICES.map((v) => <option key={v} value={v}>{openaiVoiceLabel(v, voiceGenderLabels)}</option>)}</select></label>
                       <SpeakerPersonaField label={t('settings.cguAirSpeaker2')} placeholder={t('settings.openaiSpeaker2Placeholder')} value={cguAirTtsSpeaker2} onChange={setCguAirTtsSpeaker2} voice={cguAirTtsSpeaker2Voice} provider="cgu-air" speaker="2" preview={speakerPreview} labels={previewLabels} />
                       <label className="block text-sm text-text">{t('settings.cguAirSpeaker2Voice')}<select value={cguAirTtsSpeaker2Voice} onChange={(e) => setCguAirTtsSpeaker2Voice(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted"><option value="">{t('settings.cguAirSpeakerVoiceInherit')}</option>{OPENAI_TTS_VOICES.map((v) => <option key={v} value={v}>{openaiVoiceLabel(v, voiceGenderLabels)}</option>)}</select></label>
+                    </>
+                  ) : null}
+                  {visibleFields.tts('voai') ? (
+                    <>
+                      <label className="block text-sm text-text sm:col-span-2">{t('settings.voaiTtsModelLabel')}<select value={voaiTtsModel} onChange={(e) => setVoaiTtsModel(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-muted disabled:bg-border/40 disabled:text-muted"><option value="">{t('settings.voaiTtsModelDefault')}</option>{['Classic', 'Neo', 'Sota+', 'Mosa'].map((m) => <option key={m} value={m}>{m}</option>)}</select><span className="mt-1 block text-xs text-muted">{voaiSpeakers?.error ? t('settings.voaiSpeakersUnavailable').replace('{error}', voaiSpeakers.error) : t('settings.voaiTtsModelHint')}</span></label>
+                      <SpeakerPersonaField label={t('settings.voaiSpeaker1')} placeholder={t('settings.openaiSpeaker1Placeholder')} value={voaiTtsSpeaker1} onChange={setVoaiTtsSpeaker1} voice={voaiTtsSpeaker1Voice} provider="voai" speaker="1" preview={speakerPreview} labels={previewLabels} />
+                      <VoaiVoiceField id="voai-speaker1-voice" label={t('settings.voaiSpeaker1Voice')} value={voaiTtsSpeaker1Voice} onChange={setVoaiTtsSpeaker1Voice} placeholder="佑希" hint={t('settings.voaiSpeakerVoiceHint')} options={voaiOptions} />
+                      <SpeakerPersonaField label={t('settings.voaiSpeaker2')} placeholder={t('settings.openaiSpeaker2Placeholder')} value={voaiTtsSpeaker2} onChange={setVoaiTtsSpeaker2} voice={voaiTtsSpeaker2Voice} provider="voai" speaker="2" preview={speakerPreview} labels={previewLabels} />
+                      <VoaiVoiceField id="voai-speaker2-voice" label={t('settings.voaiSpeaker2Voice')} value={voaiTtsSpeaker2Voice} onChange={setVoaiTtsSpeaker2Voice} placeholder="子墨" hint={t('settings.voaiSpeakerVoiceHint')} options={voaiOptions} />
                     </>
                   ) : null}
                   {visibleFields.tts('openrouter') ? (
