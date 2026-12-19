@@ -21,6 +21,7 @@ export function providerApiKeyOf(settings: RuntimeAiSettings, provider: LlmProvi
   if (provider === 'qwen') return settings.qwenApiKey;
   if (provider === 'cgu-air') return settings.cguAirApiKey;
   if (provider === 'openrouter') return settings.openrouterApiKey;
+  if (provider === 'voai') return settings.voaiApiKey;
   // 'audiocpp' has no key (see keylessProvider below); '' keeps this a total function.
   if (provider === 'audiocpp') return '';
   return settings.openaiApiKey;

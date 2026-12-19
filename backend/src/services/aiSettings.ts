@@ -19,11 +19,16 @@ export type LlmProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter';
  * 請求格式、聲音名稱都與 'openai' 相同，只是換成 CGU Air 的 key 與 base URL。
  */
 /**
+ * 'voai' 走 VoAI ConnectAPI 的 `POST /TTS/Speech`（https://connect.voai.ai/docs/）：台灣口音的
+ * 中文 TTS，自有 key（`x-api-key`）、自有講者名稱（佑希、子墨⋯），每個講者有幾種風格。沒有
+ * instructions 欄位，所以人設與語氣只影響逐字稿的寫法，不影響念法。逐段合成，比照 'openai'。
+ */
+/**
  * 'audiocpp' 走本機的 audio.cpp（見 services/audiocpp.ts）：不需要 API key、不連外網、
  * 沒有每字成本，CPU 或 GPU 由設定決定。與上面三家的差別是它跑在這台機器上，因此
  * 「可不可用」看的是模型檔與執行檔在不在，而不是 key 有沒有填。
  */
-export type TtsProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'audiocpp';
+export type TtsProvider = 'openai' | 'gemini' | 'cgu-air' | 'openrouter' | 'voai' | 'audiocpp';
 /**
  * Which service generates and edits slide images. '' = automatic: follow the LLM provider the way
  * getImageClient always has (OpenAI and CGU Air serve the Images API; Gemini / OpenRouter for text
@@ -80,6 +85,11 @@ export const CGU_AIR_DEFAULT_TTS_MODEL = 'gpt-4o-mini-tts';
  * gpt-image-2.5-flare, for one, fails there with "pricing is not configured".
  */
 export const CGU_AIR_DEFAULT_IMAGE_MODEL = 'gpt-image-2';
+/** VoAI ConnectAPI 的根網址（文件裡的 `{{BASE_URL}}`；不帶金鑰呼叫會回 401 JSON）。 */
+export const VOAI_DEFAULT_BASE_URL = 'https://connect.voai.ai';
+/** VoAI 的模型（API 的 `version`）：Classic／Neo／Sota+／Mosa。Sota+ 是 API 自己的預設。 */
+export const VOAI_DEFAULT_TTS_MODEL = 'Sota+';
+export const VOAI_TTS_MODELS = ['Classic', 'Neo', 'Sota+', 'Mosa'] as const;
 
 /**
  * 語意搜尋一次最多掃描幾份簡報（見 routes/pdfs/search.ts）。教材知識庫成長後
@@ -109,6 +119,9 @@ export interface PerAccountAiSettings {
   cguAirBaseUrl: string;
   openrouterApiKey: string;
   openrouterBaseUrl: string;
+  voaiApiKey: string;
+  /** '' = VOAI_DEFAULT_BASE_URL. */
+  voaiBaseUrl: string;
   llmProvider: LlmProvider;
   ttsProvider: TtsProvider;
   /**
@@ -171,6 +184,14 @@ export interface PerAccountAiSettings {
   openrouterTtsSpeaker2: string;
   openrouterTtsSpeaker1Voice: string;
   openrouterTtsSpeaker2Voice: string;
+  /** '' = VOAI_DEFAULT_TTS_MODEL. */
+  voaiTtsModel: string;
+  /** 人設：VoAI 沒有 instructions，只影響逐字稿的寫法。 */
+  voaiTtsSpeaker1: string;
+  voaiTtsSpeaker2: string;
+  /** VoAI 講者名稱，可帶風格：「佑希」或「佑希:聊天」（見 services/voai.ts parseVoaiVoice）。 */
+  voaiTtsSpeaker1Voice: string;
+  voaiTtsSpeaker2Voice: string;
   /** 'auto' | 'cli' | 'server'：見 config.ts 的 AUDIOCPP_TTS_MODE。 */
   audiocppTtsMode: string;
   /** audiocpp_server 的位址（server 模式）；空 = 用 CLI。 */
@@ -267,7 +288,7 @@ function asLlmProvider(value: string | undefined): LlmProvider | undefined {
 }
 
 function asTtsProvider(value: string | undefined): TtsProvider | undefined {
-  return value === 'gemini' || value === 'openai' || value === 'cgu-air' || value === 'openrouter' || value === 'audiocpp'
+  return value === 'gemini' || value === 'openai' || value === 'cgu-air' || value === 'openrouter' || value === 'voai' || value === 'audiocpp'
     ? value
     : undefined;
 }
@@ -358,6 +379,8 @@ function basePerAccountSettings(): PerAccountAiSettings {
     cguAirBaseUrl: config.cguAirBaseUrl || CGU_AIR_DEFAULT_BASE_URL,
     openrouterApiKey: config.openrouterApiKey,
     openrouterBaseUrl: config.openrouterBaseUrl || 'https://openrouter.ai/api/v1',
+    voaiApiKey: process.env.VOAI_API_KEY?.trim() || '',
+    voaiBaseUrl: process.env.VOAI_BASE_URL?.trim() || '',
     llmProvider: config.llmProvider,
     ttsProvider: config.ttsProvider,
     secondaryLlmProvider: '',
@@ -397,6 +420,11 @@ function basePerAccountSettings(): PerAccountAiSettings {
     openrouterTtsSpeaker2: process.env.OPENROUTER_TTS_SPEAKER2?.trim() || '',
     openrouterTtsSpeaker1Voice: process.env.OPENROUTER_TTS_SPEAKER1_VOICE?.trim() || '',
     openrouterTtsSpeaker2Voice: process.env.OPENROUTER_TTS_SPEAKER2_VOICE?.trim() || '',
+    voaiTtsModel: process.env.VOAI_TTS_MODEL?.trim() || '',
+    voaiTtsSpeaker1: process.env.VOAI_TTS_SPEAKER1?.trim() || '',
+    voaiTtsSpeaker2: process.env.VOAI_TTS_SPEAKER2?.trim() || '',
+    voaiTtsSpeaker1Voice: process.env.VOAI_TTS_SPEAKER1_VOICE?.trim() || '',
+    voaiTtsSpeaker2Voice: process.env.VOAI_TTS_SPEAKER2_VOICE?.trim() || '',
     audiocppTtsMode: config.audiocppTtsMode,
     audiocppTtsBaseUrl: config.audiocppTtsBaseUrl,
     audiocppTtsBinPath: config.audiocppTtsBinPath,
@@ -438,6 +466,8 @@ function loadPerAccountOverrides(accountId: string): Partial<PerAccountAiSetting
     cguAirBaseUrl: values.CGU_AIR_BASE_URL,
     openrouterApiKey: values.OPENROUTER_API_KEY,
     openrouterBaseUrl: values.OPENROUTER_BASE_URL,
+    voaiApiKey: values.VOAI_API_KEY,
+    voaiBaseUrl: values.VOAI_BASE_URL,
     llmProvider: asLlmProvider(values.LLM_PROVIDER),
     ttsProvider: asTtsProvider(values.TTS_PROVIDER),
     secondaryLlmProvider: asOptionalLlmProvider(values.SECONDARY_LLM_PROVIDER),
@@ -477,6 +507,11 @@ function loadPerAccountOverrides(accountId: string): Partial<PerAccountAiSetting
     openrouterTtsSpeaker2: values.OPENROUTER_TTS_SPEAKER2,
     openrouterTtsSpeaker1Voice: values.OPENROUTER_TTS_SPEAKER1_VOICE,
     openrouterTtsSpeaker2Voice: values.OPENROUTER_TTS_SPEAKER2_VOICE,
+    voaiTtsModel: values.VOAI_TTS_MODEL,
+    voaiTtsSpeaker1: values.VOAI_TTS_SPEAKER1,
+    voaiTtsSpeaker2: values.VOAI_TTS_SPEAKER2,
+    voaiTtsSpeaker1Voice: values.VOAI_TTS_SPEAKER1_VOICE,
+    voaiTtsSpeaker2Voice: values.VOAI_TTS_SPEAKER2_VOICE,
     audiocppTtsMode: asAudioCppMode(values.AUDIOCPP_TTS_MODE),
     audiocppTtsBaseUrl: values.AUDIOCPP_TTS_BASE_URL,
     audiocppTtsBinPath: values.AUDIOCPP_TTS_BIN,
@@ -536,6 +571,8 @@ const PER_ACCOUNT_ENV_PAIRS: Array<[string, keyof PerAccountAiSettings]> = [
   ['CGU_AIR_BASE_URL', 'cguAirBaseUrl'],
   ['OPENROUTER_API_KEY', 'openrouterApiKey'],
   ['OPENROUTER_BASE_URL', 'openrouterBaseUrl'],
+  ['VOAI_API_KEY', 'voaiApiKey'],
+  ['VOAI_BASE_URL', 'voaiBaseUrl'],
   ['LLM_PROVIDER', 'llmProvider'],
   ['TTS_PROVIDER', 'ttsProvider'],
   ['SECONDARY_LLM_PROVIDER', 'secondaryLlmProvider'],
@@ -574,6 +611,11 @@ const PER_ACCOUNT_ENV_PAIRS: Array<[string, keyof PerAccountAiSettings]> = [
   ['OPENROUTER_TTS_SPEAKER2', 'openrouterTtsSpeaker2'],
   ['OPENROUTER_TTS_SPEAKER1_VOICE', 'openrouterTtsSpeaker1Voice'],
   ['OPENROUTER_TTS_SPEAKER2_VOICE', 'openrouterTtsSpeaker2Voice'],
+  ['VOAI_TTS_MODEL', 'voaiTtsModel'],
+  ['VOAI_TTS_SPEAKER1', 'voaiTtsSpeaker1'],
+  ['VOAI_TTS_SPEAKER2', 'voaiTtsSpeaker2'],
+  ['VOAI_TTS_SPEAKER1_VOICE', 'voaiTtsSpeaker1Voice'],
+  ['VOAI_TTS_SPEAKER2_VOICE', 'voaiTtsSpeaker2Voice'],
   ['AUDIOCPP_TTS_MODE', 'audiocppTtsMode'],
   ['AUDIOCPP_TTS_BASE_URL', 'audiocppTtsBaseUrl'],
   ['AUDIOCPP_TTS_BIN', 'audiocppTtsBinPath'],
@@ -622,6 +664,7 @@ export function globalSpeakerVoicesFor(
     | 'openaiTtsSpeaker1Voice' | 'openaiTtsSpeaker2Voice'
     | 'openrouterTtsSpeaker1Voice' | 'openrouterTtsSpeaker2Voice'
     | 'cguAirTtsSpeaker1Voice' | 'cguAirTtsSpeaker2Voice'
+    | 'voaiTtsSpeaker1Voice' | 'voaiTtsSpeaker2Voice'
     | 'audiocppTtsSpeaker1Voice' | 'audiocppTtsSpeaker2Voice'
   >,
 ): { speaker1Voice: string; speaker2Voice: string } {
@@ -630,6 +673,10 @@ export function globalSpeakerVoicesFor(
     // reference clip), so a Gemini/OpenAI name here would be meaningless rather than merely
     // different.
     return { speaker1Voice: settings.audiocppTtsSpeaker1Voice, speaker2Voice: settings.audiocppTtsSpeaker2Voice };
+  }
+  if (provider === 'voai') {
+    // VoAI 的講者名稱（佑希、子墨⋯）與任何一家都不相通，不繼承別人的；空的由合成端補預設。
+    return { speaker1Voice: settings.voaiTtsSpeaker1Voice, speaker2Voice: settings.voaiTtsSpeaker2Voice };
   }
   if (provider === 'gemini') {
     return { speaker1Voice: settings.geminiTtsSpeaker1Voice, speaker2Voice: settings.geminiTtsSpeaker2Voice };
@@ -667,11 +714,15 @@ export function speakerPersonasFor(
     | 'openaiTtsSpeaker1' | 'openaiTtsSpeaker2'
     | 'openrouterTtsSpeaker1' | 'openrouterTtsSpeaker2'
     | 'cguAirTtsSpeaker1' | 'cguAirTtsSpeaker2'
+    | 'voaiTtsSpeaker1' | 'voaiTtsSpeaker2'
     | 'audiocppTtsSpeaker1' | 'audiocppTtsSpeaker2'
   >,
 ): { speaker1Persona: string; speaker2Persona: string } {
   if (provider === 'audiocpp') {
     return { speaker1Persona: settings.audiocppTtsSpeaker1, speaker2Persona: settings.audiocppTtsSpeaker2 };
+  }
+  if (provider === 'voai') {
+    return { speaker1Persona: settings.voaiTtsSpeaker1, speaker2Persona: settings.voaiTtsSpeaker2 };
   }
   if (provider === 'gemini') {
     return { speaker1Persona: settings.geminiTtsSpeaker1, speaker2Persona: settings.geminiTtsSpeaker2 };
@@ -692,7 +743,7 @@ export function speakerPersonasFor(
 }
 
 /** The provider API-key fields of an account's settings. */
-const API_KEY_FIELDS = ['openaiApiKey', 'geminiApiKey', 'cguAirApiKey', 'openrouterApiKey', 'qwenApiKey'] as const;
+const API_KEY_FIELDS = ['openaiApiKey', 'geminiApiKey', 'cguAirApiKey', 'openrouterApiKey', 'qwenApiKey', 'voaiApiKey'] as const;
 type ApiKeyField = (typeof API_KEY_FIELDS)[number];
 
 /**
@@ -722,7 +773,9 @@ export function accountHasOwnProviderKey(accountId: string, provider: LlmProvide
         ? overrides.openrouterApiKey
         : provider === 'qwen'
           ? overrides.qwenApiKey
-          : overrides.openaiApiKey;
+          : provider === 'voai'
+            ? overrides.voaiApiKey
+            : overrides.openaiApiKey;
   return typeof key === 'string' && key.trim().length > 0;
 }
 

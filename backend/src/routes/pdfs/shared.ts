@@ -1,3 +1,4 @@
+import { isVoaiVoiceUsable } from '../../services/voai';
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -129,6 +130,9 @@ export function isSupportedVoiceByProvider(provider: TtsProvider, voice: string)
   // Design sentinel — and which speaker ids are valid depends on whichever model family is
   // installed on the server, so no static allowlist can reject one here.
   if (provider === 'audiocpp') return true;
+  // VoAI speakers depend on the account and model (GET /TTS/GetSpeaker), so no static allowlist
+  // either; only the OpenAI/Gemini names it can never accept are refused.
+  if (provider === 'voai') return isVoaiVoiceUsable(voice);
   // 'openrouter' reaches Gemini TTS, so it takes the Gemini voice names; 'cgu-air' reaches
   // OpenAI's TTS, so it takes OpenAI's.
   const pool = provider === 'openai' || provider === 'cgu-air' ? OPENAI_TTS_VOICES : GEMINI_TTS_VOICES;
@@ -388,7 +392,7 @@ const RegenerateBatchBodySchema = z.object({
  * the real pipeline applies.
  */
 export const TtsPreviewBodySchema = z.object({
-  provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', 'audiocpp']),
+  provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', 'voai', 'audiocpp']),
   /**
    * Which of the two hosts is being auditioned. Needed because an empty `voice` means 「沿用設定」,
    * and which global voice that inherits depends on the speaker — without it the preview cannot
@@ -419,11 +423,13 @@ export const UpdateSystemAiSettingsBodySchema = z.object({
   cgu_air_base_url: z.string().optional(),
   openrouter_api_key: z.string().optional(),
   openrouter_base_url: z.string().optional(),
+  voai_api_key: z.string().optional(),
+  voai_base_url: z.string().optional(),
   llm_provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter']).optional(),
-  tts_provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', 'audiocpp']).optional(),
+  tts_provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', 'voai', 'audiocpp']).optional(),
   // '' = no secondary/fallback provider configured (default).
   secondary_llm_provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', '']).optional(),
-  secondary_tts_provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', 'audiocpp', '']).optional(),
+  secondary_tts_provider: z.enum(['openai', 'gemini', 'cgu-air', 'openrouter', 'voai', 'audiocpp', '']).optional(),
   openai_llm_model: z.string().optional(),
   gemini_llm_model: z.string().optional(),
   cgu_air_llm_model: z.string().optional(),
@@ -453,6 +459,11 @@ export const UpdateSystemAiSettingsBodySchema = z.object({
   cgu_air_tts_speaker2: z.string().optional(),
   cgu_air_tts_speaker1_voice: z.string().optional(),
   cgu_air_tts_speaker2_voice: z.string().optional(),
+  voai_tts_model: z.string().optional(),
+  voai_tts_speaker1: z.string().optional(),
+  voai_tts_speaker2: z.string().optional(),
+  voai_tts_speaker1_voice: z.string().optional(),
+  voai_tts_speaker2_voice: z.string().optional(),
   openrouter_tts_model: z.string().optional(),
   openrouter_tts_speaker1: z.string().optional(),
   openrouter_tts_speaker2: z.string().optional(),

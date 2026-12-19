@@ -1,3 +1,4 @@
+import { VOAI_DEFAULT_SPEAKER1_VOICE, VOAI_DEFAULT_SPEAKER2_VOICE, isVoaiVoiceUsable, synthesizeVoaiSpeech } from './voai';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,7 +71,12 @@ function previewVoiceFor(params: {
   const providerVoices = globalSpeakerVoicesFor(provider, runtime);
   // Preview what a run would use: audio.cpp's Qwen3 defaults fill an empty pair there too.
   const { speaker1Voice, speaker2Voice } =
-    provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices) : providerVoices;
+    provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices)
+    : provider === 'voai' ? {
+        speaker1Voice: providerVoices.speaker1Voice.trim() || VOAI_DEFAULT_SPEAKER1_VOICE,
+        speaker2Voice: providerVoices.speaker2Voice.trim() || VOAI_DEFAULT_SPEAKER2_VOICE,
+      }
+    : providerVoices;
   const resolved = resolveSpeakerVoice({
     speaker,
     // Last resort. There is no deck here, so it is the provider's own default single voice —
@@ -80,6 +86,7 @@ function previewVoiceFor(params: {
     deckVoice:
       usesGeminiVoices ? normalizeGeminiVoiceName('')
       : provider === 'audiocpp' ? ''
+      : provider === 'voai' ? (speaker === '2' ? speaker2Voice : speaker1Voice)
       : config.openaiTtsVoice,
     deckSpeaker1Voice: speaker === '1' ? formVoice : null,
     deckSpeaker2Voice: speaker === '2' ? formVoice : null,
@@ -88,6 +95,7 @@ function previewVoiceFor(params: {
     isVoiceUsable:
       provider === 'openrouter' ? isGeminiVoiceName
       : provider === 'audiocpp' ? isAudioCppVoiceUsable
+      : provider === 'voai' ? isVoaiVoiceUsable
       : undefined,
   });
   if (provider === 'audiocpp') return audioCppVoiceOrEmpty(resolved);
@@ -220,6 +228,12 @@ async function synthesizeRaw(params: {
       persona: persona || null,
       runtime,
     });
+    return { audio, contentType: 'audio/wav', ext: 'wav' };
+  }
+
+  if (provider === 'voai') {
+    // No instructions field: the persona cannot change how VoAI reads, so it is not sent.
+    const audio = await synthesizeVoaiSpeech({ settings: runtime, text, voice, speed: config.openaiTtsSpeed, language: 'zh-TW' });
     return { audio, contentType: 'audio/wav', ext: 'wav' };
   }
 

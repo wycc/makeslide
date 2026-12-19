@@ -16,6 +16,7 @@ import { logger } from '../../logger';
 import { getOpenAIClient, transcribeAudioBufferWithWordTimestamps } from '../../services/openai';
 import { isGeminiVoiceName, normalizeGeminiVoiceName, parseMimeRateAndChannels, synthesizeGeminiSpeech } from '../../services/gemini';
 import { audioCppSettingsOf, audioCppVoiceOrEmpty, isAudioCppVoiceUsable, synthesizeAudioCppSpeech, withAudioCppDefaultSpeakerVoices } from '../../services/audiocpp';
+import { VOAI_DEFAULT_SPEAKER1_VOICE, VOAI_DEFAULT_SPEAKER2_VOICE, isVoaiVoiceUsable, synthesizeVoaiSpeech, voaiModelOf } from '../../services/voai';
 import { CGU_AIR_DEFAULT_TTS_MODEL, accountHasOwnProviderKey, globalSpeakerVoicesFor, speakerPersonasFor, type AppLanguage, type RuntimeAiSettings, type TtsProvider } from '../../services/aiSettings';
 import { getTtsRuntimeAiSettings, ttsRuntimeFallbackProvider } from '../../services/providerAvailability';
 import {
@@ -565,11 +566,12 @@ export function looksLikeRejectedRequest(error: string | null | undefined): bool
  */
 export function ttsModelLabelFor(
   provider: TtsProvider,
-  runtime: Pick<RuntimeAiSettings, 'geminiTtsModel' | 'openaiTtsModel' | 'cguAirTtsModel' | 'openrouterTtsModel' | 'audiocppTtsModel' | 'audiocppTtsFamily'>,
+  runtime: Pick<RuntimeAiSettings, 'geminiTtsModel' | 'openaiTtsModel' | 'cguAirTtsModel' | 'openrouterTtsModel' | 'voaiTtsModel' | 'audiocppTtsModel' | 'audiocppTtsFamily'>,
 ): string {
   if (provider === 'gemini') return runtime.geminiTtsModel;
   if (provider === 'cgu-air') return runtime.cguAirTtsModel.trim() || CGU_AIR_DEFAULT_TTS_MODEL;
   if (provider === 'openrouter') return runtime.openrouterTtsModel || config.openrouterTtsModel;
+  if (provider === 'voai') return voaiModelOf(runtime);
   if (provider === 'audiocpp') {
     const family = runtime.audiocppTtsFamily.trim();
     const model = runtime.audiocppTtsModel.trim();
@@ -887,7 +889,8 @@ async function synthesizeOnePageWithProvider(
     // "Speaker N:" label has to come off here (nothing downstream would resolve it, and the
     // acoustic models read it out verbatim) and the voice switched per speaker.
     // CGU Air is OpenAI's TTS behind another gateway, so it takes exactly OpenAI's path.
-    if (provider === 'openai' || provider === 'cgu-air' || provider === 'audiocpp' || (provider === 'openrouter' && !openRouterMultiSpeaker)) {
+    // VoAI speaks one voice per request as well.
+    if (provider === 'openai' || provider === 'cgu-air' || provider === 'voai' || provider === 'audiocpp' || (provider === 'openrouter' && !openRouterMultiSpeaker)) {
       const isOpenRouter = provider === 'openrouter';
       const { speaker, text: stripped } = splitSpeakerPrefix(seg.text);
       text = stripped;
@@ -895,8 +898,15 @@ async function synthesizeOnePageWithProvider(
       const providerVoices = globalSpeakerVoicesFor(provider, runtime);
       // audio.cpp: an empty pair on Qwen3-TTS gets the package's default male/female speakers,
       // otherwise both hosts would collapse onto the one fallback speaker.
+      // VoAI: an empty box gets the two speakers from VoAI's docs, so a dual-host page never
+      // collapses onto one voice.
       const { speaker1Voice: globalS1, speaker2Voice: globalS2 } =
-        provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices) : providerVoices;
+        provider === 'audiocpp' ? withAudioCppDefaultSpeakerVoices(audioCppSettingsOf(runtime).family, providerVoices)
+        : provider === 'voai' ? {
+            speaker1Voice: providerVoices.speaker1Voice.trim() || VOAI_DEFAULT_SPEAKER1_VOICE,
+            speaker2Voice: providerVoices.speaker2Voice.trim() || VOAI_DEFAULT_SPEAKER2_VOICE,
+          }
+        : providerVoices;
       const resolved = resolveSpeakerVoiceDetailed({
         speaker,
         deckVoice: voice,
@@ -910,9 +920,12 @@ async function synthesizeOnePageWithProvider(
         isVoiceUsable:
           isOpenRouter ? isGeminiVoiceName
           : provider === 'audiocpp' ? isAudioCppVoiceUsable
+          : provider === 'voai' ? isVoaiVoiceUsable
           : undefined,
       });
       segVoice = resolved.voice;
+      // A leftover OpenAI/Gemini name as the deck's single voice means nothing to VoAI.
+      if (provider === 'voai' && !isVoaiVoiceUsable(segVoice)) segVoice = globalS1;
       // Last resort: the deck's own single voice can still be an OpenAI name (that fallback is
       // not speaker-specific, so rejecting it would leave nothing at all).
       if (isOpenRouter) segVoice = normalizeGeminiVoiceName(segVoice);
@@ -1053,6 +1066,16 @@ async function synthesizeOnePageWithProvider(
             );
           }
           b = buildWavPcm16(Buffer.from(await response.arrayBuffer()), sampleRate, channels);
+        } else if (provider === 'voai') {
+          // VoAI has no instructions field: tone and persona shaped the script, not the delivery.
+          // Speed goes in the request (clamped to VoAI's 0.5–1.5); WAV back.
+          b = await synthesizeVoaiSpeech({
+            settings: runtime,
+            text: seg.text,
+            voice: seg.voice,
+            speed,
+            language: 'zh-TW',
+          });
         } else if (provider === 'audiocpp') {
           // Local engine: WAV in, WAV out, no key and no network. The persona travels on the
           // family's own instruction field where one exists (Qwen3-TTS's `--instruct`); the
@@ -1297,6 +1320,7 @@ export async function synthesizeAudio(
   const recordVoiceUsable =
     runtime.ttsProvider === 'openrouter' ? isGeminiVoiceName
     : runtime.ttsProvider === 'audiocpp' ? isAudioCppVoiceUsable
+    : runtime.ttsProvider === 'voai' ? isVoaiVoiceUsable
     : undefined;
 
   // Record audio generation parameters for each page (best-effort). The voices recorded are

@@ -15,6 +15,8 @@ export const TTS_PRICE_PER_1K_CHARS: Record<string, number> = {
   // $0.0004 figure was 200× too low. OpenRouter's default TTS model is Gemini's.
   gemini: 0.08,
   openrouter: 0.08,
+  // VoAI bills 1 point per character with no public USD rate; same per-character figure as OpenAI.
+  voai: 0.015,
   audiocpp: 0,     // runs locally
 };
 

@@ -489,7 +489,7 @@ export default function PromptModal({
               >
                 {/* audio.cpp decks can also inherit the family default voice instead of naming
                     one of the packaged speakers below. */}
-                {ttsProvider === 'audiocpp' ? (
+                {ttsProvider === 'audiocpp' || ttsProvider === 'voai' ? (
                   <option value="">{t('play.ttsDialog.voiceFromSettings')}</option>
                 ) : null}
                 {availableTtsVoices.map((v) => (
