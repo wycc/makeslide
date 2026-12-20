@@ -264,7 +264,7 @@ export const en = {
   'settings.voaiApiKeyHint': 'VoAI ConnectAPI key (sent as x-api-key). Issued by VoAI; points are shared by all keys on the account.',
   'settings.voaiTtsModelLabel': 'VoAI TTS model',
   'settings.voaiTtsModelDefault': '(default: Sota+)',
-  'settings.voaiTtsModelHint': 'Classic / Neo / Sota+ / Mosa (Mosa also speaks Taiwanese Hokkien). VoAI has no instruction field, so tone and persona only shape the script wording.',
+  'settings.voaiTtsModelHint': 'Classic / Neo / Sota+ / Mosa (Mosa also speaks Taiwanese Hokkien). VoAI has no instruction field: [[ tone ]] markers are approximated with a matching style of the speaker and a small speed change; the persona only shapes the script wording.',
   'settings.voaiSpeakersUnavailable': 'Could not load the VoAI speaker list ({error}); you can still type a speaker name.',
   'settings.voaiSpeaker1': 'VoAI Speaker 1 persona (script wording only)',
   'settings.voaiSpeaker2': 'VoAI Speaker 2 persona (script wording only)',

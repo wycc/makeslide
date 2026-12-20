@@ -10,6 +10,10 @@
  *
  * A VoAI voice is a speaker name with an optional style: 「佑希」 or 「佑希:聊天」. The style defaults
  * to 「預設」, which the docs show on every speaker.
+ *
+ * VoAI has no free-text instruction field, so a segment's `[[ 語氣 ]]` is approximated with what the
+ * API does take: a style the speaker actually has (looked up once via GetSpeaker and cached) and a
+ * small speed nudge. See {@link voaiToneDelivery}.
  */
 import { OPENAI_TTS_VOICES } from '../config';
 import { VOAI_DEFAULT_BASE_URL, VOAI_DEFAULT_TTS_MODEL, type RuntimeAiSettings } from './aiSettings';
@@ -117,6 +121,88 @@ async function voaiErrorFrom(response: Response): Promise<VoaiApiError> {
   return new VoaiApiError(status, `VoAI TTS ${response.status}${hint}: ${msg || response.statusText}`);
 }
 
+/**
+ * Tone words → the style names that express them. A tone picks the first style in its group that
+ * the speaker has; styles differ per speaker and model, so nothing here is sent unchecked.
+ */
+const VOAI_TONE_STYLE_GROUPS: Array<{ keywords: RegExp; styles: string[] }> = [
+  { keywords: /開心|愉快|高興|歡樂|興奮|活潑|熱情|雀躍|喜悅|happy|cheer|excit|joy/i, styles: ['開心', '愉快', '活潑', '興奮', '熱情', '歡樂'] },
+  { keywords: /悲傷|難過|感傷|遺憾|哀|sad|sorrow/i, styles: ['悲傷', '難過', '感傷'] },
+  { keywords: /生氣|憤怒|不滿|惱|angry|anger/i, styles: ['生氣', '憤怒'] },
+  { keywords: /驚訝|驚喜|意外|surpris/i, styles: ['驚訝'] },
+  { keywords: /害怕|恐懼|緊張|擔心|afraid|fear|nervous/i, styles: ['害怕', '緊張'] },
+  { keywords: /溫柔|輕柔|柔和|溫和|安撫|親切|溫暖|gentle|soft|warm/i, styles: ['溫柔', '輕柔', '柔和'] },
+  { keywords: /沉穩|嚴肅|鄭重|正式|專業|冷靜|莊重|serious|formal|calm/i, styles: ['沉穩', '嚴肅', '正式', '新聞'] },
+  { keywords: /輕鬆|聊天|隨性|口語|閒聊|幽默|俏皮|casual|relax|chat|playful/i, styles: ['輕鬆', '聊天'] },
+];
+const VOAI_TONE_FASTER_RE = /快|急|興奮|激動|熱烈|熱情|活潑|雀躍|fast|quick|hurr|urgent|excit|energetic/i;
+const VOAI_TONE_SLOWER_RE = /慢|緩|沉穩|嚴肅|鄭重|莊重|強調|悲傷|難過|感傷|低沉|思考|一字一句|slow|calm|serious|emphat|sad|deliberate/i;
+/** How far a tone moves the speed: small, so the reading speed the user chose still dominates. */
+const VOAI_TONE_SPEED_STEP = 0.1;
+
+/**
+ * What a `[[ 語氣 ]]` tone becomes on VoAI: a style (only one of `availableStyles`; otherwise the
+ * configured one is kept) and a speed factor (×1.1 for brisk tones, ×0.9 for slow/serious ones, ×1
+ * when the tone says neither or both). A style named in the tone itself wins over the synonym table.
+ */
+export function voaiToneDelivery(
+  tone: string | null | undefined,
+  availableStyles: readonly string[] | null | undefined,
+): { style: string | null; speedFactor: number } {
+  const t = (tone ?? '').trim();
+  if (!t) return { style: null, speedFactor: 1 };
+  const styles = (availableStyles ?? []).filter((s) => s && s !== VOAI_DEFAULT_STYLE);
+  let style: string | null = styles.find((s) => t.includes(s)) ?? null;
+  if (!style) {
+    for (const group of VOAI_TONE_STYLE_GROUPS) {
+      if (!group.keywords.test(t)) continue;
+      style = group.styles.find((s) => styles.includes(s)) ?? null;
+      if (style) break;
+    }
+  }
+  const faster = VOAI_TONE_FASTER_RE.test(t);
+  const slower = VOAI_TONE_SLOWER_RE.test(t);
+  const speedFactor = faster === slower ? 1 : faster ? 1 + VOAI_TONE_SPEED_STEP : 1 - VOAI_TONE_SPEED_STEP;
+  return { style, speedFactor };
+}
+
+const VOAI_STYLE_CACHE_TTL_MS = 10 * 60_000;
+const VOAI_STYLE_CACHE_FAILURE_TTL_MS = 60_000;
+const voaiSpeakerCache = new Map<string, { at: number; ttl: number; models: Promise<VoaiModelSpeakers[] | null> }>();
+
+/**
+ * The styles `speaker` has under `model`, from a cached GetSpeaker (one lookup per key per 10 min).
+ * Null when the list cannot be read — tone then only nudges the speed; synthesis never fails on it.
+ */
+export async function voaiSpeakerStyles(params: {
+  settings: Pick<RuntimeAiSettings, 'voaiApiKey' | 'voaiBaseUrl'>;
+  model: string;
+  speaker: string;
+  fetchImpl?: typeof fetch;
+}): Promise<string[] | null> {
+  const key = `${voaiBaseUrlOf(params.settings)}\n${params.settings.voaiApiKey.trim()}`;
+  const now = Date.now();
+  let entry = voaiSpeakerCache.get(key);
+  if (!entry || now - entry.at > entry.ttl) {
+    const fresh: { at: number; ttl: number; models: Promise<VoaiModelSpeakers[] | null> } = {
+      at: now,
+      ttl: VOAI_STYLE_CACHE_TTL_MS,
+      models: listVoaiSpeakers({ settings: params.settings, fetchImpl: params.fetchImpl }).catch(() => {
+        fresh.ttl = VOAI_STYLE_CACHE_FAILURE_TTL_MS;
+        return null;
+      }),
+    };
+    entry = fresh;
+    voaiSpeakerCache.set(key, entry);
+  }
+  const models = await entry.models;
+  if (!models) return null;
+  const model = params.model.toLowerCase();
+  const inModel = models.find((m) => m.version.toLowerCase() === model)?.speakers.find((s) => s.name === params.speaker);
+  const anywhere = inModel ?? models.flatMap((m) => m.speakers).find((s) => s.name === params.speaker);
+  return anywhere ? anywhere.styles : null;
+}
+
 /** One `POST /TTS/Speech` request, text already within the 1000-character limit. Returns WAV bytes. */
 async function requestVoaiSpeech(params: {
   baseUrl: string;
@@ -161,23 +247,35 @@ export async function synthesizeVoaiSpeech(params: {
   text: string;
   voice: string;
   speed?: number | null;
+  /** The segment's `[[ 語氣 ]]`, approximated by style and speed (see voaiToneDelivery). */
+  tone?: string | null;
   /** Only Mosa uses it: 'zh-TW' (Mandarin) or 'nan-TW' (Taiwanese Hokkien). */
   language?: string;
   fetchImpl?: typeof fetch;
 }): Promise<Buffer> {
   const apiKey = params.settings.voaiApiKey.trim();
   if (!apiKey) throw new VoaiApiError(401, 'VOAI_API_KEY is not set — cannot synthesize speech with VoAI.');
-  const { speaker, style } = parseVoaiVoice(params.voice);
+  const { speaker, style: configuredStyle } = parseVoaiVoice(params.voice);
   if (!speaker) throw new VoaiApiError(400, 'No VoAI speaker selected.');
+  const model = voaiModelOf(params.settings);
+  const fetchImpl = params.fetchImpl ?? fetch;
+  let style = configuredStyle;
+  let speed = typeof params.speed === 'number' && Number.isFinite(params.speed) ? params.speed : 1;
+  if (params.tone?.trim()) {
+    const styles = await voaiSpeakerStyles({ settings: params.settings, model, speaker, fetchImpl });
+    const delivery = voaiToneDelivery(params.tone, styles);
+    if (delivery.style) style = delivery.style;
+    speed *= delivery.speedFactor;
+  }
   const common = {
     baseUrl: voaiBaseUrlOf(params.settings),
     apiKey,
-    model: voaiModelOf(params.settings),
+    model,
     speaker,
     style,
-    speed: clampVoaiSpeed(params.speed),
+    speed: Math.round(clampVoaiSpeed(speed) * 100) / 100,
     language: params.language,
-    fetchImpl: params.fetchImpl ?? fetch,
+    fetchImpl,
   };
   const pieces = splitVoaiText(params.text);
   if (pieces.length === 0) throw new VoaiApiError(400, 'VoAI TTS: empty text');

@@ -27,6 +27,7 @@ import {
   splitVoaiText,
   synthesizeVoaiSpeech,
   VOAI_TEXT_MAX_CHARS,
+  voaiToneDelivery,
 } from '../src/services/voai';
 import { parseWavPcmChunk } from '../src/services/wav';
 
@@ -223,14 +224,56 @@ test('a dual-host page on voai: one request per speaker, labels and tone markers
     }));
     assert.equal(result.skipped, false, result.error ?? '');
     assert.ok(fs.statSync(target).size > 0);
-    assert.equal(fake.requests.length, 2, '兩位講者各一段');
-    assert.deepEqual(fake.requests.map((r) => [r.body.speaker, r.body.style]), [['佑希', '預設'], ['子墨', '沉穩']], 'Speaker 1 空白用預設佑希，不借 OpenAI 的 nova');
-    for (const r of fake.requests) {
+    const speech = fake.requests.filter((r) => r.url === '/TTS/Speech');
+    assert.equal(speech.length, 2, '兩位講者各一段');
+    // The fake answers GetSpeaker with audio, so no style list: tones fall back to the configured style.
+    assert.deepEqual(speech.map((r) => [r.body.speaker, r.body.style]), [['佑希', '預設'], ['子墨', '沉穩']], 'Speaker 1 空白用預設佑希，不借 OpenAI 的 nova');
+    for (const r of speech) {
       assert.equal(r.headers['x-api-key'], 'voai-key');
       assert.equal(r.body.version, 'Neo');
       assert.equal(r.body.speed, 1.2);
       assert.ok(!/Speaker|\[\[/.test(String(r.body.text)), '講者標籤與語氣標記不能被唸出來');
     }
+  } finally {
+    await fake.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('voai tone: a [[ 語氣 ]] picks a style the speaker has and nudges the speed', () => {
+  const styles = ['預設', '開心', '沉穩', '聊天'];
+  assert.deepEqual(voaiToneDelivery('興奮、語速稍快', styles), { style: '開心', speedFactor: 1.1 });
+  assert.deepEqual(voaiToneDelivery('嚴肅、放慢強調', styles), { style: '沉穩', speedFactor: 0.9 });
+  assert.deepEqual(voaiToneDelivery('像朋友聊天一樣', styles), { style: '聊天', speedFactor: 1 }, '語氣直接寫出 style 名稱');
+  assert.deepEqual(voaiToneDelivery('悲傷', styles), { style: null, speedFactor: 0.9 }, '講者沒有悲傷 style：只調速度');
+  assert.deepEqual(voaiToneDelivery('平穩敘述', styles), { style: null, speedFactor: 1 }, '預設語氣不改任何東西');
+  assert.deepEqual(voaiToneDelivery('興奮', null), { style: null, speedFactor: 1.1 }, '讀不到 style 清單仍可調速度');
+  assert.deepEqual(voaiToneDelivery('', styles), { style: null, speedFactor: 1 });
+});
+
+test('voai tone in a request: style from the cached GetSpeaker list, speed scaled and clamped', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voai-tone-'));
+  const wav = toneWav(dir);
+  const fake = await fakeVoai((req, res) => {
+    if (req.url === '/TTS/GetSpeaker') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { models: [
+        { info: { version: 'Neo' }, speakers: [{ name: '佑希', styles: ['預設', '開心'] }] },
+        { info: { version: 'Sota+' }, speakers: [{ name: '佑希', styles: ['預設', '沉穩', '開心'] }] },
+      ] } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'audio/wav' });
+    res.end(wav);
+  });
+  try {
+    const settings = { voaiApiKey: 'voai-key', voaiBaseUrl: fake.base, voaiTtsModel: 'Sota+' };
+    await synthesizeVoaiSpeech({ settings, text: '好消息！', voice: '佑希:聊天', speed: 1, tone: '興奮、語速快' });
+    await synthesizeVoaiSpeech({ settings, text: '請注意。', voice: '佑希', speed: 0.5, tone: '嚴肅、放慢' });
+    await synthesizeVoaiSpeech({ settings, text: '接著看。', voice: '佑希:聊天', speed: 1.2, tone: '平穩敘述' });
+    const speech = fake.requests.filter((r) => r.url === '/TTS/Speech').map((r) => [r.body.style, r.body.speed]);
+    assert.deepEqual(speech, [['開心', 1.1], ['沉穩', 0.5], ['聊天', 1.2]], '沉穩取自 Sota+ 的清單；速度夾在 0.5–1.5；預設語氣保留設定的 style');
+    assert.equal(fake.requests.filter((r) => r.url === '/TTS/GetSpeaker').length, 1, '講者清單只查一次');
   } finally {
     await fake.close();
     fs.rmSync(dir, { recursive: true, force: true });
