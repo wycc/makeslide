@@ -50,19 +50,41 @@ const input = (variant: 'paper' | 'answers', lang: 'zh-TW' | 'en' = 'zh-TW') => 
   lang,
 });
 
-test('the student paper has blanks and name fields but no answers', () => {
+test('the student paper has name fields, two sections and no answers', () => {
   const html = buildQuizPaperHtml(input('paper'));
   assert.ok(!html.includes('EXPLANATION-SECRET'));
   assert.ok(!html.includes('REFERENCE-SECRET'));
   assert.ok(!html.includes('✓'));
-  assert.ok(!html.includes('class="opt correct"'));
   assert.ok(!html.includes('<div class="note">'));
-  assert.ok(html.includes('<div class="blank"></div>'));
+  assert.ok(!html.includes('class="answers"'));
+  assert.ok(!html.includes('class="blank"'), '問答題只給題目，不留作答框');
   assert.ok(html.includes('學號：'));
   assert.ok(html.includes('共 2 題　作答時間 25 分鐘'));
+  assert.ok(html.includes('請將問答題答案寫在答案卷上。'));
 });
 
-test('the answer key marks correct options in order, with explanation and reference answer', () => {
+test('choice questions come first as one section, essays after, keeping their quiz numbers', () => {
+  const mixed: QuizPaperQuestion[] = [
+    { ...QUESTIONS[1]!, id: 'e1', question: 'ESSAY-ONE' },
+    { ...QUESTIONS[0]!, id: 'c1', question: 'CHOICE-ONE' },
+    { ...QUESTIONS[1]!, id: 'e2', question: 'ESSAY-TWO' },
+    { ...QUESTIONS[0]!, id: 'c2', question: 'CHOICE-TWO' },
+  ];
+  const html = buildQuizPaperHtml({ ...input('paper'), questions: mixed });
+  const at = (text: string) => html.indexOf(text);
+  assert.ok(at('一、選擇題') < at('CHOICE-ONE') && at('CHOICE-ONE') < at('CHOICE-TWO'));
+  assert.ok(at('CHOICE-TWO') < at('二、問答題') && at('二、問答題') < at('請將問答題答案寫在答案卷上'));
+  assert.ok(at('請將問答題答案寫在答案卷上') < at('ESSAY-ONE') && at('ESSAY-ONE') < at('ESSAY-TWO'));
+  // Numbers stay the quiz's own (photo grading reads 「第 N 題」 by them).
+  assert.deepEqual([...html.matchAll(/<span class="q-no">(\d+)\.<\/span>/g)].map((m) => m[1]), ['2', '4', '1', '3']);
+
+  const essaysOnly = buildQuizPaperHtml({ ...input('paper'), questions: [QUESTIONS[1]!] });
+  assert.ok(essaysOnly.includes('一、問答題') && !essaysOnly.includes('選擇題'));
+  const choiceOnly = buildQuizPaperHtml({ ...input('paper'), questions: [QUESTIONS[0]!] });
+  assert.ok(choiceOnly.includes('一、選擇題') && !choiceOnly.includes('問答題') && !choiceOnly.includes('答案卷'));
+});
+
+test('the answer key is unchanged: quiz order, answers under each question', () => {
   const html = buildQuizPaperHtml(input('answers'));
   assert.equal(html.match(/class="opt correct"/g)?.length, 2);
   assert.ok(html.includes('答案：</strong>A、C'));
@@ -71,6 +93,8 @@ test('the answer key marks correct options in order, with explanation and refere
   assert.ok(html.includes('請勿發給學生'));
   assert.ok(!html.includes('class="blank"'));
   assert.ok(!html.includes('學號：'));
+  assert.ok(!html.includes('class="section"'), '教師版不分區');
+  assert.ok(!html.includes('答案卷'));
 });
 
 test('points follow the quiz scoring rule and labels follow the language', () => {

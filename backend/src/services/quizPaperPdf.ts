@@ -4,6 +4,12 @@
  * Rendered by headless Chrome rather than the frontend's canvas receipt because questions carry
  * LaTeX (matrices, display math) that only reads correctly through KaTeX. The HTML builder is pure
  * and carries the one rule that matters: the `paper` variant never contains an answer.
+ *
+ * Student paper layout (使用者需求，2026-12-21): the choice questions come first as one section,
+ * then the essay questions as another, printed as the question only (no answer box) — that section
+ * opens with a line telling students to write their essay answers on the answer sheet. The teacher's
+ * answer key keeps its original layout (quiz order, answers under each question). Each question keeps its number from the quiz (its position + 1), because the online quiz and the
+ * photo grading of paper sheets (paperAnswerSheet.ts) both call it 「第 N 題」 by that number.
  */
 import { escapeHtml, renderMarkdownMathHtml } from './markdownMathHtml';
 import { katexCssWithInlineFonts } from './pageElementsDocument';
@@ -47,6 +53,9 @@ const LABELS = {
     noAnswer: '未設定',
     explanation: '解析：',
     reference: '參考答案：',
+    choiceSection: '一、選擇題',
+    essaySection: (n: number) => (n > 0 ? '二、問答題' : '一、問答題'),
+    essayNote: '請將問答題答案寫在答案卷上。',
   },
   en: {
     answerKey: 'Answer key (teacher copy, do not hand out)',
@@ -61,6 +70,9 @@ const LABELS = {
     noAnswer: 'not set',
     explanation: 'Explanation: ',
     reference: 'Reference answer: ',
+    choiceSection: 'Part A. Multiple choice',
+    essaySection: (n: number) => (n > 0 ? 'Part B. Essay questions' : 'Part A. Essay questions'),
+    essayNote: 'Write your answers to the essay questions on the answer sheet.',
   },
 } as const;
 
@@ -94,12 +106,13 @@ hr { border: 0; border-top: 1px solid #000; margin: 8pt 0 0; }
 .opt-letter { flex: none; }
 .opt-text { flex: 1; min-width: 0; }
 .opt.correct { font-weight: 700; }
-.blank { height: 5.5cm; margin: 4pt 0 0 20pt; border: 1px solid #000; }
+.section { margin-top: 16pt; font-size: 12.5pt; font-weight: 700; }
+.section-note { margin-top: 2pt; font-size: 10.5pt; }
 .note { margin: 4pt 0 0 20pt; padding: 3pt 6pt; border-left: 2pt solid #000; font-size: 10pt; }
 .note .md { display: inline-block; vertical-align: top; }
 `;
 
-function questionHtml(q: QuizPaperQuestion, index: number, points: number, input: QuizPaperInput): string {
+function questionHtml(q: QuizPaperQuestion, number: number, points: number, input: QuizPaperInput): string {
   const labels = LABELS[input.lang];
   const showAnswers = input.variant === 'answers';
   const options = q.type === 'essay' ? '' : `<div class="opts">${q.options.map((opt, i) => {
@@ -107,12 +120,11 @@ function questionHtml(q: QuizPaperQuestion, index: number, points: number, input
     return `<div class="opt${correct ? ' correct' : ''}"><span class="opt-letter">${correct ? '✓ ' : ''}(${optionLetter(i)})</span><span class="opt-text">${renderMarkdownMathHtml(opt.text)}</span></div>`;
   }).join('')}</div>`;
 
+  // The student paper gives an essay question only: answers go on the separate answer sheet.
   let after = '';
-  if (!showAnswers) {
-    if (q.type === 'essay') after = '<div class="blank"></div>';
-  } else if (q.type === 'essay') {
+  if (showAnswers && q.type === 'essay') {
     if (q.reference_answer) after = `<div class="note"><strong>${labels.reference}</strong>${renderMarkdownMathHtml(q.reference_answer)}</div>`;
-  } else {
+  } else if (showAnswers) {
     const answer = [...q.answer_indices].sort((a, b) => a - b).map(optionLetter).join('、') || labels.noAnswer;
     after = `<div class="note"><strong>${labels.answer}</strong>${escapeHtml(answer)}</div>`;
   }
@@ -120,7 +132,7 @@ function questionHtml(q: QuizPaperQuestion, index: number, points: number, input
     after += `<div class="note"><strong>${labels.explanation}</strong>${renderMarkdownMathHtml(q.explanation)}</div>`;
   }
 
-  return `<section class="q"><div class="q-head"><span class="q-no">${index + 1}.</span><div class="q-body">`
+  return `<section class="q"><div class="q-head"><span class="q-no">${number}.</span><div class="q-body">`
     + `<div class="q-meta">${escapeHtml(labels.meta(q.type, round2(points)))}</div>${renderMarkdownMathHtml(q.question)}`
     + `</div></div>${options}${after}</section>`;
 }
@@ -134,13 +146,31 @@ export function buildQuizPaperHtml(input: QuizPaperInput): string {
   const fields = input.variant === 'paper'
     ? `<div class="fields"><span>${labels.name}：</span><span>${labels.code}：</span><span>${labels.score}：</span></div>`
     : '';
+  const numbered = input.questions.map((q, i) => ({ q, number: i + 1, points: points[i] ?? 0 }));
+  let body = '';
+  if (input.variant === 'answers') {
+    // The teacher's answer key stays as it was: quiz order, each answer under its question.
+    body = numbered.map((x) => questionHtml(x.q, x.number, x.points, input)).join('');
+  } else {
+    const choice = numbered.filter((x) => x.q.type !== 'essay');
+    const essays = numbered.filter((x) => x.q.type === 'essay');
+    if (choice.length > 0) {
+      body += `<div class="section">${escapeHtml(labels.choiceSection)}</div>`
+        + choice.map((x) => questionHtml(x.q, x.number, x.points, input)).join('');
+    }
+    if (essays.length > 0) {
+      body += `<div class="section">${escapeHtml(labels.essaySection(choice.length))}</div>`
+        + `<div class="section-note">${escapeHtml(labels.essayNote)}</div>`
+        + essays.map((x) => questionHtml(x.q, x.number, x.points, input)).join('');
+    }
+  }
   return `<!doctype html><html lang="${input.lang}"><head><meta charset="utf-8"><title>${escapeHtml(input.quizTitle)}</title>`
     + `<style>${katexCssWithInlineFonts()}${PAPER_CSS}</style></head><body class="variant-${input.variant}">`
     + `<h1>${escapeHtml(input.quizTitle)}</h1>`
     + (input.deckTitle ? `<div class="deck">${escapeHtml(input.deckTitle)}</div>` : '')
     + `<div class="info">${escapeHtml(info)}</div>`
     + (input.variant === 'answers' ? `<div class="key">${labels.answerKey}</div>` : '')
-    + `${fields}<hr>${input.questions.map((q, i) => questionHtml(q, i, points[i] ?? 0, input)).join('')}`
+    + `${fields}<hr>${body}`
     + `</body></html>`;
 }
 
