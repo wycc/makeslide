@@ -264,7 +264,7 @@ export const zhTW = {
   'settings.voaiApiKeyHint': 'VoAI ConnectAPI 的金鑰（以 x-api-key 送出），由 VoAI 核發；同帳號所有金鑰共用點數。',
   'settings.voaiTtsModelLabel': 'VoAI TTS Model',
   'settings.voaiTtsModelDefault': '（預設：Sota+）',
-  'settings.voaiTtsModelHint': 'Classic／Neo／Sota+／Mosa（Mosa 另可說台語）。VoAI 沒有指示欄位，語氣與人設只影響逐字稿的寫法。',
+  'settings.voaiTtsModelHint': 'Classic／Neo／Sota+／Mosa（Mosa 另可說台語）。VoAI 沒有指示欄位：[[ 語氣 ]] 以講者相符的風格加上微調語速來模擬；人設只影響逐字稿的寫法。',
   'settings.voaiSpeakersUnavailable': '讀不到 VoAI 講者清單（{error}），仍可直接輸入講者名稱。',
   'settings.voaiSpeaker1': 'VoAI Speaker 1 人設（只影響逐字稿寫法）',
   'settings.voaiSpeaker2': 'VoAI Speaker 2 人設（只影響逐字稿寫法）',

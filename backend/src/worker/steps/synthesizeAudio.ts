@@ -1067,13 +1067,15 @@ async function synthesizeOnePageWithProvider(
           }
           b = buildWavPcm16(Buffer.from(await response.arrayBuffer()), sampleRate, channels);
         } else if (provider === 'voai') {
-          // VoAI has no instructions field: tone and persona shaped the script, not the delivery.
-          // Speed goes in the request (clamped to VoAI's 0.5–1.5); WAV back.
+          // VoAI has no instructions field: the persona only shaped the script, and the segment's
+          // tone is approximated by a matching style of the speaker plus a small speed nudge.
+          // Speed is clamped to VoAI's 0.5–1.5; WAV back.
           b = await synthesizeVoaiSpeech({
             settings: runtime,
             text: seg.text,
             voice: seg.voice,
             speed,
+            tone: seg.instruction,
             language: 'zh-TW',
           });
         } else if (provider === 'audiocpp') {
