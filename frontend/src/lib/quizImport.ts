@@ -21,6 +21,11 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion | null {
   const question = typeof r.question === 'string' ? r.question.trim() : '';
   if (!question) return null;
 
+  const explanation = typeof r.explanation === 'string' ? r.explanation : '';
+  const score = typeof r.score === 'number' && Number.isFinite(r.score) ? r.score : null;
+  const page_number =
+    typeof r.page_number === 'number' && Number.isInteger(r.page_number) && r.page_number > 0 ? r.page_number : null;
+
   const rawOptions = Array.isArray(r.options) ? r.options : [];
   const options = rawOptions.map((o) => {
     if (typeof o === 'string') return { text: o };
@@ -29,7 +34,24 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion | null {
     }
     return { text: '' };
   });
-  if (options.length === 0) return null;
+
+  // 問答題（essay）沒有選項。以前「沒有選項」一律當成壞題目丟掉，匯出的 JSON 再匯入時
+  // 問答題會整題消失、也不會有任何提示（2026-12-21 使用者匯入 5 題只剩 1 題）。
+  // 題型寫 essay，或根本沒有選項的題目，都當問答題收下。
+  if (r.type === 'essay' || options.length === 0) {
+    const reference_answer = typeof r.reference_answer === 'string' ? r.reference_answer : '';
+    return {
+      id: `q${index + 1}`,
+      type: 'essay',
+      question,
+      options: [],
+      answer_indices: [],
+      explanation,
+      score,
+      ...(page_number ? { page_number } : {}),
+      reference_answer,
+    };
+  }
 
   const rawIndices = Array.isArray(r.answer_indices) ? r.answer_indices : [];
   const answer_indices = Array.from(
@@ -43,9 +65,6 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion | null {
   const type: QuizQuestionType =
     r.type === 'single' || r.type === 'multiple' ? r.type : answer_indices.length > 1 ? 'multiple' : 'single';
 
-  const explanation = typeof r.explanation === 'string' ? r.explanation : '';
-  const score = typeof r.score === 'number' && Number.isFinite(r.score) ? r.score : null;
-
   return {
     id: `q${index + 1}`,
     type,
@@ -54,6 +73,7 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion | null {
     answer_indices,
     explanation,
     score,
+    ...(page_number ? { page_number } : {}),
   };
 }
 
