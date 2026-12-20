@@ -143,3 +143,17 @@ test('the route is limited to editors and scoped to the deck', async () => {
   assert.ok(noChrome.body.includes('PDF_UNAVAILABLE'));
   await app.close();
 });
+
+test('the inlined KaTeX stylesheet keeps one intact @font-face per font', async () => {
+  // The woff2 inlining used to run past the `}` closing each @font-face (minified CSS has no `;`
+  // after the last declaration) and fuse the rules, so no KaTeX font loaded and \ne printed as a box.
+  const { katexCssWithInlineFonts } = await import('../src/services/pageElementsDocument');
+  const css = katexCssWithInlineFonts();
+  const faces = css.match(/@font-face\{[^}]*\}/g) ?? [];
+  assert.ok(faces.length >= 15, `expected every KaTeX face, got ${faces.length}`);
+  for (const face of faces) {
+    assert.equal(face.match(/font-family:/g)?.length, 1, face.slice(0, 120));
+    assert.match(face, /src:url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\) format\("woff2"\)\}$/);
+  }
+  assert.ok(faces.some((f) => f.includes('font-family:KaTeX_Main') && f.includes('font-weight:400') && f.includes('font-style:normal')));
+});
