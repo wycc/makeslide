@@ -4185,3 +4185,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-20 | （使用者回報）VoAI 試聽不能用：中文聲音名（佑希）放進 `x-preview-voice` header 觸發 ERR_INVALID_CHAR，合成成功卻一律回 500；header 改 URI 編碼（ASCII 名稱不變）。新增以假 VoAI 跑試聽路由的測試（修正前重現 500）；tts-preview 另 2 條為 master 既有失敗 | fix/voai-preview-header → master／worktree/demo16 |
 | 2026-12-20 | （使用者需求）設定按儲存後不再跳回首頁，改顯示「設定已儲存」確認視窗（確定／Esc／點背景關閉），文字由「AI 設定已儲存」改為「設定已儲存」。tsc＋vite build＋相關 30/30 | feat/settings-save-dialog → master／worktree/demo16 |
 | 2026-12-21 | （使用者回報）JSON 匯入題目 5 題只剩 1 題：匯入器把「沒有選項」的題目當壞題目靜靜丟掉，問答題（essay）因此全部消失；改為 type=essay 或無選項者匯入成問答題，並保留 reference_answer、page_number（匯出再匯入可完整還原）。純前端；quizImport 6/6、tsc | fix/quiz-json-import-essay → master／worktree/demo16 |
+| 2026-12-21 | （使用者需求）試卷 PDF 學生版分區：選擇題集中一區、問答題一區只給題目（拿掉作答框），並加「請將問答題答案寫在答案卷上。」；題號沿用測驗原題號（拍照批改靠它對題）。教師版依使用者要求維持原狀（已比對 HTML 內容與原版相同）。quiz-paper-pdf 6/6、tsc | feat/quiz-paper-sections → master／worktree/demo16 |
