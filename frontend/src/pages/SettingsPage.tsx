@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { GroupsManager } from '../components/GroupsManager';
 import { AudioCppVoiceField } from './settings/AudioCppVoiceField';
 import { AudioCppModelField } from './settings/AudioCppModelField';
 import { CguAirModelField } from './settings/CguAirModelField';
+import SettingsSavedDialog from './settings/SettingsSavedDialog';
 import { VoaiVoiceField, useVoaiSpeakers, voaiVoiceOptions } from './settings/VoaiVoiceField';
 import { providerFieldVisibility } from './settings/providerFieldVisibility';
 import {
@@ -95,7 +96,6 @@ const IMAGE_PROVIDER_NAMES: Record<ImageProvider, string> = {
 };
 
 export default function SettingsPage() {
-  const navigate = useNavigate();
   const { t } = useI18n();
   const voiceGenderLabels = { male: t('tts.voiceGenderMale'), female: t('tts.voiceGenderFemale') };
   const speakerPreview = useSpeakerPreview();
@@ -196,6 +196,9 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  // Set after a successful save: a confirmation dialog, and the page stays where it is.
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const closeSavedNotice = useCallback(() => setSavedNotice(null), []);
   const [err, setErr] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [settingsIsAdmin, setSettingsIsAdmin] = useState(false);
@@ -505,7 +508,7 @@ export default function SettingsPage() {
       });
       // 剛補上（或清掉）key，其他畫面上被停用的 AI 按鈕要立刻跟著解鎖／鎖上。
       void refreshProviderStatus();
-      setMsg(t('settings.saved'));
+      setSavedNotice(t('settings.saved'));
       // 欄位要反映存下來的狀態；以前存完一律清空，畫面上看不出金鑰到底還在不在。
       setOpenaiApiKey(updated.openai_api_key ?? '');
       setGeminiApiKey(updated.gemini_api_key ?? '');
@@ -515,7 +518,6 @@ export default function SettingsPage() {
       setVoaiApiKey(updated.voai_api_key ?? '');
       setCguAirModelsReload((n) => n + 1);
       setTtsFallback(updated.tts_provider_fallback ? { selected: updated.tts_provider, fallback: updated.tts_provider_fallback } : null);
-      window.setTimeout(() => navigate('/'), 300);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t('settings.saveError'));
     } finally {
@@ -1677,6 +1679,7 @@ export default function SettingsPage() {
           </section>
         </div>
       </main>
+      {savedNotice ? <SettingsSavedDialog message={savedNotice} onClose={closeSavedNotice} /> : null}
     </div>
   );
 }
