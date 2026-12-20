@@ -53,12 +53,16 @@ export function katexCssWithInlineFonts(): string {
     return katexCssCache;
   }
   // Keep only the woff2 sources, inlined; drop the woff/ttf alternates so the file stays small.
-  css = css.replace(/src:\s*url\(fonts\/([^)]+?\.woff2)\)\s*format\("woff2"\)[^;]*;/g, (_m, file: string) => {
+  // In the minified stylesheet `src` is the last declaration of each @font-face, closed by `}` with
+  // no `;`. The pattern used to require a `;`, so it ran on into the next rule and fused the two:
+  // every KaTeX font was then invalid, math fell back to system fonts, and glyphs only KaTeX has
+  // (the slash of \ne / \not, U+E020) printed as a box. Stop at `;` or `}` and leave it in place.
+  css = css.replace(/src:\s*url\(fonts\/([^)]+?\.woff2)\)\s*format\("woff2"\)[^;}]*/g, (_m, file: string) => {
     try {
       const data = fs.readFileSync(path.join(dist, 'fonts', file)).toString('base64');
-      return `src:url(data:font/woff2;base64,${data}) format("woff2");`;
+      return `src:url(data:font/woff2;base64,${data}) format("woff2")`;
     } catch {
-      return 'src:local("KaTeX");';
+      return 'src:local("KaTeX")';
     }
   });
   katexCssCache = css;
