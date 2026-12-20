@@ -4184,3 +4184,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-20 | （使用者需求）VoAI 的 `[[ 語氣 ]]` 以 style 與速度模擬：經 GetSpeaker（快取 10 分鐘）找講者實有的 style，語氣直接寫出 style 名稱優先、否則查同義詞表（開心／悲傷／生氣／驚訝／緊張／溫柔／沉穩／輕鬆）；輕快語氣 ×1.1、緩慢嚴肅 ×0.9；清單讀不到時只調速度、不影響合成。voai 10/10、前後端 tsc | feat/voai-tone-style → master／worktree/demo16 |
 | 2026-12-20 | （使用者回報）VoAI 試聽不能用：中文聲音名（佑希）放進 `x-preview-voice` header 觸發 ERR_INVALID_CHAR，合成成功卻一律回 500；header 改 URI 編碼（ASCII 名稱不變）。新增以假 VoAI 跑試聽路由的測試（修正前重現 500）；tts-preview 另 2 條為 master 既有失敗 | fix/voai-preview-header → master／worktree/demo16 |
 | 2026-12-20 | （使用者需求）設定按儲存後不再跳回首頁，改顯示「設定已儲存」確認視窗（確定／Esc／點背景關閉），文字由「AI 設定已儲存」改為「設定已儲存」。tsc＋vite build＋相關 30/30 | feat/settings-save-dialog → master／worktree/demo16 |
+| 2026-12-21 | （使用者回報）JSON 匯入題目 5 題只剩 1 題：匯入器把「沒有選項」的題目當壞題目靜靜丟掉，問答題（essay）因此全部消失；改為 type=essay 或無選項者匯入成問答題，並保留 reference_answer、page_number（匯出再匯入可完整還原）。純前端；quizImport 6/6、tsc | fix/quiz-json-import-essay → master／worktree/demo16 |
