@@ -4183,3 +4183,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-20 | （使用者告知）VoAI 計價改為每點最高 NT$0.01（1 字 1 點）：後端配額與前端估算由 $15 改為每百萬字 $312.5（NT$10,000，以 NT$32/USD 換算、取上限避免低估）。voai 8/8＋costEstimate 16/16 | fix/voai-tts-price → master／worktree/demo16 |
 | 2026-12-20 | （使用者需求）VoAI 的 `[[ 語氣 ]]` 以 style 與速度模擬：經 GetSpeaker（快取 10 分鐘）找講者實有的 style，語氣直接寫出 style 名稱優先、否則查同義詞表（開心／悲傷／生氣／驚訝／緊張／溫柔／沉穩／輕鬆）；輕快語氣 ×1.1、緩慢嚴肅 ×0.9；清單讀不到時只調速度、不影響合成。voai 10/10、前後端 tsc | feat/voai-tone-style → master／worktree/demo16 |
 | 2026-12-20 | （使用者回報）VoAI 試聽不能用：中文聲音名（佑希）放進 `x-preview-voice` header 觸發 ERR_INVALID_CHAR，合成成功卻一律回 500；header 改 URI 編碼（ASCII 名稱不變）。新增以假 VoAI 跑試聽路由的測試（修正前重現 500）；tts-preview 另 2 條為 master 既有失敗 | fix/voai-preview-header → master／worktree/demo16 |
+| 2026-12-20 | （使用者需求）設定按儲存後不再跳回首頁，改顯示「設定已儲存」確認視窗（確定／Esc／點背景關閉），文字由「AI 設定已儲存」改為「設定已儲存」。tsc＋vite build＋相關 30/30 | feat/settings-save-dialog → master／worktree/demo16 |
