@@ -468,8 +468,10 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         .code(200)
         .header('content-type', preview.contentType)
         // Which voice the fallback chain landed on — the UI can say so when the box is on
-        // 「沿用設定」 and the name is therefore not visible anywhere on the form.
-        .header('x-preview-voice', preview.voice)
+        // 「沿用設定」 and the name is therefore not visible anywhere on the form. URI-encoded: a
+        // header must be ASCII, and VoAI's voices are Chinese names (佑希) that made Node throw
+        // ERR_INVALID_CHAR after synthesis had already succeeded. ASCII names pass through as is.
+        .header('x-preview-voice', encodeURIComponent(preview.voice))
         // A preview is generated fresh each time (the persona in the box may have just changed),
         // so letting a proxy or the browser hand back an earlier clip would be actively wrong.
         .header('cache-control', 'no-store')
