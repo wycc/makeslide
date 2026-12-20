@@ -69,3 +69,13 @@ test('each OpenRouter TTS setting is bound to its own state variable', () => {
     assert.ok(SOURCE.includes(binding), `expected the save payload to contain "${binding}"`);
   }
 });
+
+test('saving stays on the settings page and confirms with a dialog', () => {
+  // Saving used to jump to the home page 300 ms later, so anyone who meant to save and keep
+  // adjusting lost their place. The page now stays put and a dialog confirms the save.
+  const start = SOURCE.indexOf('const onSave = async () => {');
+  const handler = SOURCE.slice(start, SOURCE.indexOf('\n  };\n', start));
+  assert.doesNotMatch(handler, /navigate\(/);
+  assert.match(handler, /setSavedNotice\(t\('settings\.saved'\)\)/);
+  assert.match(SOURCE, /<SettingsSavedDialog message=\{savedNotice\}/);
+});
