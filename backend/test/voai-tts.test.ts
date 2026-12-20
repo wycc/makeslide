@@ -92,7 +92,7 @@ test('voai is accepted wherever a TTS provider is chosen', () => {
     voai_tts_speaker1_voice: '佑希', voai_tts_speaker2_voice: '子墨:沉穩',
   }).success, true);
   assert.equal(TtsPreviewBodySchema.safeParse({ provider: 'voai' }).success, true);
-  assert.ok(estimateTtsCostUsd('voai', 'Sota+', 1_000_000) > 0);
+  assert.equal(estimateTtsCostUsd('voai', 'Sota+', 1_000_000), 312.5);
   assert.equal(providerApiKeyOf({ voaiApiKey: 'abc' } as Parameters<typeof providerApiKeyOf>[0], 'voai'), 'abc');
 });
 
