@@ -3525,7 +3525,7 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] **前端**：問答題閱卷面板與待確認紙本答卷的評語改用 `MarkdownMath` 顯示，標題、條列與公式會正常呈現。
 - 驗證：前後端 tsc；後端相關測試 49/49（新增 3 條）。未實際呼叫 LLM，也未做瀏覽器實測。
 - 限制：已評過的作答仍是舊評語，要按「以此標準重新閱卷」才會更新；線上完全沒上傳照片的題目不經 AI，不會有完整答案。
-- 分支 `feat/essay-grading-full-answer`，尚未合併。
+- 分支 `feat/essay-grading-full-answer`，2026-12-24 以 `--no-ff` merge 回 master。
 
 ## 工作記錄
 
@@ -4146,3 +4146,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-19 | （使用者要求）把 `fix/react-slide-fullscreen-input` 以 `--no-ff` 合併回 master，沒有衝突。在暫時的 worktree 裡合併：主目錄原本就在這個分支，後端與前端 dist 跑的已是同一份程式碼，切回 master 時只有 TODO.md 不同，不會觸發後端重載 | fix/react-slide-fullscreen-input → master |
 | 2026-12-23 | （使用者回報）電腦上按「拍答卷」找不到攝影機：按鈕是 `<input capture>`，電腦版瀏覽器會忽略 `capture`、只開選檔視窗。電腦改在頁面內用 getUserMedia 預覽並拍照（可選攝影機並記住、可連續拍多面、出錯有說明），另留「選擇圖片檔」；手機維持開原生相機。tsc 與新增的 5 項測試通過；用獨立測試頁在 Chrome 以實際攝影機驗證拍照與送出（送出回應為模擬）。已以 `--no-ff` 合併，build watcher 自動重建前端，線上已是新版；登入後的正式頁面尚未實測 | feat/paper-sheet-webcam → master |
 | 2026-12-24 | （使用者要求）問答題批改先顯示完整答案，再逐項說明得分與扣分的點：模型分欄回傳，後端組成 Markdown 存進原評語欄位，線上上傳、重新閱卷、紙本答卷共用；前端改用 `MarkdownMath` 顯示。tsc 通過、後端相關測試 49/49；未實際呼叫 LLM、未做瀏覽器實測。尚未合併 | feat/essay-grading-full-answer |
+| 2026-12-24 | （使用者要求）把 `feat/essay-grading-full-answer` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有進行中的重生工作、處理中的簡報或測驗；合併後後端已重啟、前端 dist 已含新版。master 上 tsc 通過、相關測試 49/49 | feat/essay-grading-full-answer → master |
