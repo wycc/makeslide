@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { essayPhotoFilename, clampEssayScore, buildEssayUserText } from '../src/services/quizEssayGrading';
+import { essayPhotoFilename, clampEssayScore, buildEssayUserText, buildEssaySystemPrompt } from '../src/services/quizEssayGrading';
+import { formatEssayFeedback } from '../src/services/essayFeedback';
+import { interpretPaperSheet, type PaperSheetQuestion } from '../src/services/paperAnswerSheet';
 
 test('essayPhotoFilename sanitizes segments and includes the index', () => {
   assert.equal(essayPhotoFilename(3, 'sess-1', 'client-2', 'q1', 0), '3_sess-1_client-2_q1_0.jpg');
@@ -22,4 +24,39 @@ test('buildEssayUserText includes reference answer when present and a fallback o
   assert.match(withRef, /重點A/);
   const noRef = buildEssayUserText({ question: 'Q', referenceAnswer: '   ', maxScore: 8 });
   assert.match(noRef, /未提供參考答案/);
+});
+
+test('the grading prompt asks for the full answer and for the points earned and deducted', () => {
+  const prompt = buildEssaySystemPrompt('錯字不扣分');
+  for (const word of ['full_answer', 'credits', 'deductions', '錯字不扣分', '繁體中文']) assert.ok(prompt.includes(word), word);
+  assert.match(buildEssaySystemPrompt('', 'en'), /英文/);
+});
+
+test('formatEssayFeedback puts the full answer first, then the points earned, then the deductions', () => {
+  const text = formatEssayFeedback(
+    {
+      full_answer: '因為 $a=b$，\n所以成立。',
+      credits: [{ point: '定義正確', points: 3 }],
+      deductions: [{ point: '少了\n結論', points: 2 }, { point: ' ', points: 1 }],
+      feedback: '記得寫結論',
+    },
+    'zh-TW',
+  );
+  assert.equal(
+    text,
+    '**完整答案**\n\n因為 $a=b$，\n所以成立。\n\n**得分的點**\n\n- 定義正確（+3 分）\n\n**扣分的點**\n\n- 少了 結論（−2 分）\n\n**總評**\n\n記得寫結論',
+  );
+  assert.equal(formatEssayFeedback({ feedback: 'ok', credits: null }, 'zh-TW'), 'ok', 'a bare comment stays as it was');
+  assert.match(formatEssayFeedback({ full_answer: 'A', deductions: [{ point: 'x', points: -1.5 }] }, 'en'), /Points deducted\*\*\n\n- x \(−1\.5\)/);
+});
+
+test('an unanswered question on a paper sheet still shows the full answer', () => {
+  const q: PaperSheetQuestion = { id: 'e1', number: 1, type: 'essay', question: 'Q', options: [], reference_answer: '', max_score: 5 };
+  const r = interpretPaperSheet(
+    { student_name: '', student_id: '', choice_answers: [], essays: [{ number: 1, answered: false, score: 0, full_answer: '正解' }] },
+    [q],
+    'zh-TW',
+  );
+  assert.equal(r.essays[0]!.score, 0);
+  assert.equal(r.essays[0]!.feedback, '**完整答案**\n\n正解\n\n**總評**\n\n未作答。');
 });
