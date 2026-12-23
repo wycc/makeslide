@@ -3519,6 +3519,14 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - 未做：AI 生成的系統提示詞仍要求靜態元件（使用者的文字覆寫要套在固定的 DOM 上），所以互動頁要用 `set_page_react_slide` 手寫。
 - 分支 `fix/react-slide-fullscreen-input`，2026-12-19 以 `--no-ff` merge 回 master。
 
+## 問答題批改顯示完整答案，並說明得分與扣分的點（使用者要求，2026-12-24）★ 使用者要求，不計入計數
+
+- [x] **後端**：新增 `essayFeedback.ts`，由學生上傳照片、重新閱卷、拍照批改紙本答卷共用。模型分欄回傳完整答案、得分的點、扣分的點（各附分數）與總評，後端組成 Markdown 存進原本的評語欄位，不改資料庫。有參考答案時以它為準、只有重點時補成完整答案；紙本答卷沒作答的題目也會列出完整答案。回覆長度上限同步調高（單題 6000、整份答卷 16000 tokens）。
+- [x] **前端**：問答題閱卷面板與待確認紙本答卷的評語改用 `MarkdownMath` 顯示，標題、條列與公式會正常呈現。
+- 驗證：前後端 tsc；後端相關測試 49/49（新增 3 條）。未實際呼叫 LLM，也未做瀏覽器實測。
+- 限制：已評過的作答仍是舊評語，要按「以此標準重新閱卷」才會更新；線上完全沒上傳照片的題目不經 AI，不會有完整答案。
+- 分支 `feat/essay-grading-full-answer`，尚未合併。
+
 ## 工作記錄
 
 | 日期 | 工作內容 | 分支 |
@@ -4137,3 +4145,4 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-19 | （使用者回報＋追加要求）React 頁的程式在全螢幕收不到點擊與按鍵：全螢幕沒傳 `interactive`，iframe 一直不收滑鼠，按鍵也沒有路徑進 sandbox。新增 `reactSlideWantsInput()` 讓有事件處理的頁面拿到滑鼠；按鍵沿用 custom-script 的宣告協定（`MS_CAPTURE_KEYS`／`MS_RELEASE_KEYS`），焦點在投影片時未處理的 keydown 送回播放器。MCP `set_page_react_slide` 說明互動頁寫法並附範例（測試保證能編譯）。tsc 通過、前端相關 98/98、後端新測 3 條＋`mcp-react-slide` 14/14、Playwright 驗證 sandbox 行為；尚未在完整 app 全螢幕實測。尚未合併 | fix/react-slide-fullscreen-input |
 | 2026-12-19 | （使用者要求）把 `fix/react-slide-fullscreen-input` 以 `--no-ff` 合併回 master，沒有衝突。在暫時的 worktree 裡合併：主目錄原本就在這個分支，後端與前端 dist 跑的已是同一份程式碼，切回 master 時只有 TODO.md 不同，不會觸發後端重載 | fix/react-slide-fullscreen-input → master |
 | 2026-12-23 | （使用者回報）電腦上按「拍答卷」找不到攝影機：按鈕是 `<input capture>`，電腦版瀏覽器會忽略 `capture`、只開選檔視窗。電腦改在頁面內用 getUserMedia 預覽並拍照（可選攝影機並記住、可連續拍多面、出錯有說明），另留「選擇圖片檔」；手機維持開原生相機。tsc 與新增的 5 項測試通過；用獨立測試頁在 Chrome 以實際攝影機驗證拍照與送出（送出回應為模擬）。已以 `--no-ff` 合併，build watcher 自動重建前端，線上已是新版；登入後的正式頁面尚未實測 | feat/paper-sheet-webcam → master |
+| 2026-12-24 | （使用者要求）問答題批改先顯示完整答案，再逐項說明得分與扣分的點：模型分欄回傳，後端組成 Markdown 存進原評語欄位，線上上傳、重新閱卷、紙本答卷共用；前端改用 `MarkdownMath` 顯示。tsc 通過、後端相關測試 49/49；未實際呼叫 LLM、未做瀏覽器實測。尚未合併 | feat/essay-grading-full-answer |
