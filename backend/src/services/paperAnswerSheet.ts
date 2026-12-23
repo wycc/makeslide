@@ -137,7 +137,7 @@ export function interpretPaperSheet(raw: z.infer<typeof PaperSheetResponseSchema
         number: q.number,
         max_score: q.max_score,
         score: g.answered ? clampEssayScore(g.score, q.max_score) : 0,
-        feedback: formatEssayFeedback(g.answered ? g : { ...g, credits: [], feedback: g.feedback?.trim() || '未作答。' }, language),
+        feedback: formatEssayFeedback(g.answered ? g : { ...g, student_answer: '', credits: [], feedback: g.feedback?.trim() || '未作答。' }, language),
       };
     });
   return {
@@ -158,7 +158,7 @@ export async function gradePaperAnswerSheet(input: {
   const result = await callChatJSON({
     label: input.label,
     schema: PaperSheetResponseSchema,
-    // 每一道問答題都要寫出完整答案，題數多時很長。
+    // 每一道問答題都要抄錄學生的完整答案，題數多時很長。
     maxTokens: 16000,
     temperature: 0.2,
     messages: buildPaperSheetMessages(input),

@@ -116,7 +116,7 @@ test('a photographed sheet is graded, then merged into the student\'s online att
     assert.equal(body.photo_count, 2);
     assert.deepEqual(body.essays.map((e) => e.score), [12, 0]);
     const sent = JSON.stringify(calls[0]);
-    for (const word of ['Prove it', 'R1', '滿分 15', 'student_id', '答案格', 'full_answer', 'deductions']) assert.ok(sent.includes(word), `prompt includes ${word}`);
+    for (const word of ['Prove it', 'R1', '滿分 15', 'student_id', '答案格', 'student_answer', 'deductions']) assert.ok(sent.includes(word), `prompt includes ${word}`);
     assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM quiz_essay_answers WHERE quiz_id = ?`).get(quizId) as { n: number }).n, 0, 'nothing written before confirmation');
 
     const stranger = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${body.token}/confirm`, headers: { cookie: sessionCookie('pps-other'), 'content-type': 'application/json' }, payload: { student_id: 'B123' } });
