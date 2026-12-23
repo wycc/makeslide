@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 import { interpolateTemplate } from '../lib/interpolateTemplate';
+import { MarkdownMath } from './MarkdownMath';
 import { ApiError, confirmPaperSheet, discardPaperSheet, fetchPendingPaperSheets, matchPaperSheetStudent, paperSheetPhotoUrl } from '../lib/api';
 import type { PaperSheetGradeResult, PaperSheetMatch } from '../lib/api';
 
@@ -170,7 +171,7 @@ function PendingSheetCard({ pdfId, quizId, sheet, onDone }: { pdfId: string; qui
               <span className="font-mono text-slate-500">/ {e.max_score}</span>
               {parsedScores[e.question_id] !== e.score ? <span className="text-amber-300">{formatMessage('quiz.paperSheet.aiScoreWas', { score: e.score })}</span> : null}
             </div>
-            {e.feedback ? <p className="mt-0.5 text-slate-400">{e.feedback}</p> : null}
+            {e.feedback ? <MarkdownMath content={e.feedback} className="mt-1 space-y-1 overflow-x-auto text-slate-300" /> : null}
           </li>
         ))}
       </ul>
