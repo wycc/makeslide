@@ -218,7 +218,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
           <p>
             {t('quiz.essay.aiScore')}: <span className="font-mono">{a.ai_score == null ? '—' : a.ai_score} / {a.max_score}</span>
           </p>
-          {a.ai_feedback ? <MarkdownMath content={a.ai_feedback} className="mt-1 space-y-1 overflow-x-auto rounded bg-slate-900 px-2 py-1 text-slate-300" /> : null}
+          {a.ai_feedback ? <MarkdownMath content={a.ai_feedback} className="mt-1 space-y-1 overflow-x-auto overflow-y-hidden rounded bg-slate-900 px-2 py-1 text-slate-300" /> : null}
         </div>
         <div className="mt-2 flex items-center gap-2">
           <label className="text-xs text-slate-400">{t('quiz.essay.teacherScore')}:</label>

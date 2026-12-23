@@ -13,14 +13,15 @@ import { processEssayPhoto } from '../../services/quizEssayGrading';
 import { quizEssayDir, quizEssayPath } from '../../services/storage';
 import { getRuntimeAiSettings } from '../../services/aiSettings';
 import { getAccountDisplayNames } from '../../services/accountProfiles';
-import { gradePaperAnswerSheet, normalizeStudentId, type PaperSheetQuestion, type PaperSheetResult } from '../../services/paperAnswerSheet';
+import { gradePaperAnswerSheet, lettersToIndices, normalizeStudentId, type PaperSheetQuestion, type PaperSheetResult } from '../../services/paperAnswerSheet';
 
 /**
  * 拍照批改紙本答卷（使用者需求，2026-11-16）。兩步：
  * 1. POST …/paper-sheets：老師上傳一位學生答卷的照片，AI 找出姓名學號、讀選擇題答案、評問答題，
  *    存成一份「待確認答卷」（quiz_paper_sheets，status = pending）——還不寫入作答記錄。
  *    待確認答卷存在資料庫而不是只回給拍照的手機：手機拍完，其他電腦的問答題閱卷面板也看得到，
- *    老師可以在電腦上看照片、訂正學號姓名與各題分數再存檔（GET …/paper-sheets 輪詢）。
+ *    老師可以在電腦上看照片、訂正學號姓名、選擇題答案與各題分數再存檔（GET …/paper-sheets 輪詢）。
+ *    選擇題由程式依標準答案計分，AI 只負責讀出學生寫了什麼。
  * 2. POST …/paper-sheets/:token/confirm：老師確認（可更正）後才寫入；DELETE 放棄。
  * 分兩步是因為學號讀錯時，若剛好是另一位學生的學號，自動併入會蓋掉那位學生的問答題成績。
  *
@@ -77,8 +78,8 @@ function describeMatch(quizId: number, studentId: string): { kind: 'online' | 'p
   return { kind: match.session_id === paperSessionId(quizId) ? 'paper' : 'online', display_name: accountName ?? match.student_name };
 }
 
-/** 給前端的待確認答卷：AI 讀到的內容加上目前的學號比對結果。 */
-function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[]) {
+/** 給前端的待確認答卷：AI 讀到的內容加上目前的學號比對結果；選擇題附標準答案，前端可即時計分。 */
+function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[], answerKey: Map<string, number[]>) {
   const result = sheetResult(row);
   const numberOf = new Map(sheetQuestions.map((q) => [q.id, q.number]));
   return {
@@ -91,6 +92,17 @@ function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[]) {
     choice_answers: Object.entries(result.choice_answers)
       .map(([qid, indices]) => ({ number: numberOf.get(qid) ?? 0, letters: indices.map((i) => 'ABCDEFGH'[i]).join('') }))
       .sort((a, b) => a.number - b.number),
+    choices: sheetQuestions
+      .filter((q) => q.type !== 'essay')
+      .map((q) => ({
+        question_id: q.id,
+        number: q.number,
+        type: q.type,
+        option_count: q.options.length,
+        answer_indices: answerKey.get(q.id) ?? [],
+        max_score: q.max_score,
+        selected: result.choice_answers[q.id] ?? [],
+      })),
     essays: result.essays,
   };
 }
@@ -122,7 +134,9 @@ function loadQuiz(pdfId: string, quizId: number) {
     reference_answer: q.reference_answer ?? '',
     max_score: maxScores[idx] ?? 0,
   }));
-  return { row, sheetQuestions };
+  // 標準答案不放進 sheetQuestions：那一份會組成給 AI 的提示詞，AI 不該知道答案。
+  const answerKey = new Map(questions.map((q) => [q.id, q.answer_indices]));
+  return { row, sheetQuestions, answerKey };
 }
 
 class SheetAlreadyHandledError extends Error {}
@@ -136,6 +150,8 @@ const ConfirmBodySchema = z.object({
   student_name: z.string().trim().max(100).default(''),
   /** 老師在確認前改過的問答題分數（question id → 分數）；和 AI 分數不同的存成老師分數。 */
   essay_scores: z.record(z.string(), z.number().min(0).max(1000)).default({}),
+  /** 老師訂正過的選擇題答案（question id → 選項代號，空字串＝沒作答）；沒列到的題目用 AI 讀到的。 */
+  choice_answers: z.record(z.string(), z.string().max(40)).default({}),
 });
 
 export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promise<void> {
@@ -198,7 +214,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
        VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
     ).run(parsed.data.id, parsed.data.quizId, token, JSON.stringify(fileNames), JSON.stringify(result), sessionSub(request), now, now);
     const row = db.prepare(`SELECT * FROM quiz_paper_sheets WHERE token = ?`).get(token) as SheetRow;
-    return reply.send(sheetView(row, quiz.sheetQuestions));
+    return reply.send(sheetView(row, quiz.sheetQuestions, quiz.answerKey));
   });
 
   // 待確認答卷列表：手機拍完，其他電腦的問答題閱卷面板輪詢這個顯示出來。
@@ -212,7 +228,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
     const rows = db
       .prepare(`SELECT * FROM quiz_paper_sheets WHERE quiz_id = ? AND pdf_id = ? AND status = 'pending' ORDER BY created_at ASC, id ASC`)
       .all(parsed.data.quizId, parsed.data.id) as SheetRow[];
-    return reply.send({ sheets: rows.map((r) => sheetView(r, quiz.sheetQuestions)) });
+    return reply.send({ sheets: rows.map((r) => sheetView(r, quiz.sheetQuestions, quiz.answerKey)) });
   });
 
   app.get('/api/pdfs/:id/quizzes/:quizId/paper-sheets/:token/photo/:index', async (request, reply) => {
@@ -275,6 +291,14 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
 
     const studentId = normalizeStudentId(body.data.student_id);
     const studentName = body.data.student_name || null;
+    const answers = { ...pending.result.choice_answers };
+    for (const q of quiz.sheetQuestions) {
+      const letters = body.data.choice_answers[q.id];
+      if (letters === undefined || q.type === 'essay') continue;
+      const indices = lettersToIndices(letters, q);
+      if (indices.length > 0) answers[q.id] = indices;
+      else delete answers[q.id];
+    }
     const now = nowIso();
     const match = findAttemptByStudentId(parsed.data.quizId, studentId);
     const paperSession = paperSessionId(parsed.data.quizId);
@@ -296,7 +320,6 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
         sessionId = paperSession;
         clientId = match?.client_id ?? `paper-${studentId || parsed.data.token}`;
         attemptSub = null;
-        const answers = pending.result.choice_answers;
         // 卷上沒有任何選擇題答案時選擇題算未作答（null），不讓空白的多選題拿到部分分數。
         const score = Object.keys(answers).length > 0 ? computeAttemptScore(quiz.row.questions_json, answers) : null;
         db.prepare(

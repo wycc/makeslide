@@ -2858,6 +2858,17 @@ export interface PaperSheetMatch {
 }
 
 /** 一份待確認的紙本答卷（AI 已評、老師還沒存檔），手機與電腦都看得到。 */
+export interface PaperSheetChoice {
+  question_id: string;
+  number: number;
+  type: 'single' | 'multiple';
+  option_count: number;
+  answer_indices: number[];
+  max_score: number;
+  /** AI 在卷上讀到的選項（0 起算），沒作答為空陣列。 */
+  selected: number[];
+}
+
 export interface PaperSheetGradeResult {
   token: string;
   created_at: string;
@@ -2865,7 +2876,7 @@ export interface PaperSheetGradeResult {
   student_name: string;
   student_id: string;
   match: PaperSheetMatch;
-  choice_answers: Array<{ number: number; letters: string }>;
+  choices: PaperSheetChoice[];
   essays: Array<{ question_id: string; number: number; max_score: number; score: number; feedback: string }>;
 }
 
@@ -2963,7 +2974,7 @@ export async function confirmPaperSheet(
   id: string,
   quizId: number,
   token: string,
-  student: { student_id: string; student_name: string; essay_scores?: Record<string, number> },
+  student: { student_id: string; student_name: string; essay_scores?: Record<string, number>; choice_answers?: Record<string, string> },
 ): Promise<{ attempt_id: number; merged_with_online: boolean; essay_total: number }> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/confirm`, {
     method: 'POST',
