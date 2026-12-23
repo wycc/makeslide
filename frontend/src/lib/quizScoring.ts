@@ -62,7 +62,7 @@ export function normalizeQuestionScores(questions: QuizQuestion[]): number[] {
 }
 
 /** True when the selected option set exactly equals the question's answer set. */
-export function isCorrectAnswer(question: QuizQuestion, selected: number[]): boolean {
+export function isCorrectAnswer(question: Pick<QuizQuestion, 'answer_indices'>, selected: number[]): boolean {
   const a = Array.from(new Set(question.answer_indices)).sort((x, y) => x - y);
   const b = Array.from(new Set(selected)).sort((x, y) => x - y);
   if (a.length !== b.length) return false;
@@ -74,7 +74,11 @@ export function isCorrectAnswer(question: QuizQuestion, selected: number[]): boo
  * single = all-or-nothing; multiple = per-option partial credit where each
  * option whose selected-state matches the answer key earns an equal share.
  */
-export function calcQuestionScore(question: QuizQuestion, selected: number[], questionScore: number): number {
+export function calcQuestionScore(
+  question: Pick<QuizQuestion, 'type' | 'answer_indices'> & { options: { length: number } },
+  selected: number[],
+  questionScore: number,
+): number {
   // Essay questions are graded separately (AI + teacher review), never in the objective total.
   if (question.type === 'essay') return 0;
   if (question.type === 'single') {
