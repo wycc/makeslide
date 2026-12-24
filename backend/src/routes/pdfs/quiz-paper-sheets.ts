@@ -13,6 +13,8 @@ import { processEssayPhoto } from '../../services/quizEssayGrading';
 import { quizEssayDir, quizEssayPath } from '../../services/storage';
 import { getRuntimeAiSettings } from '../../services/aiSettings';
 import { getAccountDisplayNames } from '../../services/accountProfiles';
+import { readBreakdown } from '../../services/essayBreakdown';
+import { breakdownView, correctionLessons, detachCorrections, withCorrections } from '../../services/gradingCorrections';
 import { gradePaperAnswerSheet, lettersToIndices, normalizeStudentId, type PaperSheetQuestion, type PaperSheetResult } from '../../services/paperAnswerSheet';
 
 /**
@@ -103,7 +105,11 @@ function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[], answerKe
         max_score: q.max_score,
         selected: result.choice_answers[q.id] ?? [],
       })),
-    essays: result.essays,
+    essays: result.essays.map((e) => ({
+      ...e,
+      current_score: e.corrected_score ?? e.score,
+      breakdown: breakdownView(readBreakdown(e.breakdown, e.feedback)),
+    })),
   };
 }
 
@@ -199,7 +205,11 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
       result = await gradePaperAnswerSheet({
         questions: quiz.sheetQuestions,
         imageDataUrls: dataUrls,
-        gradingInstruction: quiz.row.grading_instruction ?? '',
+        gradingInstruction: withCorrections(
+          quiz.row.grading_instruction ?? '',
+          correctionLessons(parsed.data.quizId),
+          new Map(quiz.sheetQuestions.map((q) => [q.id, q.number])),
+        ),
         language: getRuntimeAiSettings().contentLanguage,
         label: `quiz-paper-sheet:${parsed.data.quizId}`,
       });
@@ -332,19 +342,25 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
         attemptId = (db.prepare(`SELECT id FROM quiz_attempts WHERE session_id = ? AND client_id = ?`).get(sessionId, clientId) as { id: number }).id;
       }
       const upsertEssay = db.prepare(
-        `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, breakdown_json, teacher_score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT (session_id, client_id, question_id) DO UPDATE SET
            code = excluded.code, sub = excluded.sub, student_name = excluded.student_name, file_names = excluded.file_names,
-           max_score = excluded.max_score, ai_score = excluded.ai_score, ai_feedback = excluded.ai_feedback,
+           max_score = excluded.max_score, ai_score = excluded.ai_score, ai_feedback = excluded.ai_feedback, breakdown_json = excluded.breakdown_json,
            teacher_score = NULL, updated_at = excluded.updated_at`,
       );
       // 每一題都附上整份答卷的照片：老師覆核某一題時要能看到學生寫在哪一張。
       const files = JSON.stringify(pending.fileNames);
       const setTeacherScore = db.prepare(`UPDATE quiz_essay_answers SET teacher_score = ? WHERE session_id = ? AND client_id = ? AND question_id = ?`);
+      const selectAnswer = db.prepare(`SELECT id FROM quiz_essay_answers WHERE session_id = ? AND client_id = ? AND question_id = ?`);
+      const linkCorrections = db.prepare(`UPDATE quiz_grading_corrections SET answer_id = ? WHERE sheet_token = ? AND question_id = ?`);
       for (const essay of pending.result.essays) {
-        upsertEssay.run(parsed.data.id, parsed.data.quizId, essay.question_id, sessionId, clientId, studentId || null, attemptSub, studentName, files, essay.max_score, essay.score, essay.feedback, now, now);
-        const edited = body.data.essay_scores[essay.question_id];
+        upsertEssay.run(parsed.data.id, parsed.data.quizId, essay.question_id, sessionId, clientId, studentId || null, attemptSub, studentName, files, essay.max_score, essay.score, essay.feedback, essay.breakdown ? JSON.stringify(essay.breakdown) : null, now, now);
+        // 逐項修正的紀錄跟著答卷走到存檔後的作答；被這份答卷蓋掉的舊作答，它的修正不再對應到現在的明細。
+        const answerId = (selectAnswer.get(sessionId, clientId, essay.question_id) as { id: number }).id;
+        detachCorrections(answerId, parsed.data.token);
+        linkCorrections.run(answerId, parsed.data.token, essay.question_id);
+        const edited = body.data.essay_scores[essay.question_id] ?? essay.corrected_score;
         if (edited !== undefined && Math.abs(edited - essay.score) > 1e-9) {
           setTeacherScore.run(Math.min(Math.max(edited, 0), essay.max_score), sessionId, clientId, essay.question_id);
         }
@@ -366,7 +382,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
       'quiz-paper-sheet: saved',
     );
     const essayTotal = pending.result.essays.reduce((acc, e) => {
-      const edited = body.data.essay_scores[e.question_id];
+      const edited = body.data.essay_scores[e.question_id] ?? e.corrected_score;
       return acc + (edited !== undefined ? Math.min(Math.max(edited, 0), e.max_score) : e.score);
     }, 0);
     return reply.send({ attempt_id: saved.attemptId, merged_with_online: mergeOnline, essay_total: Math.round(essayTotal * 100) / 100 });

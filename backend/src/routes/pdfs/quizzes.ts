@@ -15,6 +15,8 @@ import { sessionSub } from '../auth';
 import { callChatJSON } from '../../services/openai';
 import { pageScriptPath, pageTextPath, quizRecordingsDir, quizRecordingPath, quizEssayDir, quizEssayPath } from '../../services/storage';
 import { quizRecordingFilename } from '../../services/quizRecording';
+import { readBreakdown } from '../../services/essayBreakdown';
+import { breakdownView, correctionLessons, detachCorrections, withCorrections } from '../../services/gradingCorrections';
 import { essayPhotoFilename, clampEssayScore, gradeEssayAnswer, processEssayPhoto } from '../../services/quizEssayGrading';
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema } from './shared';
@@ -601,12 +603,12 @@ function recordMissingEssayAnswersAsZero(input: {
 function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
   const rows = db
     .prepare(
-      `SELECT id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at
+      `SELECT id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, breakdown_json, teacher_score, created_at, updated_at
        FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ? ORDER BY updated_at DESC`,
     )
     .all(quizId, pdfId) as Array<{
       id: number; question_id: string; session_id: string; client_id: string; code: string | null; sub: string | null;
-      student_name: string | null; file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; teacher_score: number | null;
+      student_name: string | null; file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; breakdown_json: string | null; teacher_score: number | null;
       created_at: string; updated_at: string;
     }>;
   const names = getAccountDisplayNames(rows.map((r) => r.sub).filter((s): s is string => Boolean(s)));
@@ -625,6 +627,7 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
       max_score: r.max_score,
       ai_score: r.ai_score,
       ai_feedback: r.ai_feedback,
+      breakdown: breakdownView(readBreakdown(r.breakdown_json, r.ai_feedback)),
       teacher_score: r.teacher_score,
       effective_score: r.teacher_score ?? r.ai_score ?? null,
       updated_at: r.updated_at,
@@ -1333,15 +1336,15 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       referenceAnswer: question.reference_answer ?? '',
       maxScore,
       imageDataUrls: dataUrls,
-      gradingInstruction: quizRow.grading_instruction ?? '',
+      gradingInstruction: withCorrections(quizRow.grading_instruction ?? '', correctionLessons(parsed.data.quizId, questionId)),
       label: `quiz-essay-grade:${parsed.data.quizId}:${questionId}`,
     });
     const now = nowIso();
     const sub = sessionSub(request);
     // On re-upload the answer changed, so any prior teacher override is cleared (teacher_score → NULL).
     db.prepare(
-      `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, file_names, max_score, ai_score, ai_feedback, breakdown_json, teacher_score, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
        ON CONFLICT (session_id, client_id, question_id) DO UPDATE SET
          code = excluded.code,
          sub = excluded.sub,
@@ -1349,9 +1352,12 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
          max_score = excluded.max_score,
          ai_score = excluded.ai_score,
          ai_feedback = excluded.ai_feedback,
+         breakdown_json = excluded.breakdown_json,
          teacher_score = NULL,
          updated_at = excluded.updated_at`,
-    ).run(parsed.data.id, parsed.data.quizId, questionId, sessionId, clientId, code, sub, JSON.stringify(fileNames), maxScore, graded?.score ?? null, graded?.feedback ?? null, now, now);
+    ).run(parsed.data.id, parsed.data.quizId, questionId, sessionId, clientId, code, sub, JSON.stringify(fileNames), maxScore, graded?.score ?? null, graded?.feedback ?? null, graded ? JSON.stringify(graded.breakdown) : null, now, now);
+    const saved = db.prepare(`SELECT id FROM quiz_essay_answers WHERE session_id = ? AND client_id = ? AND question_id = ?`).get(sessionId, clientId, questionId) as { id: number };
+    detachCorrections(saved.id, null);
     // Score/feedback are intentionally not returned to the student — those are for the teacher's review.
     return reply.code(201).send({ ok: true, photo_count: fileNames.length, graded: graded != null });
   });
@@ -1465,11 +1471,18 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     const questionById = new Map(questions.map((q, i) => [q.id, { question: q, maxScore: scoreTable[i] ?? 0 }]));
 
     const answerRows = db
-      .prepare(`SELECT id, question_id, file_names FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ?`)
-      .all(parsed.data.quizId, parsed.data.id) as Array<{ id: number; question_id: string; file_names: string }>;
+      .prepare(
+        `SELECT id, question_id, file_names,
+                EXISTS (SELECT 1 FROM quiz_grading_corrections c WHERE c.answer_id = quiz_essay_answers.id AND c.revoked_at IS NULL) AS corrected
+           FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ?`,
+      )
+      .all(parsed.data.quizId, parsed.data.id) as Array<{ id: number; question_id: string; file_names: string; corrected: number }>;
 
     let regraded = 0;
+    let keptCorrected = 0;
     for (const r of answerRows) {
+      // 老師逐項修正過的作答已經是定案，重新評會把修正的內容與證據蓋掉；其他作答依修正後的標準重評。
+      if (r.corrected) { keptCorrected++; continue; }
       const entry = questionById.get(r.question_id);
       if (!entry || entry.question.type !== 'essay') continue;
       const dataUrls = await loadEssayPhotoDataUrls(parsed.data.id, r.file_names);
@@ -1479,18 +1492,20 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
         referenceAnswer: entry.question.reference_answer ?? '',
         maxScore: entry.maxScore,
         imageDataUrls: dataUrls,
-        gradingInstruction: instruction,
+        gradingInstruction: withCorrections(instruction, correctionLessons(parsed.data.quizId, r.question_id)),
         label: `quiz-essay-regrade:${parsed.data.quizId}:${r.question_id}`,
       });
       // Re-grading only refreshes the AI score/feedback; a teacher's manual override is left untouched.
       if (graded) {
-        db.prepare(`UPDATE quiz_essay_answers SET ai_score = ?, ai_feedback = ?, updated_at = ? WHERE id = ?`).run(graded.score, graded.feedback, nowIso(), r.id);
+        db.prepare(`UPDATE quiz_essay_answers SET ai_score = ?, ai_feedback = ?, breakdown_json = ?, updated_at = ?
+            WHERE id = ? AND NOT EXISTS (SELECT 1 FROM quiz_grading_corrections c WHERE c.answer_id = quiz_essay_answers.id AND c.revoked_at IS NULL)`).run(graded.score, graded.feedback, JSON.stringify(graded.breakdown), nowIso(), r.id);
         regraded++;
       }
     }
     return reply.send({
       ok: true,
       regraded,
+      kept_corrected: keptCorrected,
       grading_instruction: instruction,
       answers: listEssayAnswersForQuiz(parsed.data.id, parsed.data.quizId),
     });

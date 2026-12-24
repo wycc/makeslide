@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { interpolateTemplate } from '../lib/interpolateTemplate';
 import { MarkdownMath } from './MarkdownMath';
+import { GradingItems } from './GradingItems';
 import { ApiError, confirmPaperSheet, discardPaperSheet, fetchPendingPaperSheets, matchPaperSheetStudent, paperSheetPhotoUrl } from '../lib/api';
 import type { PaperSheetGradeResult, PaperSheetMatch } from '../lib/api';
 import { gradeSheetChoices, indicesToLetters } from '../lib/paperSheetScoring';
@@ -16,13 +17,15 @@ export interface PendingPaperSheetsProps {
   refreshKey: number;
   /** 存檔後通知外層重新載入成績。 */
   onSaved: () => void;
+  /** 逐項修正後通知外層更新修正紀錄。 */
+  onCorrected: () => void;
 }
 
 /**
  * 待確認的紙本答卷（任何裝置拍的都在這裡）：看照片、訂正學號姓名、選擇題答案與各題分數，確認後才存成作答記錄。
  * 兩台裝置同時處理同一份時，後到的會被後端拒絕（見 quiz-paper-sheets.ts），列表下一次輪詢就會更新。
  */
-export function PendingPaperSheets({ pdfId, quizId, refreshKey, onSaved }: PendingPaperSheetsProps) {
+export function PendingPaperSheets({ pdfId, quizId, refreshKey, onSaved, onCorrected }: PendingPaperSheetsProps) {
   const { t } = useI18n();
   const [sheets, setSheets] = useState<PaperSheetGradeResult[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +57,7 @@ export function PendingPaperSheets({ pdfId, quizId, refreshKey, onSaved }: Pendi
             pdfId={pdfId}
             quizId={quizId}
             sheet={sheet}
+            onCorrected={async () => { await load(); onCorrected(); }}
             onDone={(saved) => {
               setSheets((prev) => prev.filter((s) => s.token !== sheet.token));
               if (saved) onSaved();
@@ -65,12 +69,28 @@ export function PendingPaperSheets({ pdfId, quizId, refreshKey, onSaved }: Pendi
   );
 }
 
-function PendingSheetCard({ pdfId, quizId, sheet, onDone }: { pdfId: string; quizId: number; sheet: PaperSheetGradeResult; onDone: (saved: boolean) => void }) {
+function PendingSheetCard({ pdfId, quizId, sheet, onDone, onCorrected }: { pdfId: string; quizId: number; sheet: PaperSheetGradeResult; onDone: (saved: boolean) => void; onCorrected: () => Promise<void> }) {
   const { t } = useI18n();
   const formatMessage = (key: Parameters<typeof t>[0], values: Record<string, string | number>) => interpolateTemplate(t(key), values);
   const [studentId, setStudentId] = useState(sheet.student_id);
   const [studentName, setStudentName] = useState(sheet.student_name);
-  const [scores, setScores] = useState<Record<string, string>>(() => Object.fromEntries(sheet.essays.map((e) => [e.question_id, String(e.score)])));
+  const [scores, setScores] = useState<Record<string, string>>(() => Object.fromEntries(sheet.essays.map((e) => [e.question_id, String(e.current_score)])));
+  // 逐項修正（這台或別台）讓分數變動時，把差額加到欄位上，老師自己改到一半的分數不會被蓋掉。
+  const knownScores = useRef<Record<string, number>>(Object.fromEntries(sheet.essays.map((e) => [e.question_id, e.current_score])));
+  useEffect(() => {
+    const changed = sheet.essays.filter((e) => knownScores.current[e.question_id] !== e.current_score);
+    if (changed.length === 0) return;
+    const deltas = changed.map((e) => ({ e, delta: e.current_score - (knownScores.current[e.question_id] ?? e.current_score) }));
+    for (const e of changed) knownScores.current[e.question_id] = e.current_score;
+    setScores((prev) => {
+      const next = { ...prev };
+      for (const { e, delta } of deltas) {
+        const now = (next[e.question_id] ?? '').trim() === '' ? NaN : Number(next[e.question_id]);
+        next[e.question_id] = String(Number.isFinite(now) ? Math.round(Math.min(Math.max(now + delta, 0), e.max_score) * 100) / 100 : e.current_score);
+      }
+      return next;
+    });
+  }, [sheet.essays]);
   const [letters, setLetters] = useState<Record<string, string>>(() => Object.fromEntries(sheet.choices.map((c) => [c.question_id, indicesToLetters(c.selected)])));
   const [match, setMatch] = useState<PaperSheetMatch>(sheet.match);
   const [busy, setBusy] = useState(false);
@@ -91,7 +111,7 @@ function PendingSheetCard({ pdfId, quizId, sheet, onDone }: { pdfId: string; qui
   const parsedScores = Object.fromEntries(
     sheet.essays.map((e) => {
       const n = Number(scores[e.question_id]);
-      return [e.question_id, Number.isFinite(n) ? Math.min(Math.max(n, 0), e.max_score) : e.score];
+      return [e.question_id, Number.isFinite(n) ? Math.min(Math.max(n, 0), e.max_score) : e.current_score];
     }),
   );
   const total = Math.round(sheet.essays.reduce((acc, e) => acc + parsedScores[e.question_id]!, 0) * 100) / 100;
@@ -204,7 +224,18 @@ function PendingSheetCard({ pdfId, quizId, sheet, onDone }: { pdfId: string; qui
               <span className="font-mono text-slate-500">/ {e.max_score}</span>
               {parsedScores[e.question_id] !== e.score ? <span className="text-amber-300">{formatMessage('quiz.paperSheet.aiScoreWas', { score: e.score })}</span> : null}
             </div>
-            {e.feedback ? <MarkdownMath content={e.feedback} className="mt-1 space-y-1 overflow-x-auto overflow-y-hidden pb-1 text-slate-300" /> : null}
+            {e.breakdown ? (
+              <GradingItems
+                pdfId={pdfId}
+                quizId={quizId}
+                target={{ sheet_token: sheet.token }}
+                questionId={e.question_id}
+                maxScore={e.max_score}
+                breakdown={e.breakdown}
+                photoUrls={Array.from({ length: sheet.photo_count }, (_, i) => paperSheetPhotoUrl(pdfId, quizId, sheet.token, i))}
+                onChanged={onCorrected}
+              />
+            ) : e.feedback ? <MarkdownMath content={e.feedback} className="mt-1 space-y-1 overflow-x-auto overflow-y-hidden pb-1 text-slate-300" /> : null}
           </li>
         ))}
       </ul>

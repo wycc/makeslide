@@ -10,6 +10,7 @@ import { registerSyncRoutes } from './sync';
 import { registerQuizRoutes } from './quizzes';
 import { registerQuizImportPdfRoutes } from './quiz-import-pdf';
 import { registerQuizPaperSheetRoutes } from './quiz-paper-sheets';
+import { registerQuizGradingCorrectionRoutes } from './quiz-grading-corrections';
 import { registerQuizStudentResultRoutes } from './quiz-student-results';
 import { registerNarrationRoutes } from './narration';
 import { registerHandoutRoutes } from './handout';
@@ -75,6 +76,7 @@ export async function pdfRoutes(app: FastifyInstance): Promise<void> {
   await registerQuizRoutes(app);
   await registerQuizImportPdfRoutes(app);
   await registerQuizPaperSheetRoutes(app);
+  await registerQuizGradingCorrectionRoutes(app);
   await registerQuizStudentResultRoutes(app);
   await registerNarrationRoutes(app);
   await registerHandoutRoutes(app);
