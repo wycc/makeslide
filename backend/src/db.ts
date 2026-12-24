@@ -413,6 +413,37 @@ function migrate(): void {
 
     CREATE INDEX IF NOT EXISTS idx_quiz_paper_sheets_quiz ON quiz_paper_sheets(quiz_id, status, created_at);
 
+    -- 老師對單一得分／扣分項目的修正（services/gradingCorrections.ts）：是修正的證據，
+    -- 也是這份試卷之後評分的標準。只新增與撤銷（revoked_at），不改寫、不刪除。
+    CREATE TABLE IF NOT EXISTS quiz_grading_corrections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pdf_id TEXT NOT NULL,
+      quiz_id INTEGER NOT NULL,
+      question_id TEXT NOT NULL,
+      sheet_token TEXT,
+      answer_id INTEGER,
+      item_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      original_point TEXT NOT NULL,
+      original_points REAL NOT NULL,
+      original_region TEXT,
+      new_point TEXT NOT NULL,
+      new_points REAL NOT NULL,
+      region TEXT,
+      reason TEXT NOT NULL DEFAULT '',
+      evidence_file TEXT,
+      score_before REAL NOT NULL,
+      score_after REAL NOT NULL,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      revoked_by TEXT,
+      revoked_at TEXT,
+      FOREIGN KEY (pdf_id) REFERENCES pdfs(id) ON DELETE CASCADE,
+      FOREIGN KEY (quiz_id) REFERENCES quiz_sets(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_quiz_grading_corrections_quiz ON quiz_grading_corrections(quiz_id, id);
+
     CREATE TABLE IF NOT EXISTS pdf_sources (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       pdf_id TEXT NOT NULL,
@@ -739,6 +770,11 @@ function migrate(): void {
   if (!columnExists('quiz_essay_answers', 'student_name')) {
     db.exec(`ALTER TABLE quiz_essay_answers ADD COLUMN student_name TEXT`);
     logger.info('Added column quiz_essay_answers.student_name');
+  }
+  // 逐項評分明細（2026-12-24，services/essayBreakdown.ts）；NULL 時由評語拆回來。
+  if (!columnExists('quiz_essay_answers', 'breakdown_json')) {
+    db.exec(`ALTER TABLE quiz_essay_answers ADD COLUMN breakdown_json TEXT`);
+    logger.info('Added column quiz_essay_answers.breakdown_json');
   }
   // 選擇題與問答題分開計分（2026-11-16）：答卷照片上沒有選擇題的紙本作答，選擇題算未作答（NULL），
   // 不再留著空白多選題靠逐選項給分拿到的分數。只動紙本場次、而且一題選擇題都沒作答的列；可重複執行。

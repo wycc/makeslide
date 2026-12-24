@@ -13,6 +13,12 @@ import { contentLanguageName } from './contentLanguage';
 const FeedbackPointSchema = z.object({
   point: z.string().nullish(),
   points: z.coerce.number().nullish(),
+  // 位置只用來畫批改影像：模型給錯格式時當作沒有位置，不讓整份評分失敗。
+  photo: z.coerce.number().nullish().catch(null),
+  box: z
+    .object({ left: z.coerce.number(), top: z.coerce.number(), right: z.coerce.number(), bottom: z.coerce.number() })
+    .nullish()
+    .catch(null),
 });
 
 export const EssayFeedbackFields = {
@@ -26,7 +32,7 @@ export type EssayFeedbackParts = z.infer<z.ZodObject<typeof EssayFeedbackFields>
 
 /** JSON 範例裡的評語欄位；排在分數前面，讓模型先讀完作答、列出依據再給分。 */
 export const ESSAY_FEEDBACK_JSON_EXAMPLE =
-  '"student_answer":"","credits":[{"point":"","points":0}],"deductions":[{"point":"","points":0}],"feedback":""';
+  '"student_answer":"","credits":[{"point":"","points":0,"photo":1,"box":{"left":0,"top":0,"right":0,"bottom":0}}],"deductions":[{"point":"","points":0,"photo":1,"box":{"left":0,"top":0,"right":0,"bottom":0}}],"feedback":""';
 
 export function essayFeedbackPrompt(language: AppLanguage): string {
   return [
@@ -34,6 +40,7 @@ export function essayFeedbackPrompt(language: AppLanguage): string {
     '- student_answer：學生在這一題寫的完整答案，從頭到尾照原文逐字抄錄，不要摘要、不要省略。保留學生用的語言與寫錯的地方，不要翻譯、訂正或補寫；手寫的數學式改寫成意思相同的 LaTeX（寫錯的式子也照樣寫錯），保留原本的分行與條列；看不清楚的字寫 [?]，圖用方括號簡短描述，劃掉的內容與紙背透過來的字跡不要抄。這不是正確答案；學生沒有作答就給空字串。',
     '- credits：得分的點，逐項寫出學生答對了什麼（point）與得到幾分（points，正數）。沒有就給空陣列。',
     '- deductions：扣分的點，逐項寫出學生哪裡錯了或漏了、正確應該是什麼（point）與扣幾分（points，正數）。滿分就給空陣列。',
+    '- credits 與 deductions 的每一項都要標出依據在照片上的位置：photo 是第幾張照片（從 1 起算）；box 是框住相關作答的矩形，left、right 以那張照片寬度的千分比、top、bottom 以高度的千分比表示（0 到 1000，左上角是原點）。只框學生手寫的那幾行，不要框印刷的題目；因為漏寫而扣分時，框住這一題的作答範圍；完全沒有作答時 box 給 null。',
     '- feedback：一到兩句總評或改進建議，不要重複上面的內容。',
     'credits 的分數加總要等於 score，deductions 的分數加總要等於滿分減 score。',
     '以上文字都會以 Markdown 與 LaTeX 顯示：所有公式、變數與數學符號都要放在 $...$ 裡，獨立一行的長公式用 $$...$$，不要用純文字或程式碼格式寫公式；point 只能用 $...$；輸出是 JSON，字串裡的反斜線要跳脫（例如 "$\\\\frac{1}{2}$"）。',

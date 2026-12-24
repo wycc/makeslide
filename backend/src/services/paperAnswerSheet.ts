@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { ChatCompletionContentPart, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { callChatJSON } from './openai';
-import { EssayFeedbackFields, ESSAY_FEEDBACK_JSON_EXAMPLE, essayFeedbackPrompt, formatEssayFeedback } from './essayFeedback';
+import { EssayFeedbackFields, ESSAY_FEEDBACK_JSON_EXAMPLE, essayFeedbackPrompt } from './essayFeedback';
+import { buildBreakdown, breakdownToFeedback, type EssayBreakdown } from './essayBreakdown';
 import type { AppLanguage } from './aiSettings';
 import { clampEssayScore } from './quizEssayGrading';
 
@@ -46,8 +47,13 @@ export interface PaperSheetGrade {
   question_id: string;
   number: number;
   max_score: number;
+  /** AI 給的分數。 */
   score: number;
   feedback: string;
+  /** 逐項明細；有這個欄位以前拍的答卷沒有。 */
+  breakdown?: EssayBreakdown;
+  /** 老師逐項修正後的分數；沒有修正過就沒有。 */
+  corrected_score?: number;
 }
 
 export interface PaperSheetResult {
@@ -117,7 +123,7 @@ export function lettersToIndices(letters: string, question: PaperSheetQuestion):
   return question.type === 'single' ? picked.slice(0, 1) : picked;
 }
 
-export function interpretPaperSheet(raw: z.infer<typeof PaperSheetResponseSchema>, questions: PaperSheetQuestion[], language: AppLanguage): PaperSheetResult {
+export function interpretPaperSheet(raw: z.infer<typeof PaperSheetResponseSchema>, questions: PaperSheetQuestion[], language: AppLanguage, photoCount = 0): PaperSheetResult {
   const byNumber = new Map(questions.map((q) => [q.number, q]));
   const choiceAnswers: Record<string, number[]> = {};
   for (const a of raw.choice_answers) {
@@ -132,12 +138,14 @@ export function interpretPaperSheet(raw: z.infer<typeof PaperSheetResponseSchema
     .map((q): PaperSheetGrade => {
       const g = graded.get(q.number);
       if (!g) return { question_id: q.id, number: q.number, max_score: q.max_score, score: 0, feedback: '答卷上找不到這一題的作答。' };
+      const breakdown = buildBreakdown(g.answered ? g : { ...g, student_answer: '', credits: [], feedback: g.feedback?.trim() || '未作答。' }, photoCount);
       return {
         question_id: q.id,
         number: q.number,
         max_score: q.max_score,
         score: g.answered ? clampEssayScore(g.score, q.max_score) : 0,
-        feedback: formatEssayFeedback(g.answered ? g : { ...g, student_answer: '', credits: [], feedback: g.feedback?.trim() || '未作答。' }, language),
+        feedback: breakdownToFeedback(breakdown, language),
+        breakdown,
       };
     });
   return {
@@ -163,5 +171,5 @@ export async function gradePaperAnswerSheet(input: {
     temperature: 0.2,
     messages: buildPaperSheetMessages(input),
   });
-  return interpretPaperSheet(result.data, input.questions, input.language);
+  return interpretPaperSheet(result.data, input.questions, input.language, input.imageDataUrls.length);
 }

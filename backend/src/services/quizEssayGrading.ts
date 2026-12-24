@@ -1,4 +1,5 @@
-import { EssayFeedbackFields, ESSAY_FEEDBACK_JSON_EXAMPLE, essayFeedbackPrompt, formatEssayFeedback } from './essayFeedback';
+import { EssayFeedbackFields, ESSAY_FEEDBACK_JSON_EXAMPLE, essayFeedbackPrompt } from './essayFeedback';
+import { buildBreakdown, breakdownToFeedback, type EssayBreakdown } from './essayBreakdown';
 import { getRuntimeAiSettings, type AppLanguage } from './aiSettings';
 import { z } from 'zod';
 import sharp from 'sharp';
@@ -88,7 +89,7 @@ export async function gradeEssayAnswer(params: {
   /** Teacher's extra grading instruction (tighten/loosen criteria); authoritative over the defaults. */
   gradingInstruction?: string;
   label?: string;
-}): Promise<{ score: number; feedback: string } | null> {
+}): Promise<{ score: number; feedback: string; breakdown: EssayBreakdown } | null> {
   const images = params.imageDataUrls.filter(Boolean);
   if (images.length === 0) return null;
   const userContent: ChatCompletionContentPart[] = [
@@ -107,7 +108,8 @@ export async function gradeEssayAnswer(params: {
         { role: 'user', content: userContent },
       ],
     });
-    return { score: clampEssayScore(result.data.score, params.maxScore), feedback: formatEssayFeedback(result.data, language) };
+    const breakdown = buildBreakdown(result.data, images.length);
+    return { score: clampEssayScore(result.data.score, params.maxScore), feedback: breakdownToFeedback(breakdown, language), breakdown };
   } catch (err) {
     logger.warn({ error: err instanceof Error ? err.message : String(err) }, 'quiz-essay: AI grading failed');
     return null;
