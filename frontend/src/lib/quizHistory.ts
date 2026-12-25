@@ -4,7 +4,7 @@ import { normalizeQuestionScores } from './quizScoring';
 export interface HistoryAttemptScores {
   /** 選擇題得分；null＝選擇題未作答。 */
   choice: number | null;
-  /** 問答題得分；null＝這份測驗沒有問答題，或這位檢視者看不到問答題成績（學生）。 */
+  /** 問答題得分；null＝這份測驗沒有問答題、都還沒評分，或現在還不能給這位學生看。 */
   essay: number | null;
   /** 兩部分加總；兩部分都沒有分數時為 null。 */
   total: number | null;

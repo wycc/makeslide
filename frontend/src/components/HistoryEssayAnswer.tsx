@@ -1,12 +1,12 @@
 import { useI18n } from '../i18n';
 import { essayAnswerPhotoUrl } from '../lib/api';
-import type { QuizEssayAnswer } from '../lib/api';
+import type { HistoryEssayAnswerData } from '../lib/api';
 import { MarkdownMath } from './MarkdownMath';
 
 export interface EssayPhotosProps {
   pdfId: string;
   quizId: number;
-  answer: QuizEssayAnswer;
+  answer: HistoryEssayAnswerData;
 }
 
 export function EssayPhotos({ pdfId, quizId, answer }: EssayPhotosProps) {
@@ -26,7 +26,7 @@ export function EssayPhotos({ pdfId, quizId, answer }: EssayPhotosProps) {
 }
 
 /** 歷史紀錄裡的一題問答題（唯讀）：分數、照片與評語。修改分數在「問答題閱卷」。 */
-export function HistoryEssayAnswer({ pdfId, quizId, answer, maxScore, showPhotos }: { pdfId: string; quizId: number; answer: QuizEssayAnswer | undefined; maxScore: number; showPhotos: boolean }) {
+export function HistoryEssayAnswer({ pdfId, quizId, answer, maxScore, showPhotos }: { pdfId: string; quizId: number; answer: HistoryEssayAnswerData | undefined; maxScore: number; showPhotos: boolean }) {
   const { t } = useI18n();
   if (!answer) return <p className="mt-1 text-slate-500">{t('quiz.results.blank')}</p>;
   return (

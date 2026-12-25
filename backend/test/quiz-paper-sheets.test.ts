@@ -190,12 +190,24 @@ test('a student with no online attempt gets a paper attempt; a misread id can be
     assert.equal(byCode.get('E9')!.score, null);
     assert.deepEqual(byCode.get('E9')!.essay_answers!.map((e) => e.effective_score), [8], 'the teacher score wins');
 
-    // A student sees their own attempt, without the essay grades.
+    // A student sees their own attempt; the essay grades only once the quiz is public and not running.
     db.prepare(`UPDATE pdfs SET visibility = 'public' WHERE id = ?`).run(pdfId);
     db.prepare(`UPDATE quiz_attempts SET sub = 'pps-student' WHERE quiz_id = ?`).run(quizId);
-    const mine = (await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: sessionCookie('pps-student') } })).json() as History;
+    const readMine = async () => (await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: sessionCookie('pps-student') } })).json() as History;
+    db.prepare(`UPDATE quiz_sets SET is_public = 0 WHERE id = ?`).run(quizId);
+    const mine = await readMine();
     assert.equal(mine.sessions.flatMap((s) => s.attempts).length, 1);
-    assert.equal('essay_answers' in mine.sessions[0]!.attempts[0]!, false);
+    assert.equal('essay_answers' in mine.sessions[0]!.attempts[0]!, false, 'not public: no essay grades');
+    db.prepare(`UPDATE quiz_sets SET is_public = 1 WHERE id = ?`).run(quizId);
+    const shown = (await readMine()).sessions.flatMap((s) => s.attempts);
+    assert.deepEqual(shown.map((a) => a.code), ['C1000'], 'nobody else\'s essay-only row');
+    const own = shown[0]!.essay_answers!;
+    assert.deepEqual(own.map((e) => [e.question_id, e.effective_score]).sort(), [['e1', 10], ['e2', 4]]);
+    for (const hidden of ['ai_score', 'teacher_score', 'breakdown']) assert.equal(hidden in own[0]!, false, hidden);
+    const photo = (answerId: number, who: string) => app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers/${answerId}/photo/0`, headers: { cookie: sessionCookie(who) } });
+    const ownId = (own[0] as unknown as { id: number }).id;
+    assert.equal((await photo(ownId, 'pps-student')).statusCode, 200, 'their own photo');
+    assert.equal((await photo(ownId, 'pps-other')).statusCode, 403, 'not somebody else\'s');
     db.prepare(`UPDATE quiz_attempts SET sub = NULL WHERE quiz_id = ?`).run(quizId);
     db.prepare(`DELETE FROM quiz_essay_answers WHERE id = ?`).run(orphan.lastInsertRowid);
     const essayList = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers`, headers: { cookie: OWNER } });
