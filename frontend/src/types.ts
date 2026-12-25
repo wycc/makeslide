@@ -1,3 +1,4 @@
+import type { HistoryEssayAnswerData } from './lib/api/pdfs';
 import type { PageElement } from './lib/pageElements';
 /**
  * PDF lifecycle states. `awaiting_prompt` is the initial state right
@@ -840,6 +841,8 @@ export interface QuizAttempt {
   tutor_answered?: number | null;
   tutor_level_estimate?: number | null;
   tutor_merged_at?: string | null;
+  /** 同一份作答的問答題成績；學生要等測驗公開且沒有正在進行才有這個欄位。只交了問答題的列 id 為負、score 為 null。 */
+  essay_answers?: HistoryEssayAnswerData[];
 }
 
 export interface QuizAttemptSession {

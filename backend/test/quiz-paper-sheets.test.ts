@@ -173,6 +173,43 @@ test('a student with no online attempt gets a paper attempt; a misread id can be
     const list = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: OWNER } });
     const names = (list.json() as { sessions: Array<{ attempts: Array<{ display_name: string | null }> }> }).sessions.flatMap((s) => s.attempts.map((a) => a.display_name));
     assert.deepEqual(names, ['陳大文'], 'the handwritten name shows where there is no account name');
+
+    // The history carries the essays of the same attempt; an essay with no submitted attempt gets its own row.
+    const t = new Date().toISOString();
+    const orphan = db.prepare(
+      `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, file_names, max_score, ai_score, teacher_score, created_at, updated_at)
+       VALUES (?, ?, 'e1', 'live-9', 'client-9', 'E9', '[]', 15, 7, 8, ?, ?)`,
+    ).run(pdfId, quizId, t, t);
+    type History = { sessions: Array<{ session_id: string; attempts: Array<{ id: number; code: string; score: number | null; essay_answers?: Array<{ question_id: string; effective_score: number | null }> }> }> };
+    const history = (await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: OWNER } })).json() as History;
+    const byCode = new Map(history.sessions.flatMap((s) => s.attempts).map((a) => [a.code, a]));
+    assert.equal(byCode.size, 2);
+    assert.equal(byCode.get('C1000')!.score, 20, 'score stays the choice part');
+    assert.deepEqual(byCode.get('C1000')!.essay_answers!.map((e) => [e.question_id, e.effective_score]).sort(), [['e1', 10], ['e2', 4]]);
+    assert.equal(byCode.get('E9')!.id, -Number(orphan.lastInsertRowid));
+    assert.equal(byCode.get('E9')!.score, null);
+    assert.deepEqual(byCode.get('E9')!.essay_answers!.map((e) => e.effective_score), [8], 'the teacher score wins');
+
+    // A student sees their own attempt; the essay grades only once the quiz is public and not running.
+    db.prepare(`UPDATE pdfs SET visibility = 'public' WHERE id = ?`).run(pdfId);
+    db.prepare(`UPDATE quiz_attempts SET sub = 'pps-student' WHERE quiz_id = ?`).run(quizId);
+    const readMine = async () => (await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: sessionCookie('pps-student') } })).json() as History;
+    db.prepare(`UPDATE quiz_sets SET is_public = 0 WHERE id = ?`).run(quizId);
+    const mine = await readMine();
+    assert.equal(mine.sessions.flatMap((s) => s.attempts).length, 1);
+    assert.equal('essay_answers' in mine.sessions[0]!.attempts[0]!, false, 'not public: no essay grades');
+    db.prepare(`UPDATE quiz_sets SET is_public = 1 WHERE id = ?`).run(quizId);
+    const shown = (await readMine()).sessions.flatMap((s) => s.attempts);
+    assert.deepEqual(shown.map((a) => a.code), ['C1000'], 'nobody else\'s essay-only row');
+    const own = shown[0]!.essay_answers!;
+    assert.deepEqual(own.map((e) => [e.question_id, e.effective_score]).sort(), [['e1', 10], ['e2', 4]]);
+    for (const hidden of ['ai_score', 'teacher_score', 'breakdown']) assert.equal(hidden in own[0]!, false, hidden);
+    const photo = (answerId: number, who: string) => app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers/${answerId}/photo/0`, headers: { cookie: sessionCookie(who) } });
+    const ownId = (own[0] as unknown as { id: number }).id;
+    assert.equal((await photo(ownId, 'pps-student')).statusCode, 200, 'their own photo');
+    assert.equal((await photo(ownId, 'pps-other')).statusCode, 403, 'not somebody else\'s');
+    db.prepare(`UPDATE quiz_attempts SET sub = NULL WHERE quiz_id = ?`).run(quizId);
+    db.prepare(`DELETE FROM quiz_essay_answers WHERE id = ?`).run(orphan.lastInsertRowid);
     const essayList = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers`, headers: { cookie: OWNER } });
     const essays = (essayList.json() as { answers: Array<{ display_name: string | null; ai_score: number }> }).answers;
     assert.equal(essays.length, 2);

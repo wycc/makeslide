@@ -2878,6 +2878,9 @@ export interface QuizEssayAnswer {
   updated_at: string;
 }
 
+/** 歷史紀錄裡的問答題；學生拿不到 AI 原始分數、老師改分與逐項明細，只有最後分數與評語。 */
+export type HistoryEssayAnswerData = Omit<QuizEssayAnswer, 'ai_score' | 'teacher_score' | 'breakdown'> & Partial<Pick<QuizEssayAnswer, 'ai_score' | 'teacher_score' | 'breakdown'>>;
+
 export interface EssayAnswersResult {
   answers: QuizEssayAnswer[];
   /** Teacher's saved grading instruction for this quiz (AI 修正評分標準). */

@@ -15,7 +15,7 @@ const FULLSCREEN = fs.readFileSync(path.join(DIR, '../components/QuizReviewFulls
 
 test('analysis loads only with the answers view open, defaults to the latest session and can switch', () => {
   assert.match(PAGE, /if \(!showEditorAnswers \|\| !pdfId \|\| selectedQuizId == null\)/, 'editing questions does not fetch attempts');
-  assert.match(PAGE, /setAnalysisSessionId\(resp\.sessions\[0\]\?\.session_id \?\? null\)/, 'newest session first (the API sorts them)');
+  assert.match(PAGE, /const sessions = withoutEssayOnlyAttempts\(resp\.sessions\);\s*setAnalysisSessions\(sessions\);\s*setAnalysisSessionId\(sessions\[0\]\?\.session_id \?\? null\)/, 'newest session first (the API sorts them)');
   assert.match(PAGE, /onChange=\{\(e\) => setAnalysisSessionId\(e\.target\.value \|\| null\)\}/);
   assert.match(PAGE, /<option value="">\{t\('quiz\.analysis\.allSessions'\)\}<\/option>/, 'the empty value is the all-sessions total');
   assert.match(PAGE, /attemptsForAnalysis\(analysisSessions, analysisSessionId\)/);
