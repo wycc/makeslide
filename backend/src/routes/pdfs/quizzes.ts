@@ -1107,13 +1107,44 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       .all(parsed.data.quizId) as QuizAttemptRow[];
     // 老師（可編輯）看得到全部作答；唯讀學生只能看自己的紀錄（依登入帳號 sub 比對）。
     // 未登入者無法辨識「自己的」紀錄，回空陣列以免看到其他人的作答。
-    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
+    const isTeacher = canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id));
+    if (!isTeacher) {
       const sub = sessionSub(request);
       rows = sub ? rows.filter((r) => r.sub === sub) : [];
     }
     const names = getAccountDisplayNames(rows.map((r) => r.sub));
-    const attempts = rows.map((r) => rowToQuizAttempt(r, r.sub ? names.get(r.sub) ?? null : null));
-    const sessionsMap = new Map<string, { session_id: string; submitted_at: string; attempts: ReturnType<typeof rowToQuizAttempt>[] }>();
+    // 問答題成績併進同一份作答（使用者回報，2026-12-25：歷史紀錄只有選擇題）。只給老師：
+    // 問答題的分數與評語刻意不給學生看（見上傳作答照片的路由），所以學生那邊沒有這個欄位。
+    type EssayAnswerView = ReturnType<typeof listEssayAnswersForQuiz>[number];
+    const essaysByAttempt = new Map<string, EssayAnswerView[]>();
+    const attemptKey = (a: { session_id: string; client_id: string }) => JSON.stringify([a.session_id, a.client_id]);
+    if (isTeacher) {
+      for (const essay of listEssayAnswersForQuiz(parsed.data.id, parsed.data.quizId)) {
+        const key = attemptKey(essay);
+        const list = essaysByAttempt.get(key);
+        if (list) list.push(essay);
+        else essaysByAttempt.set(key, [essay]);
+      }
+    }
+    type HistoryAttempt = ReturnType<typeof rowToQuizAttempt> & { essay_answers?: EssayAnswerView[] };
+    const attempts: HistoryAttempt[] = rows.map((r) => {
+      const attempt = rowToQuizAttempt(r, r.sub ? names.get(r.sub) ?? null : null);
+      if (!isTeacher) return attempt;
+      const key = attemptKey(r);
+      const essays = essaysByAttempt.get(key) ?? [];
+      essaysByAttempt.delete(key);
+      return { ...attempt, essay_answers: essays };
+    });
+    // 剩下的是交了問答題、選擇題卻沒交的學生：也列出來，用負的 id 表示沒有對應的作答列。
+    for (const essays of essaysByAttempt.values()) {
+      const e = essays[0]!; // 依 updated_at 由新到舊
+      attempts.push({
+        id: -e.id, quiz_id: parsed.data.quizId, session_id: e.session_id, client_id: e.client_id, code: e.code, display_name: e.display_name,
+        answers: {}, score: null, submitted_at: e.updated_at, created_at: e.updated_at, updated_at: e.updated_at,
+        tutor_answered: null, tutor_level_estimate: null, tutor_merged_at: null, auto_submitted: false, essay_answers: essays,
+      });
+    }
+    const sessionsMap = new Map<string, { session_id: string; submitted_at: string; attempts: HistoryAttempt[] }>();
     for (const attempt of attempts) {
       const existing = sessionsMap.get(attempt.session_id);
       if (existing) {
