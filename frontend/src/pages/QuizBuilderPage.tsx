@@ -18,6 +18,7 @@ import { analyzeQuiz, attemptsForAnalysis, correctPercent } from '../lib/quizAna
 import { isBlankAnswerSheet } from '../lib/quizAnswerDraft';
 import { enqueuePendingAttempt, hasPendingAttempt, listPendingAttempts, removePendingAttempt } from '../lib/quizPendingAttempts';
 import { EssayAnswersPanel } from '../components/EssayAnswersPanel';
+import { EssayPhotos, HistoryEssayAnswer } from '../components/HistoryEssayAnswer';
 import { formatRelativeTime, buildRelativeTimeLabels } from '../lib/relativeTime';
 import { isStudentAway, summarizeQuizProgress } from '../lib/quizProgress';
 import { toggleAnswerIndex } from '../lib/toggleAnswerIndex';
@@ -81,6 +82,7 @@ import type {
 import { appendImportedQuestions, applyImportedScoreMode, unscoredImportedNumbers, type ImportedScoreMode } from '../lib/quizPdfImport';
 import { quizFullMark, scoreSumExceedingTotal, normalizeQuestionScores, calcQuestionScore, calcAttemptScore, maxAttemptScore, averageAttemptScore } from '../lib/quizScoring';
 import { latestTutorMerge } from '../lib/quizTutorMerge';
+import { historyAttemptScores, quizPartMax, withoutEssayOnlyAttempts } from '../lib/quizHistory';
 import { roundToTwoDecimals } from '../lib/roundTo';
 
 
@@ -1342,8 +1344,9 @@ export default function QuizBuilderPage() {
     void fetchQuizAttempts(pdfId, selectedQuizId).then(
       (resp) => {
         if (!alive) return;
-        setAnalysisSessions(resp.sessions);
-        setAnalysisSessionId(resp.sessions[0]?.session_id ?? null);
+        const sessions = withoutEssayOnlyAttempts(resp.sessions);
+        setAnalysisSessions(sessions);
+        setAnalysisSessionId(sessions[0]?.session_id ?? null);
         setAnalysisBusy(false);
       },
       (err: unknown) => {
@@ -2187,7 +2190,11 @@ export default function QuizBuilderPage() {
               quizId={essayQuizId}
               quizTitle={savedQuizzes.find((q) => q.id === essayQuizId)?.title}
               questions={savedQuizzes.find((q) => q.id === essayQuizId)?.questions}
-              onClose={() => setEssayQuizId(null)}
+              onClose={() => {
+                setEssayQuizId(null);
+                // 閱卷時改過的分數要反映在還開著的歷史紀錄上。
+                if (historyQuizId === essayQuizId) void loadQuizHistory(essayQuizId);
+              }}
             />
           ) : null}
           {recordingsQuizId != null ? (
@@ -2285,7 +2292,8 @@ export default function QuizBuilderPage() {
               ) : null}
               {!historyBusy && !historyError && historySessions.length > 0 && (() => {
                 const allAttempts = historySessions.flatMap((s) => s.attempts);
-                const avgRaw = averageAttemptScore(allAttempts);
+                const historyQuestions = savedQuizzes.find((q) => q.id === historyQuizId)?.questions ?? [];
+                const avgRaw = averageAttemptScore(allAttempts.map((a) => ({ score: historyAttemptScores(a, historyQuestions).total })));
                 const avgScore = avgRaw != null ? roundToTwoDecimals(avgRaw) : null;
                 return (
                   <p className="mt-1 text-xs text-slate-400">
@@ -2307,12 +2315,28 @@ export default function QuizBuilderPage() {
                       {session.attempts.map((attempt) => {
                         const expanded = viewingAttemptId === attempt.id;
                         const quiz = savedQuizzes.find((q) => q.id === historyQuizId);
+                        const scores = historyAttemptScores(attempt, quiz?.questions ?? []);
+                        const hasEssays = attempt.essay_answers != null && (quiz?.questions.some((q) => q.type === 'essay') ?? false);
+                        const partMax = quizPartMax(quiz?.questions ?? []);
+                        // 紙本答卷每一題附的都是同一份整張答卷，照片只在最上面顯示一次。
+                        const isPaper = attempt.session_id === `paper-${attempt.quiz_id}`;
+                        const sheetAnswer = isPaper ? attempt.essay_answers?.find((a) => a.photo_count > 0) : undefined;
+                        const questionMax = normalizeQuestionScores(quiz?.questions ?? []);
                         return (
                           <li key={attempt.id} className="rounded border border-slate-800 bg-slate-900 px-2 py-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="truncate text-slate-200">{attempt.code || attempt.display_name || t('quiz.anonymousStudent')}</span>
-                              <span className="flex items-center gap-2 text-slate-400">
-                                {attempt.score != null ? formatMessage('quiz.scorePoints', { score: roundToTwoDecimals(attempt.score) }) : t('quiz.notScored')}
+                              <span className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-slate-400">
+                                {hasEssays ? (
+                                  <span className="text-slate-500">
+                                    {[
+                                      partMax.choice > 0 ? (scores.choice == null ? t('quiz.results.choiceNotTaken') : formatMessage('quiz.results.choicePart', { score: roundToTwoDecimals(scores.choice), max: roundToTwoDecimals(partMax.choice) })) : '',
+                                      formatMessage('quiz.results.essayPart', { score: scores.essay == null ? '—' : roundToTwoDecimals(scores.essay), max: roundToTwoDecimals(partMax.essay) }),
+                                    ].filter(Boolean).join('　')}
+                                  </span>
+                                ) : null}
+                                {scores.ungraded ? <span className="text-[11px] text-amber-300">{t('quiz.results.ungraded')}</span> : null}
+                                <span className="text-slate-200">{scores.total != null ? formatMessage('quiz.scorePoints', { score: roundToTwoDecimals(scores.total) }) : t('quiz.notScored')}</span>
                                 {attempt.tutor_merged_at && attempt.tutor_answered != null ? (
                                   <span
                                     className="rounded border border-indigo-500/40 px-1 text-[10px] text-indigo-200"
@@ -2335,12 +2359,23 @@ export default function QuizBuilderPage() {
                             </div>
                             {expanded ? (
                               quiz ? (
-                                <ul className="mt-1.5 grid gap-1.5 sm:grid-cols-2 border-t border-slate-800 pt-1.5">
-                                  {quiz.questions.map((q) => {
+                                <div className="mt-1.5 border-t border-slate-800 pt-1.5">
+                                {sheetAnswer && pdfId ? <div className="mb-1.5"><EssayPhotos pdfId={pdfId} quizId={quiz.id} answer={sheetAnswer} /></div> : null}
+                                <ul className="grid gap-1.5 sm:grid-cols-2">
+                                  {quiz.questions.map((q, qIdx) => {
                                     const selected = attempt.answers[q.id] ?? [];
                                     return (
                                       <li key={q.id} className="rounded border border-slate-800 bg-slate-950 px-2 py-1.5">
                                         <MarkdownMath content={q.question} className="text-slate-200" />
+                                        {q.type === 'essay' && attempt.essay_answers && pdfId ? (
+                                          <HistoryEssayAnswer
+                                            pdfId={pdfId}
+                                            quizId={quiz.id}
+                                            answer={attempt.essay_answers.find((a) => a.question_id === q.id)}
+                                            maxScore={questionMax[qIdx] ?? 0}
+                                            showPhotos={!isPaper}
+                                          />
+                                        ) : null}
                                         <ul className="mt-1 space-y-0.5">
                                           {q.options.map((opt, oIdx) => {
                                             const isCorrect = q.answer_indices.includes(oIdx);
@@ -2362,6 +2397,7 @@ export default function QuizBuilderPage() {
                                     );
                                   })}
                                 </ul>
+                                </div>
                               ) : (
                                  <p className="mt-1 text-[11px] text-slate-500">{t('quiz.historyQuestionMissing')}</p>
                               )

@@ -1,4 +1,5 @@
-import { contentLanguageName } from './contentLanguage';
+import { EssayFeedbackFields, ESSAY_FEEDBACK_JSON_EXAMPLE, essayFeedbackPrompt } from './essayFeedback';
+import { buildBreakdown, breakdownToFeedback, type EssayBreakdown } from './essayBreakdown';
 import { getRuntimeAiSettings, type AppLanguage } from './aiSettings';
 import { z } from 'zod';
 import sharp from 'sharp';
@@ -32,9 +33,9 @@ export function buildEssaySystemPrompt(gradingInstruction?: string, language: Ap
   if (gradingInstruction && gradingInstruction.trim()) {
     lines.push(`老師另外提供了評分指示，請務必優先遵循：\n${gradingInstruction.trim()}`);
   }
-  lines.push('務必只輸出符合 schema 的 JSON：score 為 0 到滿分之間的數字，feedback 為給學生的簡短中文評語（說明得分理由與可改進處）。');
-  // The comment goes back to the student, so it follows the deck's language.
-  lines.push(`評語與回饋請使用${contentLanguageName(language)}撰寫。`);
+  // The comment is written for the student, so it follows the deck's language.
+  lines.push(essayFeedbackPrompt(language));
+  lines.push(`請只輸出 JSON：{${ESSAY_FEEDBACK_JSON_EXAMPLE},"score":0}，score 為 0 到滿分之間的數字。`);
   return lines.join('\n');
 }
 
@@ -55,7 +56,7 @@ export function buildEssayUserText(params: { question: string; referenceAnswer: 
 
 const EssayGradeSchema = z.object({
   score: z.number(),
-  feedback: z.string().max(2000).default(''),
+  ...EssayFeedbackFields,
 });
 
 /**
@@ -88,25 +89,27 @@ export async function gradeEssayAnswer(params: {
   /** Teacher's extra grading instruction (tighten/loosen criteria); authoritative over the defaults. */
   gradingInstruction?: string;
   label?: string;
-}): Promise<{ score: number; feedback: string } | null> {
+}): Promise<{ score: number; feedback: string; breakdown: EssayBreakdown } | null> {
   const images = params.imageDataUrls.filter(Boolean);
   if (images.length === 0) return null;
   const userContent: ChatCompletionContentPart[] = [
     ...images.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } } as ChatCompletionContentPart)),
     { type: 'text', text: buildEssayUserText({ question: params.question, referenceAnswer: params.referenceAnswer, maxScore: params.maxScore }) },
   ];
+  const language = getRuntimeAiSettings().contentLanguage;
   try {
     const result = await callChatJSON({
       label: params.label ?? 'quiz-essay-grade',
       schema: EssayGradeSchema,
-      maxTokens: 1200,
+      maxTokens: 6000,
       temperature: 0.2,
       messages: [
-        { role: 'system', content: buildEssaySystemPrompt(params.gradingInstruction, getRuntimeAiSettings().contentLanguage) },
+        { role: 'system', content: buildEssaySystemPrompt(params.gradingInstruction, language) },
         { role: 'user', content: userContent },
       ],
     });
-    return { score: clampEssayScore(result.data.score, params.maxScore), feedback: result.data.feedback ?? '' };
+    const breakdown = buildBreakdown(result.data, images.length);
+    return { score: clampEssayScore(result.data.score, params.maxScore), feedback: breakdownToFeedback(breakdown, language), breakdown };
   } catch (err) {
     logger.warn({ error: err instanceof Error ? err.message : String(err) }, 'quiz-essay: AI grading failed');
     return null;

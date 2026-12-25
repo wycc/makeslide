@@ -158,7 +158,9 @@ export default function PromptModal({
         const model =
           s.llm_provider === 'gemini' ? s.gemini_llm_model :
           s.llm_provider === 'openai' ? s.openai_llm_model :
-          s.cgu_air_llm_model ?? s.openrouter_llm_model ?? 'gpt-5.6-luna';
+          s.llm_provider === 'openrouter' ? s.openrouter_llm_model :
+          s.llm_provider === 'chatgpt' ? s.chatgpt_llm_model :
+          s.cgu_air_llm_model ?? 'gpt-5.6-luna';
         setLlmModel(model || 'gpt-5.6-luna');
       } catch { /* non-fatal */ }
     })();

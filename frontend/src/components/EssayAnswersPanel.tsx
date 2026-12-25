@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
-import { fetchEssayAnswers, fetchStudentResults, regradeEssayAnswers, saveGradingInstruction, updateStudentIdentity, essayAnswerPhotoUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
+import { fetchEssayAnswers, fetchStudentResults, regradeEssayAnswers, saveGradingInstruction, updateStudentIdentity, essayAnswerPhotoUrl, essayReportUrl, updateEssayTeacherScore, ApiError } from '../lib/api';
 import type { QuizEssayAnswer, StudentResult, StudentResultAttempt } from '../lib/api';
 import type { QuizQuestion } from '../types';
 import { normalizeQuestionScores } from '../lib/quizScoring';
 import { MarkdownMath } from './MarkdownMath';
+import { GradingItems } from './GradingItems';
+import { GradingCorrectionLog } from './GradingCorrectionLog';
 import { interpolateTemplate } from '../lib/interpolateTemplate';
 import { PendingPaperSheets } from './PendingPaperSheets';
 import { PaperSheetGrader } from './PaperSheetGrader';
@@ -45,6 +47,8 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   // 正在更正學號姓名的那一位學生。
   const [editing, setEditing] = useState<{ key: string; studentId: string; name: string; busy: boolean; error: string | null } | null>(null);
+  // 逐項修正後遞增，更新修正紀錄。
+  const [correctionsKey, setCorrectionsKey] = useState(0);
   // 改了分數或重新閱卷後遞增，重抓總分。
   const [resultsKey, setResultsKey] = useState(0);
   const formatMessage = (key: Parameters<typeof t>[0], values: Record<string, string | number>) => interpolateTemplate(t(key), values);
@@ -138,7 +142,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
       setInstruction(res.gradingInstruction);
       setSavedInstruction(res.gradingInstruction);
       setInstructionStatus('idle');
-      setRegradeMsg(t('quiz.essay.regradeDone').replace('{n}', String(res.regraded)));
+      setRegradeMsg(t('quiz.essay.regradeDone').replace('{n}', String(res.regraded)) + (res.keptCorrected > 0 ? formatMessage('quiz.correction.regradeKept', { n: res.keptCorrected }) : ''));
       setResultsKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t('quiz.essay.regradeFailed'));
@@ -164,6 +168,16 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
     }
   };
 
+
+  /** 逐項修正或撤銷之後：這筆作答的內容、學生總分與修正紀錄都要更新。 */
+  const reloadAfterCorrection = async () => {
+    const res = await fetchEssayAnswers(pdfId, quizId);
+    setAnswers(res.answers);
+    // 分數欄可能還留著沒存的舊數字，修正後以新分數為準。
+    setDrafts({});
+    setResultsKey((k) => k + 1);
+    setCorrectionsKey((k) => k + 1);
+  };
 
   const attemptKey = (attempt: StudentResultAttempt) => `${attempt.session_id}\u0000${attempt.client_id}`;
   const letters = (indices: number[]) => indices.map((i) => 'ABCDEFGH'[i] ?? '?').join(' ');
@@ -218,7 +232,18 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
           <p>
             {t('quiz.essay.aiScore')}: <span className="font-mono">{a.ai_score == null ? '—' : a.ai_score} / {a.max_score}</span>
           </p>
-          {a.ai_feedback ? <p className="mt-1 rounded bg-slate-900 px-2 py-1 text-slate-300">{a.ai_feedback}</p> : null}
+          {a.breakdown ? (
+            <GradingItems
+              pdfId={pdfId}
+              quizId={quizId}
+              target={{ answer_id: a.id }}
+              questionId={a.question_id}
+              maxScore={a.max_score}
+              breakdown={a.breakdown}
+              photoUrls={Array.from({ length: a.photo_count }, (_, i) => essayAnswerPhotoUrl(pdfId, quizId, a.id, i))}
+              onChanged={reloadAfterCorrection}
+            />
+          ) : a.ai_feedback ? <MarkdownMath content={a.ai_feedback} className="mt-1 space-y-1 overflow-x-auto overflow-y-hidden rounded bg-slate-900 px-2 py-1 text-slate-300" /> : null}
         </div>
         <div className="mt-2 flex items-center gap-2">
           <label className="text-xs text-slate-400">{t('quiz.essay.teacherScore')}:</label>
@@ -268,7 +293,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
         <button type="button" onClick={onClose} className="text-xs text-slate-500 hover:text-slate-300">{t('quiz.essay.close')}</button>
       </div>
       <PaperSheetGrader pdfId={pdfId} quizId={quizId} onUploaded={() => setUploadKey((k) => k + 1)} />
-      <PendingPaperSheets pdfId={pdfId} quizId={quizId} refreshKey={uploadKey} onSaved={() => setReloadKey((k) => k + 1)} />
+      <PendingPaperSheets pdfId={pdfId} quizId={quizId} refreshKey={uploadKey} onSaved={() => { setReloadKey((k) => k + 1); setCorrectionsKey((k) => k + 1); }} onCorrected={() => setCorrectionsKey((k) => k + 1)} />
       <div className="mt-3 rounded-lg border border-slate-700 bg-slate-950/40 p-3">
         <label className="block text-xs font-medium text-slate-300">{t('quiz.essay.gradingInstructionLabel')}</label>
         <textarea
@@ -302,6 +327,7 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
           {!instructionDirty && instructionStatus === 'saved' ? <span className="text-[11px] text-emerald-300">{t('quiz.essay.instructionSaved')}</span> : null}
           {instructionStatus === 'error' ? <span className="text-[11px] text-rose-400">{t('quiz.essay.instructionSaveFailed')}</span> : null}
         </div>
+        <GradingCorrectionLog pdfId={pdfId} quizId={quizId} questions={questions} refreshKey={correctionsKey} onRevoked={() => { setUploadKey((k) => k + 1); void reloadAfterCorrection().catch(() => undefined); }} />
       </div>
       {busy ? <p className="mt-1 text-xs text-slate-500">{t('quiz.essay.loading')}</p> : null}
       {error ? <p className="mt-1 text-xs text-rose-400">{error}</p> : null}
@@ -379,6 +405,16 @@ export function EssayAnswersPanel({ pdfId, quizId, quizTitle, questions = [], on
                               partMax.essay > 0 ? formatMessage('quiz.results.essayPart', { score: attempt.essay_score, max: partMax.essay }) : '',
                             ].filter(Boolean).join('　')}
                           </p>
+                          {answersByAttempt.has(attemptKey(attempt)) ? (
+                            <p className="mt-1 flex flex-wrap gap-2 text-xs">
+                              <a href={essayReportUrl(pdfId, quizId, attempt.session_id, attempt.client_id)} target="_blank" rel="noopener noreferrer" className="rounded border border-violet-500/40 bg-violet-500/15 px-3 py-1 text-violet-100 hover:bg-violet-500/25">
+                                {t('quiz.correction.openReport')}
+                              </a>
+                              <a href={essayReportUrl(pdfId, quizId, attempt.session_id, attempt.client_id, true)} title={t('quiz.correction.downloadHint')} className="rounded border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-800">
+                                {t('quiz.correction.downloadReport')}
+                              </a>
+                            </p>
+                          ) : null}
                           {attempt.source === 'paper' ? renderSheetPhotos(attempt) : null}
                           <ol className="mt-1.5 space-y-2">
                             {questions.map((q, qi) => (

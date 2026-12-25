@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { interpolateTemplate } from '../lib/interpolateTemplate';
 import { ApiError, gradePaperSheet } from '../lib/api';
+import { usesNativeCamera } from '../lib/paperSheetCamera';
+import { PaperSheetCamera } from './PaperSheetCamera';
 import { UploadProgressBar } from './QuizUploadProgress';
 
 const MAX_PHOTOS = 10;
@@ -33,7 +35,7 @@ export interface PaperSheetGraderProps {
 }
 
 /**
- * 老師端拍照：用手機拍一位學生的紙本答卷（可多張）上傳，AI 找姓名學號、讀選擇題答案、評問答題。
+ * 老師端拍照：用手機相機或電腦攝影機拍一位學生的紙本答卷（可多張）上傳，AI 找姓名學號、讀選擇題答案、評問答題。
  * 結果不在這裡確認——它會出現在「待確認答卷」（PendingPaperSheets），手機和其他電腦都看得到，
  * 老師可以一邊用手機繼續拍下一份，一邊在電腦上訂正、存檔。
  */
@@ -46,6 +48,10 @@ export function PaperSheetGrader({ pdfId, quizId, onUploaded }: PaperSheetGrader
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [nativeCamera] = useState(usesNativeCamera);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const addPhotos = useCallback((files: File[]) => setPhotos((prev) => [...prev, ...files].slice(0, MAX_PHOTOS)), []);
+  const addCaptured = useCallback((photo: File) => addPhotos([photo]), [addPhotos]);
 
   useEffect(() => {
     const urls = photos.map((p) => URL.createObjectURL(p));
@@ -86,9 +92,12 @@ export function PaperSheetGrader({ pdfId, quizId, onUploaded }: PaperSheetGrader
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = '';
-          if (files.length > 0) setPhotos((prev) => [...prev, ...files].slice(0, MAX_PHOTOS));
+          if (files.length > 0) addPhotos(files);
         }}
       />
+      {cameraOpen ? (
+        <PaperSheetCamera disabled={busy || photos.length >= MAX_PHOTOS} onCapture={addCaptured} onClose={() => setCameraOpen(false)} />
+      ) : null}
       {previews.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-2">
           {previews.map((url, i) => (
@@ -108,14 +117,26 @@ export function PaperSheetGrader({ pdfId, quizId, onUploaded }: PaperSheetGrader
         </div>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          disabled={busy || photos.length >= MAX_PHOTOS}
-          className="rounded border border-slate-600 bg-slate-800/70 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-700 disabled:opacity-50"
-        >
-          {photos.length === 0 ? t('quiz.paperSheet.takePhoto') : t('quiz.paperSheet.addPhoto')}
-        </button>
+        {cameraOpen ? null : (
+          <button
+            type="button"
+            onClick={() => (nativeCamera ? inputRef.current?.click() : setCameraOpen(true))}
+            disabled={busy || photos.length >= MAX_PHOTOS}
+            className="rounded border border-slate-600 bg-slate-800/70 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+          >
+            {photos.length === 0 ? t('quiz.paperSheet.takePhoto') : t('quiz.paperSheet.addPhoto')}
+          </button>
+        )}
+        {nativeCamera ? null : (
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={busy || photos.length >= MAX_PHOTOS}
+            className="rounded border border-slate-600 bg-slate-800/70 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+          >
+            {t('quiz.paperSheet.pickFiles')}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void grade()}

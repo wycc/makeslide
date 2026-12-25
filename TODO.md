@@ -17,6 +17,39 @@
 - [x] **驗證**：新測試 `voai-tts.test.ts` 8 條（以本機假 VoAI 跑完整雙人頁、長文分段合併、529／400 錯誤、講者清單解析）；前後端 tsc、vite build、前端相關 224/224 通過。TTS／設定相關後端 8 條失敗在 master 上一樣失敗（本機有系統金鑰造成），與本次無關。demo16 已快轉、重建前端、後端已重載。
 - [ ] **沒能實測**：本機沒有 VoAI 金鑰，沒有打過真的 VoAI；文件範例裡的「佑希」「子墨」是否在每個模型都存在也未確認（預設聲音若不存在，請在設定裡從講者選單改選）。人設只影響逐字稿寫法（VoAI 沒有指示欄位）；`[[ 語氣 ]]` 已改用 style＋語速模擬（`feat/voai-tone-style`），style 對照是依關鍵字推測，未以真實講者清單驗證。
 - [ ] **使用者要做的**：到「設定 → AI 設定」把 TTS 供應商選成 VoAI、填入 VOAI_API_KEY 存檔，再從講者選單挑兩位講者，重新產生語音即可。
+## ChatGPT 方案登入作為 LLM 供應商（使用者要求，2026-11-10）★ 使用者要求功能，不計入計數
+
+使用者要求參考 OpenCode 的實作，加入 ChatGPT Plus 的 OAuth 支援。
+
+- [x] **參考實作**：OpenCode 有兩種登入。新的「token sharing」（`chatgpt.ts`，動態註冊 client、走 `api.openai.com/v1`）只能用本機回呼網址；舊的 Codex 方式（`openai.ts`）有瀏覽器轉址與**裝置碼**兩種，請求走 `chatgpt.com/backend-api/codex/responses`。makeslide 是遠端連線的網頁服務，使用者電腦上的 localhost 不是伺服器，所以採用裝置碼。已實際呼叫 auth.openai.com 確認：取得代碼 200、尚未授權時輪詢回 403 `deviceauth_authorization_pending`、Codex 端點未帶權杖回 401。
+- [x] **後端**：新 LLM 供應商 `chatgpt`。`chatgptOAuth.ts` 負責裝置碼登入、每帳號權杖（`accounts/<id>/chatgpt-oauth.json`，0600，不寫進 settings.env）與續期（refresh token 會輪替，並行請求共用一次續期）。`chatgptCodex.ts` 是給 OpenAI SDK 用的 fetch：把 `chat.completions` 轉成 Codex 的 Responses 請求、把 SSE 回應轉回 ChatCompletion 或串流 chunk，所以原本的呼叫端都不用改；支援圖片、工具呼叫、JSON 模式、串流；401 先強制續期一次再重送；方案額度用完標成不可重試的額度錯誤，讓產生流程切到次要供應商；超過約 900 KB 的請求會壓縮。新 API：`GET/POST/DELETE /api/system/chatgpt-oauth[/device]`、設定 `CHATGPT_LLM_MODEL`（預設 `gpt-6-luna`）。圖片、語音合成、語音轉文字、embeddings 維持原供應商。
+- [x] **前端**：主要／備援 LLM 供應商多了「ChatGPT（方案登入，免 API key）」，選了才顯示登入欄位（顯示代碼與 OpenAI 頁面連結、等待時自動輪詢、已登入顯示 email 與方案、可重新登入或登出）與模型欄位。順手修正 PromptModal 在 OpenRouter 時顯示成 CGU Air 模型。
+- [x] **測試**：後端新測 15 條（OAuth 5 條：裝置碼流程、權杖只存在該帳號、並行續期只打一次、續期失效回 API_KEY_MISSING；轉接層 10 條：用真的 OpenAI SDK 驗證請求轉換、非串流／串流／工具呼叫、401 續期重送、額度用完不重試、串流中失敗、大請求壓縮、不支援的端點回 404），相關既有測試 45/45；前端新測 4 條，設定相關 31/31；前後端 tsc 通過。文件 [docs/chatgpt-oauth.md](docs/chatgpt-oauth.md)。
+- [x] **實機驗證（2026-11-10，使用者以 ChatGPT Plus 登入後）**：裝置碼登入成功（plus 方案）。方案提供的模型：gpt-6.1-sol、gpt-6-astra、gpt-6.1-terra、gpt-6-sol、gpt-reserve、gpt-6-luna、gpt-5.6-sol、gpt-5.6-terra、gpt-5.6-luna、codex-auto-review。`originator`、自訂 `instructions`、gzip 壓縮的 1.5 MB 圖片請求都被接受。
+- [x] **實測抓到的缺陷（`fix/chatgpt-json-mode` → master）**：JSON 模式全部失敗——Responses API 只在 input 訊息裡找「json」，`instructions` 裡的不算，而轉接層把寫著 JSON 的 system 提示詞移到了 `instructions`。改為 input 沒提到 json 時補一則 developer 訊息。另外 codex 的 `error` 事件把訊息包在 `error` 底下，原本讀錯位置只顯示「ChatGPT stream error」，改為傳出原訊息（無效請求回 400、不重試）。新增測試 2 條、更新 1 條，ChatGPT 相關 17/17。修正後對真實帳號 8/8 通過：一般文字、JSON、串流、工具呼叫往返、小圖、1.5 MB 圖、`callChatJSON`、`streamChatText`。
+- [x] **已合併（2026-11-10，使用者要求）**：`feat/chatgpt-oauth` → master（`--no-ff`），**在實機驗證之前合併**。第一組驗證代碼 15 分鐘內沒有授權而過期（過期處理在實際環境運作正確）。
+
+## YouTube 字幕無法下載（使用者回報，2026-12-17）★ 使用者要求，不計入計數
+
+使用者回報剛上傳的 YouTube（`izOzs9c1HL0`，簡報 `dXeHYxLD0M`）失敗，錯誤是 `NO_CAPTION_AVAILABLE: Player API failed: 400 Bad Request`。分支 `fix/youtube-captions`，2026-12-17 已以 `--no-ff` 合併回 master。
+
+- [x] **查明原因：三層全部失敗，畫面只顯示最後一層的錯誤。** (1) yt-dlp 根本沒有執行：它需要 Python 3.10 以上，但這台機器（Ubuntu 20.04）只有 3.8。(2) `youtube-caption-extractor` 1.9.1 呼叫 YouTube player API 時直接回 400。(3) 下載音訊再轉文字也要靠 yt-dlp。app.db 裡只有這一筆 YouTube 上傳，所以這台機器上這條路從來沒有成功過。
+- [x] **升級 `youtube-caption-extractor` 到 1.10.3**，同一支影片抓得到字幕了。
+- [x] **語言檢查**：1.10.3 在要求的語言沒有字幕時，會直接退回第一條字幕軌。這支英文影片要求 `zh-TW` 時拿回的是阿拉伯文，原本會被當成講稿。現在改用我們自己的 fetch，從實際抓取的 timedtext 網址讀出 `lang`／`tlang`，語言不符就換下一個候選，回報的語言也改成實際抓到的語言。
+- [x] **Python**：用 Anaconda 建了 `~/.local/py312`（Python 3.12），`.env` 設 `YT_DLP_PYTHON` 指向它（新環境變數，優先於 PATH 上的候選，`.env.example` 有說明）。yt-dlp 現在會執行了，但這支影片的字幕下載被 YouTube 回 429。原因是 YouTube 要求模擬瀏覽器（需要 `curl_cffi`），而安裝它的動作被權限分類器拒絕，**等使用者決定**。所以 yt-dlp 這一層實際上還不能抓字幕，靠的是第 2 層。
+- [x] **實測**：以 `zh-TW` 對真實影片跑完整個 `fetchYoutubeCaptions`，阿拉伯文被擋下，最後拿到英文 725 行，約 39 秒。新增測試 2 條，YouTube 相關 7/7，tsc 通過。
+- 未做：yt-dlp 本身是 2026.03.17 版，已超過 90 天，但換成最新版 2026.12.12 也一樣被 429 擋下，所以沒有更新。下載音訊再轉文字這一層沒有實測。
+
+## ChatGPT 方案登入作為圖片供應商（使用者要求，2026-12-17）★ 使用者要求功能，不計入計數
+
+使用者先要求測試能不能用 ChatGPT Plus 帳號產生圖片（Codex 的 imagegen 技能），實測可以，接著要求把它加成圖片供應商。分支 `feat/chatgpt-image-provider`，2026-12-17 已以 `--no-ff` 合併回 master。
+
+- [x] **實測**：用已存的 Plus 權杖打 `chatgpt.com/backend-api/codex/responses`，帶 `tools: [{ type: 'image_generation' }]`。以下都可以用：產圖、強制 `tool_choice`、帶參考圖修圖、`size`／`quality`、`background: 'opaque'`，每張約 20–30 秒。輸出尺寸不一定照要求（`1536x1024` 曾回 1672x941）。
+- [x] **後端**：新增 [chatgptImage.ts](backend/src/services/chatgptImage.ts)。這是 `images.generate`／`images.edit` 形狀的轉接層：模型用帳號的 ChatGPT LLM 模型，強制呼叫一次工具，instructions 要求提示詞原封不動。`chatgptCodex.ts` 抽出 `postCodexResponses`（標頭、壓縮、401 續期）與 `describeCodexError` 共用。`ImageProvider` 加上 `chatgpt`，未登入時一開始就丟 `ApiKeyMissingError`，不計入共用每週額度，額度用完由既有的圖片 failover 接手。
+- [x] **實測抓到並修掉兩個問題**：(1) 工具自帶的 `input_image_mask` 在遮罩修圖時，遮罩外的區域回來是透明的，所以遮罩改成跟 Gemini／OpenRouter 一樣，當作多一張圖片並加上 `MASK_HINT`。(2) 修圖結果上下各有 64 px 透明帶，存成 JPEG 後會變成黑邊。現在除了要求 `background: 'opaque'`，回傳的圖若還有透明區域，修圖時鋪回原圖、產圖時鋪白色。修正後，以 inpaint 路由的同一套參數對真實帳號重測：圖片不透明、尺寸 1536x1024、只有遮罩區域有變化。
+- [x] **前端**：「圖片供應商」與「CGU Air 圖片替代」選單加上 ChatGPT 選項。選了 ChatGPT 當圖片供應商時，即使 LLM 不是 ChatGPT，也會顯示登入欄位與模型欄位。
+- [x] **測試**：後端新增 7 條（尺寸對應、產圖請求形狀、修圖與遮罩、未登入、額度用完／沒回圖／生成失敗、401 續期、透明區域補底），ChatGPT 與圖片相關測試 52/52；前端新增 1 條，相關 37/37；前後端 tsc 皆通過。文件更新 [docs/chatgpt-oauth.md](docs/chatgpt-oauth.md)。
+- 未做：圖片供應商設為「跟著 LLM」時，LLM 是 ChatGPT 也不會自動改用 ChatGPT 產圖（刻意不改既有行為）。Plus 方案的產圖額度上限沒有實測。
 
 ## 測驗中學員名單全螢幕兩欄顯示（使用者要求，2026-11-03）★ 使用者要求功能，不計入計數
 
@@ -3559,6 +3592,48 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 - [x] 順手修正「複製摘要」失敗時仍顯示「已複製」（把結果物件當成 boolean）。
 - 驗證：前後端 tsc；前端 reportSummary 10/10、後端 report 相關 27/27（各新增測試）。
 - 分支 `feat/report-copy-hardest-question`，以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`、重建前端，後端已確認重新啟動。
+## 課後輔導測試：開始前可選擇是否包含多選題（使用者要求，2026-12-02）★ 使用者要求，不計入計數
+
+- [x] 開始練習的主題選擇畫面新增「包含多選題」勾選框（預設不勾，行為與原本相同）。勾選後出題提示詞改要求回傳 `correct_indices`，整輪約三分之一為多選題（二到三個正解），題幹不得寫出正解個數。
+- [x] 資料：`tutor_quiz_sessions.allow_multi`；`tutor_quiz_questions.correct_indices_json`／`answered_indices_json`（僅多選題填寫）。`correct_index`／`answered_index` 仍寫入第一個，所以既有「已作答」查詢、使用記錄與合併測驗記錄都不必改；舊資料一律視為單選題。
+- [x] 判分：集合完全相同才算對（不部分給分、與順序無關），共用純函式 `normalizeAnswerIndices`／`isSameAnswerSet`。單選題送多個答案回 400；沒勾選多選題的練習若模型多給正解，只留一個。作答端點同時接受舊的 `answer_index` 與新的 `answer_indices`。
+- [x] 前端：多選題顯示「多選題」標籤與「可選多個答案」提示，選項可勾選多個（沿用 `toggleAnswerIndex`）；作答後逐選項標示，選錯的標紅、漏選的正解標綠。使用記錄逐題列出所有選擇與所有正解。
+- 驗證：前後端 `tsc`＋`vite build`；後端新增 3 組路由測試（多選完整集合判對且不外洩正解、重整還原、部分選對判錯、未勾選時維持單選並擋多個答案）與 3 組純函式測試，課後輔導相關後端測試 73/73；前端相關測試 28/28、i18n 43/43。未做瀏覽器實測，也未實際呼叫 LLM 確認多選題的比例。
+- 分支 `feat/tutor-quiz-multi-select`，以 `--no-ff` merge 回 master（尚未同步 `worktree/demo16`）。
+
+## 課後輔導測試：多選題比例提高到一半（使用者要求，2026-12-02）★ 使用者要求，不計入計數
+
+- [x] 勾選「包含多選題」時，多選題比例由約三分之一提高到約一半。做法改為後端逐題抽籤（`pickQuestionType`，`TUTOR_MULTI_QUESTION_RATIO = 0.5`），在出題 user 訊息加上「本題題型：單選題／多選題」；system 提示詞不再寫比例。原因：每題都是獨立的 LLM 呼叫，模型看不到整輪題型分布，在提示詞寫比例並不可靠。勾選框說明文字同步改為「約一半」。
+- 驗證：前後端 `tsc`；新增 1 組純函式測試（抽籤邊界、提示詞帶入題型、未指定時不帶），課後輔導相關後端測試 67/67。未實際呼叫 LLM 確認模型遵守指定題型。
+- 分支 `feat/tutor-quiz-multi-half`，以 `--no-ff` merge 回 master（尚未同步 `worktree/demo16`）。
+
+## React 頁面的程式在全螢幕收不到點擊與按鍵；MCP 說明互動頁寫法（使用者回報，2026-12-18）★ 使用者回報，不計入計數
+
+- [x] **原因**：全螢幕的兩個 `SlideRenderer` 都沒有傳 `interactive`，React 頁的 iframe 一直是 `pointer-events: none`；一般面板只在有 `data-ms-href` 連結時才開放。按鍵則完全沒有路徑進到 sandbox。
+- [x] **滑鼠**：新增 `reactSlideWantsInput()`，程式碼裡有點擊、滑鼠或按鍵處理（或有連結）就算互動頁，在沒有檢視元素、沒有繪圖、沒有選取區域時拿到滑鼠。一般面板和全螢幕兩種版面都套用。
+- [x] **按鍵**：沿用 custom-script 動畫的宣告式協定。投影片用 `MS_CAPTURE_KEYS([...])`／`MS_RELEASE_KEYS()` 宣告，播放器把宣告的鍵以真正的 `KeyboardEvent` 送進 sandbox，Escape 永遠保留給播放器。焦點在投影片裡時，沒宣告、也沒 `preventDefault()` 的 keydown 會送回播放器，換頁和 Esc 照常運作。`registerCustomScriptFrame` 新增初始 `active`，避免一般面板與全螢幕兩份互相關掉。
+- [x] **MCP 說明**（使用者追加要求）：`set_page_react_slide` 新增「互動頁面」一節，說明點擊與按鍵的寫法、範例、自動換頁會等待、匯出只看初次渲染等限制。`generate_page_react_slide` 註明它只產生靜態頁。設計文件新增 §10.4。
+- 驗證：前後端 `tsc`；前端相關測試 98/98（新增判斷函式、按鍵 payload、active 登記、sandbox 文件內容等測試）；後端新測 3 條（說明內容、範例能通過檢查並編譯），`mcp-react-slide` 14/14。用 Playwright 在真實 Chromium 載入 sandbox 文件，確認點擊、轉送進來的按鍵（`onKeyDown` 和 `window` 都收到）、送回未處理的鍵都正確。**尚未**在完整 app 的全螢幕實測。
+- 未做：AI 生成的系統提示詞仍要求靜態元件（使用者的文字覆寫要套在固定的 DOM 上），所以互動頁要用 `set_page_react_slide` 手寫。
+- 分支 `fix/react-slide-fullscreen-input`，2026-12-19 以 `--no-ff` merge 回 master。
+
+## 問答題批改顯示完整答案，並說明得分與扣分的點（使用者要求，2026-12-24）★ 使用者要求，不計入計數
+
+- [x] **後端**：新增 `essayFeedback.ts`，由學生上傳照片、重新閱卷、拍照批改紙本答卷共用。模型分欄回傳完整答案、得分的點、扣分的點（各附分數）與總評，後端組成 Markdown 存進原本的評語欄位，不改資料庫。有參考答案時以它為準、只有重點時補成完整答案；紙本答卷沒作答的題目也會列出完整答案。回覆長度上限同步調高（單題 6000、整份答卷 16000 tokens）。
+- [x] **前端**：問答題閱卷面板與待確認紙本答卷的評語改用 `MarkdownMath` 顯示，標題、條列與公式會正常呈現。
+- 驗證：前後端 tsc；後端相關測試 49/49（新增 3 條）。未實際呼叫 LLM，也未做瀏覽器實測。
+- 限制：已評過的作答仍是舊評語，要按「以此標準重新閱卷」才會更新；線上完全沒上傳照片的題目不經 AI，不會有完整答案。
+- 分支 `feat/essay-grading-full-answer`，2026-12-24 以 `--no-ff` merge 回 master。
+
+## 測驗歷史紀錄合併問答題成績（使用者回報，2026-12-25）★ 使用者回報，不計入計數
+
+- [x] **原因**：同一份作答的選擇題存在 `quiz_attempts`、問答題存在 `quiz_essay_answers`，歷史紀錄只讀前者。
+- [x] **後端**：`GET /quizzes/:quizId/attempts` 對老師多回每份作答的 `essay_answers`。交了問答題、選擇題沒交的學生也列出來（id 為負、score 為 null）。
+- [x] **前端**：每列顯示選擇題、問答題與總分，未評完會標示，平均改用總分；展開可看每題問答題的分數、照片與評語，紙本答卷的照片只顯示一次。關閉「問答題閱卷」時會重抓還開著的歷史紀錄。選項統計不計入只有問答題的列。
+- [x] **學生也看得到（使用者追加要求）**：學生在歷史紀錄看得到自己的問答題最後分數、評語與照片。評語含完整答案，所以只在測驗已公開、且沒有正在進行時才回傳；不含 AI 原始分數、老師改分與逐項修正紀錄。照片路由放行本人（依登入帳號比對）。編輯器的「公開給學生」與參考答案說明同步更新。
+- 限制：紙本答卷若沒有併入有登入帳號的線上作答，就沒有帳號可比對，學生看不到（不用學號比對，因為代碼是自己填的，可以冒用）。
+- 驗證：前後端 tsc；後端相關 58/58、前端測驗相關 144/144、i18n 43/43；新增 e2e `quiz-history-essays.spec.ts`（老師與學生畫面、開考中學生拿不到）通過並看過截圖。
+- 分支 `feat/quiz-history-essays`，2026-12-25 以 `--no-ff` merge 回 master。
 
 ## 工作記錄
 
@@ -4117,6 +4192,8 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-11-07 | （使用者要求）查「最近一條 AI tutor 為何失敗」：demo16 session 370–372（11/7 09:41–09:44）都沒出第一題，日誌顯示每次出題／主題分析都是 OpenAI 429 `credit_balance_exhausted`（額度用完，最後一次成功是 11/6 23:30，之後 26 次全失敗），程式本身沒問題，需儲值。依要求改為失敗時把 LLM 訊息顯示給使用者：出題 API 對 LLM 失敗回 `LLM_PROVIDER_ERROR`，訊息含供應商名稱、`describeLlmFailure` 分類原因與供應商原文（新 `sanitizeLlmErrorMessage` 遮掉 sk-／AIza／Bearer／?key= 並移除網址、限 300 字）；主題分析失敗仍回 200 但附 `error`；金鑰未設定仍走 `API_KEY_MISSING`，供應商 401 轉 502 以免觸發前端登入跳轉。`TutorQuizDialog` 在泛用錯誤下方顯示該訊息，主題清單失敗時也顯示。新增 5 條測試，tutor-quiz＋llm-failure-message 42/42、前後端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端，確認後端已自動重啟 | fix/tutor-quiz-llm-error-message → master／worktree/demo16 |
 | 2026-11-07 | （使用者要求）AI tutor 課後練習加「原始格式」選項：`MarkdownMath` 新增 `raw` prop，原樣輸出文字（保留換行、等寬字、仍為 text node 不走 innerHTML），不經 Markdown／LaTeX 排版；`TutorQuizDialog` 標題列加勾選框，切換題目、選項、解說的輸出方式，選擇記在 localStorage（讀寫失敗時退回預設排版）。評估評語本來就是純文字，不受影響。新增 `MarkdownMath.raw.test.ts` 4 條，MarkdownMath 相關 17/17、前端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（純前端改動） | feat/tutor-quiz-raw-markdown → master／worktree/demo16 |
 | 2026-11-07 | （使用者回報「AI tutor 上似乎沒有這個選項」）上一筆只加在課後練習視窗，側欄「AI 助手」的 AI tutor 問答面板（`PageAskPanel`）沒有。補上：面板標題列加同樣的「原始格式」勾選框，AI 回答改以原始 Markdown 輸出；偏好的 localStorage 讀寫抽成共用 hook `useRawMarkdownPref`，兩處共用同一個設定。新增 1 條接線測試，MarkdownMath 相關＋commentBadgeFlag 22/22、前端 tsc 通過。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16` 並重建其前端（純前端改動） | feat/ai-tutor-raw-markdown → master／worktree/demo16 |
+| 2026-11-10 | （使用者要求）參考 OpenCode 加入 ChatGPT Plus 的 OAuth 登入作為 LLM 供應商 `chatgpt`。採用裝置碼登入（遠端網頁服務無法用本機回呼網址），權杖每帳號存在 `accounts/<id>/chatgpt-oauth.json`；以自訂 fetch 把 `chat.completions` 轉成 Codex Responses API，呼叫端不用改。設定頁可登入、登出與選模型。後端新測 15 條、相關 45/45，前端新測 4 條、設定相關 31/31，前後端 tsc 通過。依使用者要求在實機驗證前合併（驗證代碼過期未授權） | feat/chatgpt-oauth → master |
+| 2026-11-10 | （使用者要求）以使用者的 ChatGPT Plus 登入實測 `chatgpt` 供應商：登入、模型清單、一般文字、串流、工具呼叫、圖片（含 gzip 壓縮的 1.5 MB）都成功，但 JSON 模式全部失敗（Responses API 只在 input 找「json」，system 提示詞被移到 `instructions`）。修正為 input 沒提到 json 時補一則 developer 訊息，並讓 codex `error` 事件的原訊息傳給呼叫端。新測 2 條，ChatGPT 相關 17/17；真實帳號 8/8 通過（含 `callChatJSON`、`streamChatText`） | fix/chatgpt-json-mode → master |
 | 2026-11-11 | （使用者要求）查證兩頁測試簡報 `uLnYJH1lHX`（11/11 09:52）是否由 CGU Air 生成：**沒有**。帳號主供應商是 cgu-air（`https://air.cgu.edu.tw/cgullmapi/v1`，gpt-5.6-luna），但第一個呼叫就 401 `invalid_api_key`——閘道現在自稱 MercuryAPI_PJ_CGU，回應「這不是 MercuryAPI_PJ_CGU 的金鑰，金鑰以 `sk-mercury-` 開頭」，表示存的舊 CGU 金鑰已不被接受。LLM 與圖片都因此自動 failover 到 OpenAI：大綱／講稿用 gpt-6-sol，兩頁圖片用 OpenAI 的 gpt-image-2（low，各約 17 秒）。所以「CGU Air 的 gpt-image 還能不能用」這次無法得知（在認證就被擋）。語音用 audio.cpp，因未設 `AUDIOCPP_TTS_MODEL` 兩頁都 424 失敗，雙主持人兩個聲音也都沒設；簡報仍標為 ready 但沒有音訊。純調查，未改程式 | （調查，無分支） |
 | 2026-11-11 | （使用者要求）為 audio.cpp 產生正確預設值。起因：`uLnYJH1lHX` 的 TTS 退回 audio.cpp 時欄位全空，兩頁都「尚未設定模型路徑」。CLI 模式下的空白欄位改由本機實際安裝的東西補上（明確設定一律優先、server 模式不動）：checkout 先找本 repo 的 `.audiocpp`，再找主 git worktree 的（demo16 是 linked worktree，自己沒有）；`AUDIOCPP_TTS_BIN` 為預設的 `audiocpp_cli` 且不在 PATH 時，改用 `build/<平台>-<backend>-release/bin/audiocpp_cli`（優先符合 backend 的 build，跳過沒編完的；退到 CPU build 時 `auto` 直接用 cpu，免得每段先白跑一次 cuda）；模型取 catalog 預設套件，否則 Qwen3 CustomVoice，否則第一個，family 由路徑推得；Qwen3 雙主持人沒設聲音時給 `uncle_fu`（男）／`vivian`（女），不再兩人都落到同一個 fallback 講者。設定頁的模型清單也改用同樣的 checkout 解析。demo16 實測解析為 cpu build＋Qwen3-TTS 1.7B CustomVoice＋qwen3_tts，並以兩個預設聲音實際合成成功（各 11–19 秒）。新增 `audiocpp-machine-defaults.test.ts` 7 條；audiocpp／tts-preview／synthesize-audio 共 197 條中 194 過，3 條 tts-preview 失敗在 master 上原本就失敗、與本次無關。以 `--no-ff` merge 回 master、fast-forward `worktree/demo16`，確認後端已自動重啟 | fix/audiocpp-defaults → master／worktree/demo16 |
 | 2026-11-11 | （使用者要求）確認 audio.cpp CUDA 版能正確產生並執行。原因：`build/linux-cuda-release` 只停在 CMake 設定（`CMAKE_CUDA_COMPILER-NOTFOUND`）；機器上唯一的 nvcc 是 conda `pytorch` 環境的 CUDA 13.3，但驅動 535 只到 CUDA 12.2、且 CUDA 13 已不支援 Quadro P4000（Pascal，sm_61）。處理：另建 conda 環境 `cuda12`（`/home/cluster/.conda/envs/cuda12`，conda-forge `cuda-version=12.4` 的 cuda-nvcc、cuda-cudart-dev、libcublas-dev、libcufft-dev，不需 root、不動系統與 pytorch 環境），以 `CUDACXX=…/cuda12/bin/nvcc CUDAToolkit_ROOT=…/cuda12 scripts/build_linux.sh --backend cuda --cuda-arch 61 --target audiocpp_cli` 重建（第一次缺 cuFFT 在 generate 失敗，補裝後成功）。執行檔 RUNPATH 指向 cuda12/lib，`env -i ldd` 無缺漏。demo16 的自動預設已改選 cuda build、backend 自動偵測為 cuda；實際合成 uncle_fu／vivian 時 nvidia-smi 看到 audiocpp_cli 佔 1.6 GB 顯存，含載入模型各約 3–4 秒（CPU 版 11–19 秒），沒有退回 CPU。未改程式 | （環境建置，無分支） |
@@ -4187,3 +4264,23 @@ upload.ts 的權限判斷仍為 visibility-only（建立流程／管理情境，
 | 2026-12-21 | （使用者回報）JSON 匯入題目 5 題只剩 1 題：匯入器把「沒有選項」的題目當壞題目靜靜丟掉，問答題（essay）因此全部消失；改為 type=essay 或無選項者匯入成問答題，並保留 reference_answer、page_number（匯出再匯入可完整還原）。純前端；quizImport 6/6、tsc | fix/quiz-json-import-essay → master／worktree/demo16 |
 | 2026-12-21 | （使用者需求）試卷 PDF 學生版分區：選擇題集中一區、問答題一區只給題目（拿掉作答框），並加「請將問答題答案寫在答案卷上。」；題號沿用測驗原題號（拍照批改靠它對題）。教師版依使用者要求維持原狀（已比對 HTML 內容與原版相同）。quiz-paper-pdf 6/6、tsc | feat/quiz-paper-sections → master／worktree/demo16 |
 | 2026-12-21 | （使用者回報）試卷 PDF 的 `\ne` 顯示成方框：內嵌 KaTeX 字型的正規式要求 `src` 後接 `;`，但壓縮 CSS 的最後一個宣告後直接是 `}`，比對吃進下一個 @font-face 而把規則黏在一起，所有 KaTeX 字型失效（數學退回系統字型、U+E020 斜線變方框）。改為停在 `;` 或 `}`；pdffonts 確認已嵌入 KaTeX_Main／KaTeX_Math，轉圖確認 ≠ 正確。投影片元素畫面同受惠。quiz-paper-pdf 7/7（新測試修正前失敗）、page-elements 20/20、tsc | fix/katex-inline-fonts → master／worktree/demo16 |
+| 2026-11-29 | （使用者要求）完成與遠端 master 的合併（本地 7 個 ChatGPT 方案登入相關 commit ↔ 遠端 223 個），解 5 個檔案的衝突：`openai.ts` 保留 ChatGPT codex/OAuth import 並採用遠端的圖片 sticky 與額度計費函式；`providerAvailability.ts` TTS 可用性沿用遠端的自動替代供應商並帶入 accountId；前端 `LlmProvider` 加上 `chatgpt`、`ImageProvider` 加上 `openrouter` 與 `CguAirImageFallback`；設定頁同時引入 `ChatGptLoginField` 與 `CguAirModelField`；TODO 兩邊章節與工作記錄依日期併入 | master（merge commit） |
+| 2026-12-02 | （使用者要求）課後輔導測試開始前可自行勾選「包含多選題」：session 新增 `allow_multi`，勾選時出題提示詞改用 `correct_indices` 並混入約三分之一的多選題；題目另存完整正解／作答集合（`correct_indices_json`／`answered_indices_json`），`correct_index`／`answered_index` 仍填第一個以相容既有統計。判分以集合完全相同為準；單選題送多個答案回 400；未勾選時模型多給的正解只留一個。前端加勾選框、多選題標籤與可勾多個選項、逐選項標示對錯；使用記錄列出所有選擇與正解。驗證：前後端 tsc＋vite build、後端課後輔導測試 73/73、前端相關 28/28＋i18n 43/43 | feat/tutor-quiz-multi-select（已 merge 回 master） |
+| 2026-12-02 | （使用者要求）課後輔導多選題比例由約三分之一提高到約一半：改由後端逐題以 50% 抽籤決定單選／多選（`pickQuestionType`），並在出題訊息指定本題題型，因為每題獨立呼叫、模型無法自行掌握整輪比例；勾選框說明同步更新。驗證：前後端 tsc、課後輔導後端測試 67/67 | feat/tutor-quiz-multi-half（已 merge 回 master） |
+| 2026-12-17 | （使用者要求）先實測 ChatGPT Plus 登入能透過 Codex 端點的 `image_generation` 工具產圖（可行，每張約 20–30 秒），再把它加成圖片供應商 `chatgpt`：新增 `chatgptImage.ts` 轉接層（強制呼叫一次工具、提示詞原封不動），並從 `chatgptCodex.ts` 抽出請求與錯誤處理共用；設定頁加上選項，選了就顯示登入欄位。實測抓到兩個問題並修正：工具自帶的遮罩會讓遮罩外變透明，改用 `MASK_HINT`；修圖結果有透明帶，存成 JPEG 會出現黑邊，改為鋪回原圖或白色。後端新測 7 條，相關 52/52；前端相關 37/37；tsc 通過。尚未合併 | feat/chatgpt-image-provider |
+| 2026-12-17 | （使用者要求）把 `feat/chatgpt-image-provider` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有進行中的重生工作或處理中的簡報；合併後強制重載後端與重建前端：後端在 13:16:10 重啟並正常回應，前端 dist 已含新選項。master 上 tsc 通過，相關測試 52/52 | feat/chatgpt-image-provider → master |
+| 2026-12-17 | （使用者回報）YouTube 字幕無法下載：三層全部失敗。yt-dlp 因為這台機器沒有 Python 3.10 以上而從未執行，`youtube-caption-extractor` 1.9.1 的 player API 回 400，下載音訊再轉文字也要靠 yt-dlp。已把套件升級到 1.10.3，並加上語言檢查：要求的語言沒有字幕時它會退回第一條字幕軌，這支英文影片要求 zh-TW 時拿回阿拉伯文。另外用 conda 建了 Python 3.12，以新的 `YT_DLP_PYTHON` 指定給 yt-dlp。實測拿到英文 725 行；yt-dlp 抓字幕仍被 YouTube 回 429（需要 curl_cffi 模擬瀏覽器，安裝被權限分類器拒絕，等使用者決定）。新測 2 條，YouTube 相關 7/7。尚未合併 | fix/youtube-captions |
+| 2026-12-17 | （使用者要求）把 `fix/youtube-captions` 以 `--no-ff` 合併回 master，沒有衝突。合併時 `hY1PKFQFvh` 的重新產生圖片還在跑，所以在暫時的 worktree 裡合併：主目錄從分支切到 master 時只有 TODO.md 不同，不會動到 `backend/src`、不會觸發重載。服務在 13:22 重載後跑的就是這個分支的程式碼（也已讀到 `YT_DLP_PYTHON`），所以不必再重載 | fix/youtube-captions → master |
+| 2026-12-19 | （使用者回報＋追加要求）React 頁的程式在全螢幕收不到點擊與按鍵：全螢幕沒傳 `interactive`，iframe 一直不收滑鼠，按鍵也沒有路徑進 sandbox。新增 `reactSlideWantsInput()` 讓有事件處理的頁面拿到滑鼠；按鍵沿用 custom-script 的宣告協定（`MS_CAPTURE_KEYS`／`MS_RELEASE_KEYS`），焦點在投影片時未處理的 keydown 送回播放器。MCP `set_page_react_slide` 說明互動頁寫法並附範例（測試保證能編譯）。tsc 通過、前端相關 98/98、後端新測 3 條＋`mcp-react-slide` 14/14、Playwright 驗證 sandbox 行為；尚未在完整 app 全螢幕實測。尚未合併 | fix/react-slide-fullscreen-input |
+| 2026-12-19 | （使用者要求）把 `fix/react-slide-fullscreen-input` 以 `--no-ff` 合併回 master，沒有衝突。在暫時的 worktree 裡合併：主目錄原本就在這個分支，後端與前端 dist 跑的已是同一份程式碼，切回 master 時只有 TODO.md 不同，不會觸發後端重載 | fix/react-slide-fullscreen-input → master |
+| 2026-12-23 | （使用者回報）電腦上按「拍答卷」找不到攝影機：按鈕是 `<input capture>`，電腦版瀏覽器會忽略 `capture`、只開選檔視窗。電腦改在頁面內用 getUserMedia 預覽並拍照（可選攝影機並記住、可連續拍多面、出錯有說明），另留「選擇圖片檔」；手機維持開原生相機。tsc 與新增的 5 項測試通過；用獨立測試頁在 Chrome 以實際攝影機驗證拍照與送出（送出回應為模擬）。已以 `--no-ff` 合併，build watcher 自動重建前端，線上已是新版；登入後的正式頁面尚未實測 | feat/paper-sheet-webcam → master |
+| 2026-12-24 | （使用者要求）問答題批改先顯示完整答案，再逐項說明得分與扣分的點：模型分欄回傳，後端組成 Markdown 存進原評語欄位，線上上傳、重新閱卷、紙本答卷共用；前端改用 `MarkdownMath` 顯示。tsc 通過、後端相關測試 49/49；未實際呼叫 LLM、未做瀏覽器實測。尚未合併 | feat/essay-grading-full-answer |
+| 2026-12-24 | （使用者要求）把 `feat/essay-grading-full-answer` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有進行中的重生工作、處理中的簡報或測驗；合併後後端已重啟、前端 dist 已含新版。master 上 tsc 通過、相關測試 49/49 | feat/essay-grading-full-answer → master |
+| 2026-12-24 | （使用者更正）問答題評語的「完整答案」指的是學生寫的答案，不是 AI 的正確解答：改為「學生的答案」，逐字抄錄、不訂正不翻譯，未作答就不顯示；正確內容寫在「扣分的點」。（使用者要求）公式正確顯示：手寫式子改寫成意思相同的 LaTeX、還原模型漏跳脫的反斜線、條列裡的獨立公式改成行內。tsc 與相關測試 16/16 通過；用合成答卷實測提示詞（Claude Opus 5.6，非正式站設定的模型），並以 `MarkdownMath` 在 Chrome 確認公式顯示。既有評語要重新閱卷才會更新。已隨 feat/paper-sheet-choice-scores 合併 | fix/essay-feedback-student-answer → master |
+| 2026-12-24 | （使用者要求）紙本答卷的選擇題一併評分：待確認答卷逐題顯示對錯、得分與正解，可訂正 AI 讀錯的選項並即時重算，加上選擇題合計與總分；由程式依標準答案計分（標準答案不給 AI），規則與存檔後的成績相同。學號已有線上作答時仍以線上選擇題為準、不計入總分。公式旁多餘的捲軸一併修掉。前後端 tsc 通過、後端相關測試 16/16、新增前端測試 3 項；Chrome 以虛構資料實測計分、訂正、存檔與手機寬度。（使用者要求）已以 `--no-ff` 合併回 master（包含 fix/essay-feedback-student-answer），合併前確認沒有進行中的測驗、待確認答卷或 AI 呼叫；後端已重啟、前端 dist 已是新版，master 上 tsc 與相關測試 16/16 通過。尚未以真實考卷與正式站模型實測 | feat/paper-sheet-choice-scores → master |
+| 2026-12-24 | （使用者要求）問答題逐項修正與批改影像：每個得分／扣分項目可單獨修正分數與說明，留下修正前後、理由、圈選影像、人與時間，可撤銷；同一份試卷之後的拍照批改、學生上傳與重新閱卷都帶入修正，已修正的作答不被重新閱卷覆蓋。批改影像為單一 HTML 檔（照片、公式字型、程式內嵌），每項一張影像加評分原因。新增資料表 `quiz_grading_corrections` 與欄位 `quiz_essay_answers.breakdown_json`。前後端 tsc 通過、後端相關測試 28/28、前端新增 2 項；Chrome 以虛構答卷實測全流程，現有 20 筆評語都能拆回逐項；未以正式站的模型測試。尚未合併 | feat/essay-grading-corrections |
+| 2026-12-24 | （使用者要求）把 `feat/essay-grading-corrections` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有待確認答卷或處理中的簡報；合併後後端已重啟、資料表與欄位已建立、前端 dist 已含新版。master 上前後端 tsc 通過，相關測試後端 28/28、前端 20/20 | feat/essay-grading-corrections → master |
+| 2026-12-25 | （使用者回報）測驗歷史紀錄只有選擇題：把問答題成績併進同一筆作答，顯示兩部分分數與總分、平均改用總分，展開可看問答題照片與評語；只有老師看得到。tsc、相關測試（後端 58、前端 144）與新增 e2e 通過。尚未合併 | feat/quiz-history-essays |
+| 2026-12-25 | （使用者要求）學生也能在測驗歷史紀錄看到自己的問答題分數、評語與照片；評語含完整答案，所以測驗已公開且沒有正在進行時才給。tsc、相關測試與 e2e 通過。尚未合併 | feat/quiz-history-essays |
+| 2026-12-25 | （使用者要求）把 `feat/quiz-history-essays` 以 `--no-ff` 合併回 master，沒有衝突。合併前確認沒有進行中的重生工作、處理中的簡報或測驗；合併後後端已重啟、前端 dist 已含新版。master 上 tsc 通過，相關測試後端 58/58、前端 144/144 | feat/quiz-history-essays → master |
+| 2026-12-25 | （使用者要求）完成本地 master 與遠端 origin/master 的合併（遠端：ChatGPT 方案登入、問答題批改更正、紙本答卷選擇題計分、測驗歷程問答題等）；5 檔衝突皆為兩邊各自新增（本地 VoAI ↔ 遠端 ChatGPT 登入），全部保留，`shared.ts` 供應商列表合併為 LLM 含 chatgpt、TTS 含 voai | master（merge origin/master） |

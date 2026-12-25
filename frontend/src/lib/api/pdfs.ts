@@ -2780,6 +2780,90 @@ export async function uploadEssayAnswer(
   return (await resp.json()) as { ok: boolean; photo_count: number; graded: boolean };
 }
 
+/** 作答照片上的一塊區域；座標是佔照片寬、高的比例（0–1），photo 從 0 起算。 */
+export interface GradingRegion { photo: number; left: number; top: number; right: number; bottom: number }
+
+export interface GradingItem {
+  id: string;
+  kind: 'credit' | 'deduction';
+  point: string;
+  /** 正數；0 表示不給分／不扣分。 */
+  points: number;
+  region: GradingRegion | null;
+  /** 老師目前生效的修正。 */
+  correction: { id: number; original_point: string; original_points: number; reason: string; created_at: string } | null;
+}
+
+export interface GradingBreakdown { student_answer: string; items: GradingItem[]; comment: string }
+
+export interface GradingCorrection {
+  id: number;
+  question_id: string;
+  kind: 'credit' | 'deduction';
+  original_point: string;
+  original_points: number;
+  new_point: string;
+  new_points: number;
+  reason: string;
+  has_evidence: boolean;
+  score_before: number;
+  score_after: number;
+  created_by: string | null;
+  created_at: string;
+  revoked_by: string | null;
+  revoked_at: string | null;
+}
+
+export interface GradingCorrectionInput {
+  sheet_token?: string;
+  answer_id?: number;
+  question_id: string;
+  item_id: string;
+  expected_point: string;
+  expected_points: number;
+  point: string;
+  points: number;
+  reason: string;
+  region: GradingRegion | null;
+}
+
+function gradingCorrectionsUrl(id: string, quizId: number): string {
+  return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/grading-corrections`;
+}
+
+/** 修正一個得分／扣分項目；同一份試卷之後的評分會參考。 */
+export async function correctGradingItem(id: string, quizId: number, input: GradingCorrectionInput): Promise<{ id: number; score: number }> {
+  const resp = await fetch(gradingCorrectionsUrl(id, quizId), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return (await resp.json()) as { id: number; score: number };
+}
+
+/** 這份試卷的修正紀錄，新到舊，含已撤銷的。 */
+export async function fetchGradingCorrections(id: string, quizId: number): Promise<GradingCorrection[]> {
+  const resp = await fetch(gradingCorrectionsUrl(id, quizId));
+  if (!resp.ok) throw await parseErrorBody(resp);
+  return ((await resp.json()) as { corrections: GradingCorrection[] }).corrections;
+}
+
+export async function revokeGradingCorrection(id: string, quizId: number, correctionId: number): Promise<void> {
+  const resp = await fetch(`${gradingCorrectionsUrl(id, quizId)}/${correctionId}`, { method: 'DELETE' });
+  if (!resp.ok) throw await parseErrorBody(resp);
+}
+
+export function gradingEvidenceUrl(id: string, quizId: number, correctionId: number): string {
+  return `${gradingCorrectionsUrl(id, quizId)}/${correctionId}/evidence`;
+}
+
+/** 一份作答的批改影像（單一 HTML 檔）；download 為 true 時下載而不是在瀏覽器開啟。 */
+export function essayReportUrl(id: string, quizId: number, sessionId: string, clientId: string, download = false): string {
+  const query = new URLSearchParams({ session_id: sessionId, client_id: clientId, ...(download ? { download: '1' } : {}) });
+  return `api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-report?${query}`;
+}
+
 export interface QuizEssayAnswer {
   id: number;
   question_id: string;
@@ -2792,10 +2876,15 @@ export interface QuizEssayAnswer {
   max_score: number;
   ai_score: number | null;
   ai_feedback: string | null;
+  /** 逐項明細；評語不是逐項格式時為 null。 */
+  breakdown: GradingBreakdown | null;
   teacher_score: number | null;
   effective_score: number | null;
   updated_at: string;
 }
+
+/** 歷史紀錄裡的問答題；學生拿不到 AI 原始分數、老師改分與逐項明細，只有最後分數與評語。 */
+export type HistoryEssayAnswerData = Omit<QuizEssayAnswer, 'ai_score' | 'teacher_score' | 'breakdown'> & Partial<Pick<QuizEssayAnswer, 'ai_score' | 'teacher_score' | 'breakdown'>>;
 
 export interface EssayAnswersResult {
   answers: QuizEssayAnswer[];
@@ -2815,15 +2904,15 @@ export async function regradeEssayAnswers(
   id: string,
   quizId: number,
   instruction: string,
-): Promise<EssayAnswersResult & { regraded: number }> {
+): Promise<EssayAnswersResult & { regraded: number; keptCorrected: number }> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/essay-regrade`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ instruction }),
   });
   if (!resp.ok) throw await parseErrorBody(resp);
-  const data = (await resp.json()) as { answers: QuizEssayAnswer[]; grading_instruction?: string; regraded?: number };
-  return { answers: data.answers, gradingInstruction: data.grading_instruction ?? '', regraded: data.regraded ?? 0 };
+  const data = (await resp.json()) as { answers: QuizEssayAnswer[]; grading_instruction?: string; regraded?: number; kept_corrected?: number };
+  return { answers: data.answers, gradingInstruction: data.grading_instruction ?? '', regraded: data.regraded ?? 0, keptCorrected: data.kept_corrected ?? 0 };
 }
 
 /** 只儲存問答題的評分標準（不重新閱卷）；之後的拍照批改與學生上傳都會沿用。 */
@@ -2863,6 +2952,17 @@ export interface PaperSheetMatch {
 }
 
 /** 一份待確認的紙本答卷（AI 已評、老師還沒存檔），手機與電腦都看得到。 */
+export interface PaperSheetChoice {
+  question_id: string;
+  number: number;
+  type: 'single' | 'multiple';
+  option_count: number;
+  answer_indices: number[];
+  max_score: number;
+  /** AI 在卷上讀到的選項（0 起算），沒作答為空陣列。 */
+  selected: number[];
+}
+
 export interface PaperSheetGradeResult {
   token: string;
   created_at: string;
@@ -2870,8 +2970,9 @@ export interface PaperSheetGradeResult {
   student_name: string;
   student_id: string;
   match: PaperSheetMatch;
-  choice_answers: Array<{ number: number; letters: string }>;
-  essays: Array<{ question_id: string; number: number; max_score: number; score: number; feedback: string }>;
+  choices: PaperSheetChoice[];
+  /** score 是 AI 給的；current_score 是老師逐項修正後的（沒有修正時相同）。 */
+  essays: Array<{ question_id: string; number: number; max_score: number; score: number; current_score: number; feedback: string; breakdown: GradingBreakdown | null }>;
 }
 
 /** 拍照批改第一步：上傳一位學生的答卷照片，AI 辨識姓名學號並評分，成為一份待確認答卷（還不存檔）。 */
@@ -2968,7 +3069,7 @@ export async function confirmPaperSheet(
   id: string,
   quizId: number,
   token: string,
-  student: { student_id: string; student_name: string; essay_scores?: Record<string, number> },
+  student: { student_id: string; student_name: string; essay_scores?: Record<string, number>; choice_answers?: Record<string, string> },
 ): Promise<{ attempt_id: number; merged_with_online: boolean; essay_total: number }> {
   const resp = await fetch(`api/pdfs/${encodeURIComponent(id)}/quizzes/${quizId}/paper-sheets/${encodeURIComponent(token)}/confirm`, {
     method: 'POST',

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject, TouchEvent } from 'react';
 import DrawingCanvas from '../../components/DrawingCanvas';
 import { SlideRenderer } from '../../components/slide/SlideRenderer';
+import { reactSlideWantsInput } from '../../lib/reactSlide';
 import { PageElementsLayer } from '../../components/slide/PageElementsLayer';
 import { slideStepBadgePosition } from '../../lib/animationSteps';
 import { NarrationSlideOverlay } from './NarrationSlideOverlay';
@@ -362,6 +363,13 @@ export function PlayPageFullscreen() {
     }
   };
 
+  // A slide whose code listens for clicks or keys gets them, unless something else wants the pointer.
+  const reactSlideInteractive =
+    !reactInspect
+    && !imageEditSelectMode
+    && !(drawingMode && drawingTool !== 'cursor')
+    && reactSlideWantsInput(reactCompiled);
+
   return (
     <div
       ref={fullscreenContainerRef}
@@ -697,6 +705,7 @@ export function PlayPageFullscreen() {
                           inspect: reactInspect,
                           // Fullscreen is where a step-built page is actually presented.
                           step: currentPageStep,
+                          interactive: reactSlideInteractive,
                           onSelect: setReactSelection,
                           onMove: handleReactElementMove,
                         }
@@ -913,6 +922,9 @@ export function PlayPageFullscreen() {
                   canvas: reactCanvas,
                   inspect: reactInspect,
                   step: currentPageStep,
+                  // Without this the frame is pointer-events: none and the slide's own click and
+                  // key handlers never run — fullscreen is exactly where an interactive slide is shown.
+                  interactive: reactSlideInteractive,
                   onSelect: setReactSelection,
                   onMove: handleReactElementMove,
                 }

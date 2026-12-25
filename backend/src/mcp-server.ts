@@ -1294,6 +1294,40 @@ export const TOOLS = [
       '【需要這台伺服器能把 React 頁渲染成圖片】否則轉換會被擋下（BAKE_UNAVAILABLE）——' +
       '匯出（PDF／PPTX）與 AI 看圖用的都是渲染出來的圖，缺了它這一頁在畫面上正常、匯出卻永遠是舊圖。' +
       '已經是 React 頁的頁面不受此限，改程式碼一律可行。\n\n' +
+      '【互動頁面：接收點擊與按鍵】\n' +
+      '- 點擊／滑鼠：直接寫 React 事件即可（`onClick`、`onPointerDown`、`onMouseMove`…），' +
+      '或在 `useEffect` 裡 `window.addEventListener(\'click\', …)`。程式碼裡有這類事件處理時，播放器（含全螢幕）' +
+      '才會把滑鼠交給這一頁；沒有的話整頁不收滑鼠，點下去是播放器的暫停／播放。互動頁的代價是：點投影片不會暫停播放。\n' +
+      '- 按鍵：焦點平常在播放器，方向鍵、空白鍵等會被播放器拿去換頁。要讓這一頁收到某些鍵，' +
+      '必須先宣告：`MS_CAPTURE_KEYS([\'ArrowLeft\', \'ArrowRight\', \' \'])`（值是 `KeyboardEvent.key`；`\'*\'` 表示全部）。' +
+      '宣告過的鍵播放器就不再處理，改成以真正的 `KeyboardEvent` 送進這一頁，' +
+      '所以用 `window.addEventListener(\'keydown\', …)` 接收即可（不要依賴元素的 `onKeyDown`，那要元素有焦點才收得到）。' +
+      '`MS_RELEASE_KEYS()` 把鍵還給播放器。Escape 永遠保留給播放器，宣告也無效。\n' +
+      '- 宣告了按鍵，自動換頁會等到 `MS_RELEASE_KEYS()` 才繼續（視為互動進行中）；互動結束請釋放。' +
+      '不要宣告 PageUp／PageDown，留給講者換頁。\n' +
+      '- 使用者點過投影片後焦點會在投影片裡：這時投影片沒宣告、也沒 `preventDefault()` 的 keydown 會轉回播放器，換頁照常運作；' +
+      '要自己吃掉某個鍵就呼叫 `e.preventDefault()`。\n' +
+      '- 範例：\n' +
+      '```jsx\n' +
+      'function Slide() {\n' +
+      '  const [i, setI] = React.useState(0);\n' +
+      '  React.useEffect(() => {\n' +
+      '    MS_CAPTURE_KEYS([\'ArrowUp\', \'ArrowDown\']);\n' +
+      '    const onKey = (e) => {\n' +
+      '      if (e.key === \'ArrowDown\') setI((n) => Math.min(n + 1, 3));\n' +
+      '      if (e.key === \'ArrowUp\') setI((n) => Math.max(n - 1, 0));\n' +
+      '    };\n' +
+      '    window.addEventListener(\'keydown\', onKey);\n' +
+      '    return () => { window.removeEventListener(\'keydown\', onKey); MS_RELEASE_KEYS(); };\n' +
+      '  }, []);\n' +
+      '  return <div style={{ width: \'100%\', height: \'100%\' }} onClick={() => setI((n) => (n + 1) % 4)}>第 {i + 1} 項</div>;\n' +
+      '}\n' +
+      'window.SlideComponent = Slide;\n' +
+      '```\n' +
+      '- 限制：匯出（PDF／PPTX）與 AI 看圖用的是**初次渲染**的畫面，互動後的狀態不會出現在匯出裡，' +
+      '所以初始畫面本身要是一張完整的投影片。使用者在編輯器裡的文字／樣式覆寫只套在初次渲染的元素上，' +
+      '會隨互動換掉的內容不要放要讓人改的文字。沙箱裡不能 fetch、不能用 storage、不能開新視窗' +
+      '（連結請用 `data-ms-href="https://…"`，由播放器代開）。\n\n' +
       '用 convert_react_page_to_slide 可以轉回一般投影片。',
     inputSchema: {
       type: 'object',
@@ -1315,7 +1349,9 @@ export const TOOLS = [
       '生成時會參考這一頁既有的文字、逐字稿、整份簡報的大綱與主題。\n\n' +
       '【會覆蓋】這一頁原本的 React 程式碼會被整份取代（背景圖會保留）。\n' +
       '【較慢】同步呼叫，會等到 AI 生成完成。\n' +
-      '生成後可以用 get_page_react_slide 讀回來，再用 set_page_react_slide 手動調整。',
+      '生成後可以用 get_page_react_slide 讀回來，再用 set_page_react_slide 手動調整。\n' +
+      '【只產生靜態頁面】AI 生成的是不接收點擊與按鍵的靜態投影片。要做互動頁面（點擊、按鍵、逐步揭示），' +
+      '請自己寫程式碼用 set_page_react_slide 寫入，寫法見該工具說明的「互動頁面」一節。',
     inputSchema: {
       type: 'object',
       properties: {

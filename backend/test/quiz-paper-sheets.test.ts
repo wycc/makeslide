@@ -88,6 +88,7 @@ test('interpretPaperSheet: student id, choice letters, essay scores clamped, mis
       essays: [{ number: 3, answered: true, score: 99, feedback: 'ok' }],
     },
     sheetQuestions,
+    'zh-TW',
   );
   assert.equal(r.student_id, 'B123');
   assert.deepEqual(r.choice_answers, { c1: [1] }, 'blank and essay numbers ignored');
@@ -115,7 +116,8 @@ test('a photographed sheet is graded, then merged into the student\'s online att
     assert.equal(body.photo_count, 2);
     assert.deepEqual(body.essays.map((e) => e.score), [12, 0]);
     const sent = JSON.stringify(calls[0]);
-    for (const word of ['Prove it', 'R1', '滿分 15', 'student_id', '答案格']) assert.ok(sent.includes(word), `prompt includes ${word}`);
+    assert.ok(!sent.includes('answer_indices'), 'the model is not given the answer key');
+    for (const word of ['Prove it', 'R1', '滿分 15', 'student_id', '答案格', 'student_answer', 'deductions']) assert.ok(sent.includes(word), `prompt includes ${word}`);
     assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM quiz_essay_answers WHERE quiz_id = ?`).get(quizId) as { n: number }).n, 0, 'nothing written before confirmation');
 
     const stranger = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${body.token}/confirm`, headers: { cookie: sessionCookie('pps-other'), 'content-type': 'application/json' }, payload: { student_id: 'B123' } });
@@ -147,9 +149,13 @@ test('a student with no online attempt gets a paper attempt; a misread id can be
   try {
     const { payload, contentType } = await multipartPhotos(1);
     const resp = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets`, headers: { cookie: OWNER, 'content-type': contentType }, payload });
-    const body = resp.json() as { token: string; match: { kind: string }; choice_answers: Array<{ number: number; letters: string }> };
+    const body = resp.json() as { token: string; match: { kind: string }; choice_answers: Array<{ number: number; letters: string }>; choices: Array<Record<string, unknown>> };
     assert.equal(body.match.kind, 'new');
     assert.deepEqual(body.choice_answers, [{ number: 1, letters: 'B' }, { number: 2, letters: 'AC' }]);
+    assert.deepEqual(body.choices, [
+      { question_id: 'c1', number: 1, type: 'single', option_count: 2, answer_indices: [1], max_score: 10, selected: [1] },
+      { question_id: 'c2', number: 2, type: 'multiple', option_count: 3, answer_indices: [0, 2], max_score: 10, selected: [0, 2] },
+    ], 'the answer key lets the page score the choices');
 
     const lookup = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/match?student_id=c-1000`, headers: { cookie: OWNER } });
     assert.deepEqual(lookup.json(), { student_id: 'C1000', match: { kind: 'new', display_name: null } });
@@ -167,6 +173,43 @@ test('a student with no online attempt gets a paper attempt; a misread id can be
     const list = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: OWNER } });
     const names = (list.json() as { sessions: Array<{ attempts: Array<{ display_name: string | null }> }> }).sessions.flatMap((s) => s.attempts.map((a) => a.display_name));
     assert.deepEqual(names, ['陳大文'], 'the handwritten name shows where there is no account name');
+
+    // The history carries the essays of the same attempt; an essay with no submitted attempt gets its own row.
+    const t = new Date().toISOString();
+    const orphan = db.prepare(
+      `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, file_names, max_score, ai_score, teacher_score, created_at, updated_at)
+       VALUES (?, ?, 'e1', 'live-9', 'client-9', 'E9', '[]', 15, 7, 8, ?, ?)`,
+    ).run(pdfId, quizId, t, t);
+    type History = { sessions: Array<{ session_id: string; attempts: Array<{ id: number; code: string; score: number | null; essay_answers?: Array<{ question_id: string; effective_score: number | null }> }> }> };
+    const history = (await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: OWNER } })).json() as History;
+    const byCode = new Map(history.sessions.flatMap((s) => s.attempts).map((a) => [a.code, a]));
+    assert.equal(byCode.size, 2);
+    assert.equal(byCode.get('C1000')!.score, 20, 'score stays the choice part');
+    assert.deepEqual(byCode.get('C1000')!.essay_answers!.map((e) => [e.question_id, e.effective_score]).sort(), [['e1', 10], ['e2', 4]]);
+    assert.equal(byCode.get('E9')!.id, -Number(orphan.lastInsertRowid));
+    assert.equal(byCode.get('E9')!.score, null);
+    assert.deepEqual(byCode.get('E9')!.essay_answers!.map((e) => e.effective_score), [8], 'the teacher score wins');
+
+    // A student sees their own attempt; the essay grades only once the quiz is public and not running.
+    db.prepare(`UPDATE pdfs SET visibility = 'public' WHERE id = ?`).run(pdfId);
+    db.prepare(`UPDATE quiz_attempts SET sub = 'pps-student' WHERE quiz_id = ?`).run(quizId);
+    const readMine = async () => (await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/attempts`, headers: { cookie: sessionCookie('pps-student') } })).json() as History;
+    db.prepare(`UPDATE quiz_sets SET is_public = 0 WHERE id = ?`).run(quizId);
+    const mine = await readMine();
+    assert.equal(mine.sessions.flatMap((s) => s.attempts).length, 1);
+    assert.equal('essay_answers' in mine.sessions[0]!.attempts[0]!, false, 'not public: no essay grades');
+    db.prepare(`UPDATE quiz_sets SET is_public = 1 WHERE id = ?`).run(quizId);
+    const shown = (await readMine()).sessions.flatMap((s) => s.attempts);
+    assert.deepEqual(shown.map((a) => a.code), ['C1000'], 'nobody else\'s essay-only row');
+    const own = shown[0]!.essay_answers!;
+    assert.deepEqual(own.map((e) => [e.question_id, e.effective_score]).sort(), [['e1', 10], ['e2', 4]]);
+    for (const hidden of ['ai_score', 'teacher_score', 'breakdown']) assert.equal(hidden in own[0]!, false, hidden);
+    const photo = (answerId: number, who: string) => app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers/${answerId}/photo/0`, headers: { cookie: sessionCookie(who) } });
+    const ownId = (own[0] as unknown as { id: number }).id;
+    assert.equal((await photo(ownId, 'pps-student')).statusCode, 200, 'their own photo');
+    assert.equal((await photo(ownId, 'pps-other')).statusCode, 403, 'not somebody else\'s');
+    db.prepare(`UPDATE quiz_attempts SET sub = NULL WHERE quiz_id = ?`).run(quizId);
+    db.prepare(`DELETE FROM quiz_essay_answers WHERE id = ?`).run(orphan.lastInsertRowid);
     const essayList = await app.inject({ method: 'GET', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/essay-answers`, headers: { cookie: OWNER } });
     const essays = (essayList.json() as { answers: Array<{ display_name: string | null; ai_score: number }> }).answers;
     assert.equal(essays.length, 2);
@@ -211,12 +254,15 @@ test('a sheet shot on the phone is listed for every teacher device, can be corre
     const confirm = await app.inject({
       method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token}/confirm`,
       headers: { cookie: OWNER, 'content-type': 'application/json' },
-      payload: { student_id: 'D777', student_name: '李四', essay_scores: { e1: 9, e2: 5 } },
+      payload: { student_id: 'D777', student_name: '李四', essay_scores: { e1: 9, e2: 5 }, choice_answers: { c1: '', c2: 'ca', e1: 'A', nope: 'A' } },
     });
     assert.equal(confirm.statusCode, 200, confirm.body);
     assert.equal((confirm.json() as { essay_total: number }).essay_total, 14);
     const rows = db.prepare(`SELECT question_id, ai_score, teacher_score FROM quiz_essay_answers WHERE quiz_id = ? ORDER BY question_id`).all(quizId);
     assert.deepEqual(rows, [{ question_id: 'e1', ai_score: 6, teacher_score: 9 }, { question_id: 'e2', ai_score: 5, teacher_score: null }], 'only the changed score becomes a teacher score');
+    const saved = db.prepare(`SELECT answers_json, score FROM quiz_attempts WHERE quiz_id = ?`).get(quizId) as { answers_json: string; score: number };
+    assert.deepEqual(JSON.parse(saved.answers_json), { c2: [0, 2] }, 'corrected choice answers replace the ones the model read');
+    assert.equal(saved.score, 10);
     // The phone, still showing it, cannot save it a second time.
     const late = await app.inject({ method: 'POST', url: `/api/pdfs/${pdfId}/quizzes/${quizId}/paper-sheets/${token}/confirm`, headers: { cookie: OWNER, 'content-type': 'application/json' }, payload: { student_id: 'D777' } });
     assert.equal(late.statusCode, 404);

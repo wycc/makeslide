@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  pickQuestionType,
+  isSameAnswerSet,
+  normalizeAnswerIndices,
   TUTOR_ASSESSMENT_INTERVAL,
   TUTOR_DEFAULT_LEVEL,
   TUTOR_MAX_CHARS_PER_PAGE,
@@ -282,4 +285,32 @@ test('出題、主題、評估的 system 訊息都跟隨輸出語言，且結尾
     assert.doesNotMatch(en, /繁體中文/);
     assert.match(build('zh-TW'), /繁體中文/);
   }
+});
+
+test('normalizeAnswerIndices：去掉超界與非整數、去重並升冪', () => {
+  assert.deepEqual(normalizeAnswerIndices([2, 0, 2, 5, -1, 1.5], 4), [0, 2]);
+  assert.deepEqual(normalizeAnswerIndices([], 4), []);
+});
+
+test('isSameAnswerSet：集合完全相同才算對，與順序無關；空作答一律不算對', () => {
+  assert.equal(isSameAnswerSet([2, 0], [0, 2], 4), true);
+  assert.equal(isSameAnswerSet([0], [0, 2], 4), false);
+  assert.equal(isSameAnswerSet([0, 1, 2], [0, 2], 4), false);
+  assert.equal(isSameAnswerSet([1], [1], 4), true);
+  assert.equal(isSameAnswerSet([], [], 4), false);
+});
+
+test('出題 system 提示詞：勾選多選題才要求 correct_indices，預設維持單選格式', () => {
+  assert.match(buildTutorQuestionSystemPrompt('zh-TW', true), /correct_indices/);
+  assert.match(buildTutorQuestionSystemPrompt('zh-TW', true), /多選題/);
+  assert.doesNotMatch(buildTutorQuestionSystemPrompt('zh-TW'), /correct_indices/);
+});
+
+test('pickQuestionType：以 50% 為界抽單選／多選；出題提示詞帶入指定題型', () => {
+  assert.equal(pickQuestionType(() => 0.49), 'multiple');
+  assert.equal(pickQuestionType(() => 0.5), 'single');
+  const base = { level: 2, context: '內容', topics: [], askedQuestions: [] };
+  assert.match(buildQuestionPrompt({ ...base, questionType: 'multiple' }), /本題題型：多選題/);
+  assert.match(buildQuestionPrompt({ ...base, questionType: 'single' }), /本題題型：單選題/);
+  assert.doesNotMatch(buildQuestionPrompt(base), /本題題型/);
 });

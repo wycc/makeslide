@@ -1,5 +1,6 @@
 import { currentAccountId } from './accountContext';
 import { hasTestOpenAIClient } from './openai';
+import { hasChatGptCredential } from './chatgptOAuth';
 import {
   accountHasOwnProviderKey,
   getRuntimeAiSettings,
@@ -24,6 +25,8 @@ export function providerApiKeyOf(settings: RuntimeAiSettings, provider: LlmProvi
   if (provider === 'voai') return settings.voaiApiKey;
   // 'audiocpp' has no key (see keylessProvider below); '' keeps this a total function.
   if (provider === 'audiocpp') return '';
+  // 'chatgpt' signs in with OAuth; the token is per account, not in settings (hasProviderKey).
+  if (provider === 'chatgpt') return '';
   return settings.openaiApiKey;
 }
 
@@ -36,8 +39,17 @@ export function isKeylessProvider(provider: LlmProvider | TtsProvider | ImagePro
   return provider === 'audiocpp';
 }
 
-export function hasProviderKey(settings: RuntimeAiSettings, provider: LlmProvider | TtsProvider | ImageProvider): boolean {
+/**
+ * `accountId` matters only for 'chatgpt', whose credential is the account's OAuth sign-in rather
+ * than a key in its settings; without one, 'chatgpt' counts as not configured.
+ */
+export function hasProviderKey(
+  settings: RuntimeAiSettings,
+  provider: LlmProvider | TtsProvider | ImageProvider,
+  accountId?: string,
+): boolean {
   if (isKeylessProvider(provider)) return true;
+  if (provider === 'chatgpt') return accountId ? hasChatGptCredential(accountId) : false;
   return providerApiKeyOf(settings, provider).trim().length > 0;
 }
 
@@ -61,9 +73,10 @@ function availabilityOf<P extends LlmProvider | TtsProvider>(
   settings: RuntimeAiSettings,
   provider: P,
   secondaryProvider: P | '',
+  accountId: string,
 ): ProviderAvailability<P> {
-  const hasPrimaryKey = hasProviderKey(settings, provider) || hasTestOpenAIClient();
-  const hasSecondaryKey = secondaryProvider !== '' && hasProviderKey(settings, secondaryProvider);
+  const hasPrimaryKey = hasProviderKey(settings, provider, accountId) || hasTestOpenAIClient();
+  const hasSecondaryKey = secondaryProvider !== '' && hasProviderKey(settings, secondaryProvider, accountId);
   return {
     enabled: hasPrimaryKey || hasSecondaryKey,
     provider,
@@ -75,12 +88,12 @@ function availabilityOf<P extends LlmProvider | TtsProvider>(
 
 export function llmAvailability(accountId: string = currentAccountId()): ProviderAvailability<LlmProvider> {
   const settings = getRuntimeAiSettings(accountId);
-  return availabilityOf(settings, settings.llmProvider, settings.secondaryLlmProvider);
+  return availabilityOf(settings, settings.llmProvider, settings.secondaryLlmProvider, accountId);
 }
 
 export function ttsAvailability(accountId: string = currentAccountId()): ProviderAvailability<TtsProvider> & { fallbackProvider: TtsProvider | null } {
   const settings = getRuntimeAiSettings(accountId);
-  const availability = availabilityOf(settings, settings.ttsProvider, settings.secondaryTtsProvider);
+  const availability = availabilityOf(settings, settings.ttsProvider, settings.secondaryTtsProvider, accountId);
   // An automatic substitute (ttsAutoFallbackProvider) keeps speech enabled without any key for
   // the selected provider.
   const fallbackProvider = ttsAutoFallbackProvider(settings, accountId);

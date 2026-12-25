@@ -17,10 +17,13 @@ import { z } from 'zod';
 import { config } from '../config';
 import { logger } from '../logger';
 import { callGeminiJson, callGeminiTextStream } from './gemini';
-import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER, type ImageProvider, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
+import { getRuntimeAiSettings, accountHasOwnProviderKey, CGU_AIR_DEFAULT_IMAGE_MODEL, CHATGPT_DEFAULT_LLM_MODEL, CGU_AIR_IMAGE_FALLBACK_AUTO_ORDER, type ImageProvider, GEMINI_DEFAULT_IMAGE_MODEL, QWEN_DASHSCOPE_DEFAULT_BASE_URL, QWEN_LOCAL_DEFAULT_BASE_URL, QWEN_DEFAULT_IMAGE_MODEL, type LlmProvider, type RuntimeAiSettings } from './aiSettings';
 import { geminiImageClient, openRouterImageClient, qwenImageClient, qwenLocalImageClient, type ImageApiClient } from './imageAdapters';
 export type { ImageApiClient, ImageRequestOptions } from './imageAdapters';
 import { currentAccountId, sanitizeAccountId } from './accountContext';
+import { createChatGptCodexFetch, CHATGPT_CODEX_BASE_URL } from './chatgptCodex';
+import { hasChatGptCredential, CHATGPT_PROVIDER_LABEL } from './chatgptOAuth';
+import { chatGptImageClient } from './chatgptImage';
 import { appendLlmRequestLog, appendLlmResponseLog, getStickyLlmProvider, setStickyLlmProvider, getStickyImageProvider, setStickyImageProvider, estimateImageCostForQuotaUsd, estimateLlmCostForQuotaUsd } from './llmUsage';
 import { redactLogObject, redactTextForLog } from './logSanitizer';
 import { ApiKeyMissingError, isApiKeyMissingError } from './apiKeyErrors';
@@ -135,6 +138,23 @@ export function getOpenAIClient(accountId: string = currentAccountId(), provider
 
   const state = getAccountState(accountId, provider);
   if (state.client) return state.client;
+
+  if (provider === 'chatgpt') {
+    // No API key: every request carries the account's ChatGPT OAuth token, fetched (and refreshed)
+    // per request by the codex fetch, so a cached client never holds a stale token.
+    if (!hasChatGptCredential(accountId)) {
+      throw new ApiKeyMissingError(CHATGPT_PROVIDER_LABEL, '尚未以 ChatGPT 登入，無法使用 ChatGPT 供應商。請到「設定 → AI 設定」按「以 ChatGPT 登入」。');
+    }
+    state.client = new OpenAI({
+      apiKey: 'chatgpt-oauth',
+      baseURL: CHATGPT_CODEX_BASE_URL,
+      fetch: createChatGptCodexFetch(sanitizeAccountId(accountId)),
+      timeout: config.openaiRequestTimeoutMs,
+      maxRetries: config.openaiMaxRetries,
+    });
+    logger.info({ accountId: sanitizeAccountId(accountId), provider }, 'ChatGPT (OAuth) client initialised');
+    return state.client;
+  }
 
   const settings = getRuntimeAiSettings(accountId);
   const apiKey = (state.apiKeyOverride ?? providerApiKey(settings, provider) ?? '').trim();
@@ -269,24 +289,28 @@ export function hasTestOpenAIClient(): boolean {
 }
 
 function providerApiKey(settings: ReturnType<typeof getRuntimeAiSettings>, provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return '';
   if (provider === 'cgu-air') return settings.cguAirApiKey;
   if (provider === 'openrouter') return settings.openrouterApiKey;
   return settings.openaiApiKey;
 }
 
 function providerBaseUrl(settings: ReturnType<typeof getRuntimeAiSettings>, provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return CHATGPT_CODEX_BASE_URL;
   if (provider === 'cgu-air') return settings.cguAirBaseUrl;
   if (provider === 'openrouter') return settings.openrouterBaseUrl;
   return settings.openaiBaseUrl;
 }
 
 function providerModel(settings: ReturnType<typeof getRuntimeAiSettings>, provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return settings.chatgptLlmModel;
   if (provider === 'cgu-air') return settings.cguAirLlmModel;
   if (provider === 'openrouter') return settings.openrouterLlmModel;
   return settings.openaiLlmModel;
 }
 
 function providerEnvPrefix(provider: OpenAiCompatibleProvider): string {
+  if (provider === 'chatgpt') return 'CHATGPT';
   if (provider === 'cgu-air') return 'CGU_AIR';
   if (provider === 'openrouter') return 'OPENROUTER';
   return 'OPENAI';
@@ -463,7 +487,7 @@ export function meteredDefaultSourceImages(client: ImageApiClient, accountId: st
  * Whether image calls to `provider` run on a system key for this account (and so count against the
  * shared quota). A local Qwen-Image service has no key and costs nothing to the operator's budget.
  */
-function imagesUseSystemKey(accountId: string, provider: ImageProvider | 'cgu-air', settings: RuntimeAiSettings): boolean {
+function imagesUseSystemKey(accountId: string, provider: ImageTargetProvider, settings: RuntimeAiSettings): boolean {
   if (provider === 'qwen' && settings.qwenImageBackend !== 'dashscope') return false;
   return !accountHasOwnProviderKey(accountId, provider);
 }
@@ -503,6 +527,17 @@ function imageTargetFor(provider: ImageProvider, settings: RuntimeAiSettings, ac
       provider: 'qwen',
     };
   }
+  if (provider === 'chatgpt') {
+    if (!hasChatGptCredential(accountId)) {
+      throw new ApiKeyMissingError(CHATGPT_PROVIDER_LABEL, '尚未以 ChatGPT 登入，無法用 ChatGPT 方案產生圖片。請到「設定 → AI 設定」按「以 ChatGPT 登入」。');
+    }
+    return {
+      client: chatGptImageClient({ accountId, timeoutMs: config.openaiRequestTimeoutMs }),
+      // The chat model that drives the image_generation tool (chatgptImage.ts), not an image model.
+      model: settings.chatgptLlmModel.trim() || CHATGPT_DEFAULT_LLM_MODEL,
+      provider: 'chatgpt',
+    };
+  }
   if (provider === 'openrouter') {
     const apiKey = settings.openrouterApiKey.trim();
     if (!apiKey) throw new ApiKeyMissingError('OpenRouter', 'OPENROUTER_API_KEY is not set — cannot generate images with OpenRouter. Update settings and retry.');
@@ -517,6 +552,7 @@ function imageTargetFor(provider: ImageProvider, settings: RuntimeAiSettings, ac
 }
 
 export function providerLabel(provider: ImageTargetProvider): string {
+  if (provider === 'chatgpt') return CHATGPT_PROVIDER_LABEL;
   if (provider === 'cgu-air') return 'CGU Air';
   if (provider === 'openrouter') return 'OpenRouter';
   if (provider === 'gemini') return 'Gemini';
@@ -541,7 +577,8 @@ export function currentLlmProviderLabel(): string {
 // 金鑰也能用 Whisper STT。
 export function resolveTranscriptionProvider(accountId: string = currentAccountId()): OpenAiCompatibleProvider {
   const selected = getRuntimeAiSettings(accountId).llmProvider;
-  return selected === 'gemini' ? 'openai' : selected;
+  // Neither Gemini nor a ChatGPT sign-in serves the OpenAI audio API.
+  return selected === 'gemini' || selected === 'chatgpt' ? 'openai' : selected;
 }
 
 export async function transcribeAudioBuffer(

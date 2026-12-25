@@ -13,14 +13,17 @@ import { processEssayPhoto } from '../../services/quizEssayGrading';
 import { quizEssayDir, quizEssayPath } from '../../services/storage';
 import { getRuntimeAiSettings } from '../../services/aiSettings';
 import { getAccountDisplayNames } from '../../services/accountProfiles';
-import { gradePaperAnswerSheet, normalizeStudentId, type PaperSheetQuestion, type PaperSheetResult } from '../../services/paperAnswerSheet';
+import { readBreakdown } from '../../services/essayBreakdown';
+import { breakdownView, correctionLessons, detachCorrections, withCorrections } from '../../services/gradingCorrections';
+import { gradePaperAnswerSheet, lettersToIndices, normalizeStudentId, type PaperSheetQuestion, type PaperSheetResult } from '../../services/paperAnswerSheet';
 
 /**
  * 拍照批改紙本答卷（使用者需求，2026-11-16）。兩步：
  * 1. POST …/paper-sheets：老師上傳一位學生答卷的照片，AI 找出姓名學號、讀選擇題答案、評問答題，
  *    存成一份「待確認答卷」（quiz_paper_sheets，status = pending）——還不寫入作答記錄。
  *    待確認答卷存在資料庫而不是只回給拍照的手機：手機拍完，其他電腦的問答題閱卷面板也看得到，
- *    老師可以在電腦上看照片、訂正學號姓名與各題分數再存檔（GET …/paper-sheets 輪詢）。
+ *    老師可以在電腦上看照片、訂正學號姓名、選擇題答案與各題分數再存檔（GET …/paper-sheets 輪詢）。
+ *    選擇題由程式依標準答案計分，AI 只負責讀出學生寫了什麼。
  * 2. POST …/paper-sheets/:token/confirm：老師確認（可更正）後才寫入；DELETE 放棄。
  * 分兩步是因為學號讀錯時，若剛好是另一位學生的學號，自動併入會蓋掉那位學生的問答題成績。
  *
@@ -77,8 +80,8 @@ function describeMatch(quizId: number, studentId: string): { kind: 'online' | 'p
   return { kind: match.session_id === paperSessionId(quizId) ? 'paper' : 'online', display_name: accountName ?? match.student_name };
 }
 
-/** 給前端的待確認答卷：AI 讀到的內容加上目前的學號比對結果。 */
-function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[]) {
+/** 給前端的待確認答卷：AI 讀到的內容加上目前的學號比對結果；選擇題附標準答案，前端可即時計分。 */
+function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[], answerKey: Map<string, number[]>) {
   const result = sheetResult(row);
   const numberOf = new Map(sheetQuestions.map((q) => [q.id, q.number]));
   return {
@@ -91,7 +94,22 @@ function sheetView(row: SheetRow, sheetQuestions: PaperSheetQuestion[]) {
     choice_answers: Object.entries(result.choice_answers)
       .map(([qid, indices]) => ({ number: numberOf.get(qid) ?? 0, letters: indices.map((i) => 'ABCDEFGH'[i]).join('') }))
       .sort((a, b) => a.number - b.number),
-    essays: result.essays,
+    choices: sheetQuestions
+      .filter((q) => q.type !== 'essay')
+      .map((q) => ({
+        question_id: q.id,
+        number: q.number,
+        type: q.type,
+        option_count: q.options.length,
+        answer_indices: answerKey.get(q.id) ?? [],
+        max_score: q.max_score,
+        selected: result.choice_answers[q.id] ?? [],
+      })),
+    essays: result.essays.map((e) => ({
+      ...e,
+      current_score: e.corrected_score ?? e.score,
+      breakdown: breakdownView(readBreakdown(e.breakdown, e.feedback)),
+    })),
   };
 }
 
@@ -122,7 +140,9 @@ function loadQuiz(pdfId: string, quizId: number) {
     reference_answer: q.reference_answer ?? '',
     max_score: maxScores[idx] ?? 0,
   }));
-  return { row, sheetQuestions };
+  // 標準答案不放進 sheetQuestions：那一份會組成給 AI 的提示詞，AI 不該知道答案。
+  const answerKey = new Map(questions.map((q) => [q.id, q.answer_indices]));
+  return { row, sheetQuestions, answerKey };
 }
 
 class SheetAlreadyHandledError extends Error {}
@@ -136,6 +156,8 @@ const ConfirmBodySchema = z.object({
   student_name: z.string().trim().max(100).default(''),
   /** 老師在確認前改過的問答題分數（question id → 分數）；和 AI 分數不同的存成老師分數。 */
   essay_scores: z.record(z.string(), z.number().min(0).max(1000)).default({}),
+  /** 老師訂正過的選擇題答案（question id → 選項代號，空字串＝沒作答）；沒列到的題目用 AI 讀到的。 */
+  choice_answers: z.record(z.string(), z.string().max(40)).default({}),
 });
 
 export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promise<void> {
@@ -183,7 +205,11 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
       result = await gradePaperAnswerSheet({
         questions: quiz.sheetQuestions,
         imageDataUrls: dataUrls,
-        gradingInstruction: quiz.row.grading_instruction ?? '',
+        gradingInstruction: withCorrections(
+          quiz.row.grading_instruction ?? '',
+          correctionLessons(parsed.data.quizId),
+          new Map(quiz.sheetQuestions.map((q) => [q.id, q.number])),
+        ),
         language: getRuntimeAiSettings().contentLanguage,
         label: `quiz-paper-sheet:${parsed.data.quizId}`,
       });
@@ -198,7 +224,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
        VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
     ).run(parsed.data.id, parsed.data.quizId, token, JSON.stringify(fileNames), JSON.stringify(result), sessionSub(request), now, now);
     const row = db.prepare(`SELECT * FROM quiz_paper_sheets WHERE token = ?`).get(token) as SheetRow;
-    return reply.send(sheetView(row, quiz.sheetQuestions));
+    return reply.send(sheetView(row, quiz.sheetQuestions, quiz.answerKey));
   });
 
   // 待確認答卷列表：手機拍完，其他電腦的問答題閱卷面板輪詢這個顯示出來。
@@ -212,7 +238,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
     const rows = db
       .prepare(`SELECT * FROM quiz_paper_sheets WHERE quiz_id = ? AND pdf_id = ? AND status = 'pending' ORDER BY created_at ASC, id ASC`)
       .all(parsed.data.quizId, parsed.data.id) as SheetRow[];
-    return reply.send({ sheets: rows.map((r) => sheetView(r, quiz.sheetQuestions)) });
+    return reply.send({ sheets: rows.map((r) => sheetView(r, quiz.sheetQuestions, quiz.answerKey)) });
   });
 
   app.get('/api/pdfs/:id/quizzes/:quizId/paper-sheets/:token/photo/:index', async (request, reply) => {
@@ -275,6 +301,14 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
 
     const studentId = normalizeStudentId(body.data.student_id);
     const studentName = body.data.student_name || null;
+    const answers = { ...pending.result.choice_answers };
+    for (const q of quiz.sheetQuestions) {
+      const letters = body.data.choice_answers[q.id];
+      if (letters === undefined || q.type === 'essay') continue;
+      const indices = lettersToIndices(letters, q);
+      if (indices.length > 0) answers[q.id] = indices;
+      else delete answers[q.id];
+    }
     const now = nowIso();
     const match = findAttemptByStudentId(parsed.data.quizId, studentId);
     const paperSession = paperSessionId(parsed.data.quizId);
@@ -296,7 +330,6 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
         sessionId = paperSession;
         clientId = match?.client_id ?? `paper-${studentId || parsed.data.token}`;
         attemptSub = null;
-        const answers = pending.result.choice_answers;
         // 卷上沒有任何選擇題答案時選擇題算未作答（null），不讓空白的多選題拿到部分分數。
         const score = Object.keys(answers).length > 0 ? computeAttemptScore(quiz.row.questions_json, answers) : null;
         db.prepare(
@@ -309,19 +342,25 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
         attemptId = (db.prepare(`SELECT id FROM quiz_attempts WHERE session_id = ? AND client_id = ?`).get(sessionId, clientId) as { id: number }).id;
       }
       const upsertEssay = db.prepare(
-        `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, breakdown_json, teacher_score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT (session_id, client_id, question_id) DO UPDATE SET
            code = excluded.code, sub = excluded.sub, student_name = excluded.student_name, file_names = excluded.file_names,
-           max_score = excluded.max_score, ai_score = excluded.ai_score, ai_feedback = excluded.ai_feedback,
+           max_score = excluded.max_score, ai_score = excluded.ai_score, ai_feedback = excluded.ai_feedback, breakdown_json = excluded.breakdown_json,
            teacher_score = NULL, updated_at = excluded.updated_at`,
       );
       // 每一題都附上整份答卷的照片：老師覆核某一題時要能看到學生寫在哪一張。
       const files = JSON.stringify(pending.fileNames);
       const setTeacherScore = db.prepare(`UPDATE quiz_essay_answers SET teacher_score = ? WHERE session_id = ? AND client_id = ? AND question_id = ?`);
+      const selectAnswer = db.prepare(`SELECT id FROM quiz_essay_answers WHERE session_id = ? AND client_id = ? AND question_id = ?`);
+      const linkCorrections = db.prepare(`UPDATE quiz_grading_corrections SET answer_id = ? WHERE sheet_token = ? AND question_id = ?`);
       for (const essay of pending.result.essays) {
-        upsertEssay.run(parsed.data.id, parsed.data.quizId, essay.question_id, sessionId, clientId, studentId || null, attemptSub, studentName, files, essay.max_score, essay.score, essay.feedback, now, now);
-        const edited = body.data.essay_scores[essay.question_id];
+        upsertEssay.run(parsed.data.id, parsed.data.quizId, essay.question_id, sessionId, clientId, studentId || null, attemptSub, studentName, files, essay.max_score, essay.score, essay.feedback, essay.breakdown ? JSON.stringify(essay.breakdown) : null, now, now);
+        // 逐項修正的紀錄跟著答卷走到存檔後的作答；被這份答卷蓋掉的舊作答，它的修正不再對應到現在的明細。
+        const answerId = (selectAnswer.get(sessionId, clientId, essay.question_id) as { id: number }).id;
+        detachCorrections(answerId, parsed.data.token);
+        linkCorrections.run(answerId, parsed.data.token, essay.question_id);
+        const edited = body.data.essay_scores[essay.question_id] ?? essay.corrected_score;
         if (edited !== undefined && Math.abs(edited - essay.score) > 1e-9) {
           setTeacherScore.run(Math.min(Math.max(edited, 0), essay.max_score), sessionId, clientId, essay.question_id);
         }
@@ -343,7 +382,7 @@ export async function registerQuizPaperSheetRoutes(app: FastifyInstance): Promis
       'quiz-paper-sheet: saved',
     );
     const essayTotal = pending.result.essays.reduce((acc, e) => {
-      const edited = body.data.essay_scores[e.question_id];
+      const edited = body.data.essay_scores[e.question_id] ?? e.corrected_score;
       return acc + (edited !== undefined ? Math.min(Math.max(edited, 0), e.max_score) : e.score);
     }, 0);
     return reply.send({ attempt_id: saved.attemptId, merged_with_online: mergeOnline, essay_total: Math.round(essayTotal * 100) / 100 });

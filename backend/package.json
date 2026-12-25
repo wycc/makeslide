@@ -42,7 +42,7 @@
     "ppu-paddle-ocr": "^6.4.0",
     "sharp": "^0.34.5",
     "xlsx": "^0.18.5",
-    "youtube-caption-extractor": "^1.7.8",
+    "youtube-caption-extractor": "^1.10.3",
     "zod": "^3.23.8"
   },
   "devDependencies": {

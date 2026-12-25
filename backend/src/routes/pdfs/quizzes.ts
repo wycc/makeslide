@@ -15,6 +15,8 @@ import { sessionSub } from '../auth';
 import { callChatJSON } from '../../services/openai';
 import { pageScriptPath, pageTextPath, quizRecordingsDir, quizRecordingPath, quizEssayDir, quizEssayPath } from '../../services/storage';
 import { quizRecordingFilename } from '../../services/quizRecording';
+import { readBreakdown } from '../../services/essayBreakdown';
+import { breakdownView, correctionLessons, detachCorrections, withCorrections } from '../../services/gradingCorrections';
 import { essayPhotoFilename, clampEssayScore, gradeEssayAnswer, processEssayPhoto } from '../../services/quizEssayGrading';
 import type { PdfRow } from '../../types';
 import { errorResponse, IdParamSchema } from './shared';
@@ -601,12 +603,12 @@ function recordMissingEssayAnswersAsZero(input: {
 function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
   const rows = db
     .prepare(
-      `SELECT id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at
+      `SELECT id, question_id, session_id, client_id, code, sub, student_name, file_names, max_score, ai_score, ai_feedback, breakdown_json, teacher_score, created_at, updated_at
        FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ? ORDER BY updated_at DESC`,
     )
     .all(quizId, pdfId) as Array<{
       id: number; question_id: string; session_id: string; client_id: string; code: string | null; sub: string | null;
-      student_name: string | null; file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; teacher_score: number | null;
+      student_name: string | null; file_names: string; max_score: number; ai_score: number | null; ai_feedback: string | null; breakdown_json: string | null; teacher_score: number | null;
       created_at: string; updated_at: string;
     }>;
   const names = getAccountDisplayNames(rows.map((r) => r.sub).filter((s): s is string => Boolean(s)));
@@ -625,6 +627,7 @@ function listEssayAnswersForQuiz(pdfId: string, quizId: number) {
       max_score: r.max_score,
       ai_score: r.ai_score,
       ai_feedback: r.ai_feedback,
+      breakdown: breakdownView(readBreakdown(r.breakdown_json, r.ai_feedback)),
       teacher_score: r.teacher_score,
       effective_score: r.teacher_score ?? r.ai_score ?? null,
       updated_at: r.updated_at,
@@ -1093,7 +1096,7 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     if (!canReadPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
       return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視此簡報的測驗作答紀錄'));
     }
-    const quiz = db.prepare(`SELECT id FROM quiz_sets WHERE id = ? AND pdf_id = ?`).get(parsed.data.quizId, parsed.data.id) as { id: number } | undefined;
+    const quiz = db.prepare(`SELECT id, is_public FROM quiz_sets WHERE id = ? AND pdf_id = ?`).get(parsed.data.quizId, parsed.data.id) as { id: number; is_public: number } | undefined;
     if (!quiz) return reply.code(404).send(errorResponse('QUIZ_NOT_FOUND', `Quiz ${parsed.data.quizId} not found`));
     let rows = db
       .prepare(
@@ -1104,13 +1107,58 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       .all(parsed.data.quizId) as QuizAttemptRow[];
     // 老師（可編輯）看得到全部作答；唯讀學生只能看自己的紀錄（依登入帳號 sub 比對）。
     // 未登入者無法辨識「自己的」紀錄，回空陣列以免看到其他人的作答。
-    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
-      const sub = sessionSub(request);
+    const isTeacher = canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id));
+    const sub = sessionSub(request);
+    if (!isTeacher) {
       rows = sub ? rows.filter((r) => r.sub === sub) : [];
     }
     const names = getAccountDisplayNames(rows.map((r) => r.sub));
-    const attempts = rows.map((r) => rowToQuizAttempt(r, r.sub ? names.get(r.sub) ?? null : null));
-    const sessionsMap = new Map<string, { session_id: string; submitted_at: string; attempts: ReturnType<typeof rowToQuizAttempt>[] }>();
+    // 問答題成績併進同一份作答（使用者回報，2026-12-25：歷史紀錄只有選擇題）。學生也看得到自己的
+    // 分數與評語，但評語裡有完整答案：測驗已公開、而且沒有正在進行時才給，免得考試中（或同一份
+    // 測驗還要考下一班時）先上傳一張照片就拿到答案。不給時整個欄位不出現。
+    const showEssays = isTeacher || (sub != null && quiz.is_public === 1 && getLiveActiveQuizId(parsed.data.id) !== parsed.data.quizId);
+    type EssayAnswerRow = ReturnType<typeof listEssayAnswersForQuiz>[number];
+    type EssayAnswerView = EssayAnswerRow | ReturnType<typeof studentEssayView>;
+    // 學生只需要最後分數與評語，不送 AI 原始分數、老師改分與逐項修正紀錄。
+    const studentEssayView = (e: EssayAnswerRow) => ({
+      id: e.id, question_id: e.question_id, session_id: e.session_id, client_id: e.client_id, code: e.code, display_name: e.display_name,
+      photo_count: e.photo_count, max_score: e.max_score, ai_feedback: e.ai_feedback, effective_score: e.effective_score, updated_at: e.updated_at,
+    });
+    const essaysByAttempt = new Map<string, EssayAnswerView[]>();
+    const attemptKey = (a: { session_id: string; client_id: string }) => JSON.stringify([a.session_id, a.client_id]);
+    if (showEssays) {
+      const ownAttempts = new Set(rows.map(attemptKey));
+      const ownEssayIds = new Set(
+        isTeacher ? [] : (db.prepare(`SELECT id FROM quiz_essay_answers WHERE quiz_id = ? AND sub = ?`).all(parsed.data.quizId, sub) as Array<{ id: number }>).map((e) => e.id),
+      );
+      for (const essay of listEssayAnswersForQuiz(parsed.data.id, parsed.data.quizId)) {
+        const key = attemptKey(essay);
+        if (!isTeacher && !ownAttempts.has(key) && !ownEssayIds.has(essay.id)) continue;
+        const view = isTeacher ? essay : studentEssayView(essay);
+        const list = essaysByAttempt.get(key);
+        if (list) list.push(view);
+        else essaysByAttempt.set(key, [view]);
+      }
+    }
+    type HistoryAttempt = ReturnType<typeof rowToQuizAttempt> & { essay_answers?: EssayAnswerView[] };
+    const attempts: HistoryAttempt[] = rows.map((r) => {
+      const attempt = rowToQuizAttempt(r, r.sub ? names.get(r.sub) ?? null : null);
+      if (!showEssays) return attempt;
+      const key = attemptKey(r);
+      const essays = essaysByAttempt.get(key) ?? [];
+      essaysByAttempt.delete(key);
+      return { ...attempt, essay_answers: essays };
+    });
+    // 剩下的是交了問答題、選擇題卻沒交的學生：也列出來，用負的 id 表示沒有對應的作答列。
+    for (const essays of essaysByAttempt.values()) {
+      const e = essays[0]!; // 依 updated_at 由新到舊
+      attempts.push({
+        id: -e.id, quiz_id: parsed.data.quizId, session_id: e.session_id, client_id: e.client_id, code: e.code, display_name: e.display_name,
+        answers: {}, score: null, submitted_at: e.updated_at, created_at: e.updated_at, updated_at: e.updated_at,
+        tutor_answered: null, tutor_level_estimate: null, tutor_merged_at: null, auto_submitted: false, essay_answers: essays,
+      });
+    }
+    const sessionsMap = new Map<string, { session_id: string; submitted_at: string; attempts: HistoryAttempt[] }>();
     for (const attempt of attempts) {
       const existing = sessionsMap.get(attempt.session_id);
       if (existing) {
@@ -1333,15 +1381,15 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
       referenceAnswer: question.reference_answer ?? '',
       maxScore,
       imageDataUrls: dataUrls,
-      gradingInstruction: quizRow.grading_instruction ?? '',
+      gradingInstruction: withCorrections(quizRow.grading_instruction ?? '', correctionLessons(parsed.data.quizId, questionId)),
       label: `quiz-essay-grade:${parsed.data.quizId}:${questionId}`,
     });
     const now = nowIso();
     const sub = sessionSub(request);
     // On re-upload the answer changed, so any prior teacher override is cleared (teacher_score → NULL).
     db.prepare(
-      `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, file_names, max_score, ai_score, ai_feedback, teacher_score, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      `INSERT INTO quiz_essay_answers (pdf_id, quiz_id, question_id, session_id, client_id, code, sub, file_names, max_score, ai_score, ai_feedback, breakdown_json, teacher_score, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
        ON CONFLICT (session_id, client_id, question_id) DO UPDATE SET
          code = excluded.code,
          sub = excluded.sub,
@@ -1349,10 +1397,14 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
          max_score = excluded.max_score,
          ai_score = excluded.ai_score,
          ai_feedback = excluded.ai_feedback,
+         breakdown_json = excluded.breakdown_json,
          teacher_score = NULL,
          updated_at = excluded.updated_at`,
-    ).run(parsed.data.id, parsed.data.quizId, questionId, sessionId, clientId, code, sub, JSON.stringify(fileNames), maxScore, graded?.score ?? null, graded?.feedback ?? null, now, now);
-    // Score/feedback are intentionally not returned to the student — those are for the teacher's review.
+    ).run(parsed.data.id, parsed.data.quizId, questionId, sessionId, clientId, code, sub, JSON.stringify(fileNames), maxScore, graded?.score ?? null, graded?.feedback ?? null, graded ? JSON.stringify(graded.breakdown) : null, now, now);
+    const saved = db.prepare(`SELECT id FROM quiz_essay_answers WHERE session_id = ? AND client_id = ? AND question_id = ?`).get(sessionId, clientId, questionId) as { id: number };
+    detachCorrections(saved.id, null);
+    // Score/feedback are not returned here: the feedback holds the full answer and the quiz may still be
+    // running. Students read them in the history once it is over (GET …/attempts).
     return reply.code(201).send({ ok: true, photo_count: fileNames.length, graded: graded != null });
   });
 
@@ -1384,7 +1436,17 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     }
     const pdfRow = getPdfPermissionRow(parsed.data.id);
     if (!pdfRow) return reply.code(404).send(errorResponse('PDF_NOT_FOUND', `PDF ${parsed.data.id} not found`));
-    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視作答照片'));
+    if (!canEditPdf(sessionSub(request), pdfRow, aclCtx(request, parsed.data.id))) {
+      // 學生只能看自己交的照片（歷史紀錄用）；依登入帳號比對，不看自己填的代碼。
+      const sub = sessionSub(request);
+      const own = sub != null && canReadPdf(sub, pdfRow, aclCtx(request, parsed.data.id)) && db
+        .prepare(
+          `SELECT 1 FROM quiz_essay_answers e WHERE e.id = ? AND e.quiz_id = ? AND e.pdf_id = ?
+             AND (e.sub = ? OR EXISTS (SELECT 1 FROM quiz_attempts a WHERE a.quiz_id = e.quiz_id AND a.session_id = e.session_id AND a.client_id = e.client_id AND a.sub = ?))`,
+        )
+        .get(answerId, parsed.data.quizId, parsed.data.id, sub, sub) !== undefined;
+      if (!own) return reply.code(403).send(errorResponse('FORBIDDEN', '無權限檢視作答照片'));
+    }
     const row = db
       .prepare(`SELECT file_names FROM quiz_essay_answers WHERE id = ? AND quiz_id = ? AND pdf_id = ?`)
       .get(answerId, parsed.data.quizId, parsed.data.id) as { file_names: string } | undefined;
@@ -1465,11 +1527,18 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
     const questionById = new Map(questions.map((q, i) => [q.id, { question: q, maxScore: scoreTable[i] ?? 0 }]));
 
     const answerRows = db
-      .prepare(`SELECT id, question_id, file_names FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ?`)
-      .all(parsed.data.quizId, parsed.data.id) as Array<{ id: number; question_id: string; file_names: string }>;
+      .prepare(
+        `SELECT id, question_id, file_names,
+                EXISTS (SELECT 1 FROM quiz_grading_corrections c WHERE c.answer_id = quiz_essay_answers.id AND c.revoked_at IS NULL) AS corrected
+           FROM quiz_essay_answers WHERE quiz_id = ? AND pdf_id = ?`,
+      )
+      .all(parsed.data.quizId, parsed.data.id) as Array<{ id: number; question_id: string; file_names: string; corrected: number }>;
 
     let regraded = 0;
+    let keptCorrected = 0;
     for (const r of answerRows) {
+      // 老師逐項修正過的作答已經是定案，重新評會把修正的內容與證據蓋掉；其他作答依修正後的標準重評。
+      if (r.corrected) { keptCorrected++; continue; }
       const entry = questionById.get(r.question_id);
       if (!entry || entry.question.type !== 'essay') continue;
       const dataUrls = await loadEssayPhotoDataUrls(parsed.data.id, r.file_names);
@@ -1479,18 +1548,20 @@ const quizLanguage = assistantLanguage(getRuntimeAiSettings().contentLanguage);
         referenceAnswer: entry.question.reference_answer ?? '',
         maxScore: entry.maxScore,
         imageDataUrls: dataUrls,
-        gradingInstruction: instruction,
+        gradingInstruction: withCorrections(instruction, correctionLessons(parsed.data.quizId, r.question_id)),
         label: `quiz-essay-regrade:${parsed.data.quizId}:${r.question_id}`,
       });
       // Re-grading only refreshes the AI score/feedback; a teacher's manual override is left untouched.
       if (graded) {
-        db.prepare(`UPDATE quiz_essay_answers SET ai_score = ?, ai_feedback = ?, updated_at = ? WHERE id = ?`).run(graded.score, graded.feedback, nowIso(), r.id);
+        db.prepare(`UPDATE quiz_essay_answers SET ai_score = ?, ai_feedback = ?, breakdown_json = ?, updated_at = ?
+            WHERE id = ? AND NOT EXISTS (SELECT 1 FROM quiz_grading_corrections c WHERE c.answer_id = quiz_essay_answers.id AND c.revoked_at IS NULL)`).run(graded.score, graded.feedback, JSON.stringify(graded.breakdown), nowIso(), r.id);
         regraded++;
       }
     }
     return reply.send({
       ok: true,
       regraded,
+      kept_corrected: keptCorrected,
       grading_instruction: instruction,
       answers: listEssayAnswersForQuiz(parsed.data.id, parsed.data.quizId),
     });
